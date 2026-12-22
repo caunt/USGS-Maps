@@ -416,7 +416,8 @@ static enum MHD_Result reply(struct MHD_Connection *conn, unsigned int code, con
     MHD_add_response_header(r, "X-Content-Type-Options", "nosniff");
     MHD_add_response_header(
         r, "Content-Security-Policy",
-        "default-src 'self'; img-src 'self' blob: data: https://server.arcgisonline.com; script-src "
+        "default-src 'self'; img-src 'self' blob: data: https://server.arcgisonline.com "
+        "https://tiles.maps.eox.at; script-src "
         "'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'");
     enum MHD_Result ok = MHD_queue_response(conn, code, r);
 

@@ -19,6 +19,8 @@ typedef struct {
 static Tile cache[BUCKETS][WAYS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t tick;
+static pthread_mutex_t sentinel[] = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
+                                     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER};
 
 typedef struct {
     struct jpeg_error_mgr base;
@@ -108,6 +110,34 @@ static void blit(unsigned char *dst, int pitch, const unsigned char *pixels) {
         memcpy(dst + i * pitch, pixels + i * TILE_PX, TILE_PX);
 }
 
+// A missing tile is different from a timeout or an invalid response.
+// Both sources use the same Web Mercator grid and row/column order.
+static long fetch(CURL *curl, Bytes *data, const char *url, unsigned char *gray) {
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+
+    for (int i = 0; i < 3 && !atomic_load(&app.stop); i++) {
+        data->used = 0;
+        CURLcode answer = curl_easy_perform(curl);
+        long status = 0;
+
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+        if (answer == CURLE_OK && (status == 404 || (status == 200 && decode(data, gray))))
+            return status;
+
+        if (i < 2) {
+            curl_off_t after = 0;
+
+            curl_easy_getinfo(curl, CURLINFO_RETRY_AFTER, &after);
+            if (after > 30)
+                return 0;
+
+            sleep(after > 0 ? (unsigned)after : 1u << i);
+        }
+    }
+
+    return 0;
+}
+
 static bool tile(CURL *curl, Bytes *data, int z, int x, int y, unsigned char *dst, int pitch) {
     uint64_t key = ((uint64_t)z << 40) | ((uint64_t)x << 20) | (uint64_t)y;
     uint64_t h = key * UINT64_C(11400714819323198485);
@@ -129,41 +159,41 @@ static bool tile(CURL *curl, Bytes *data, int z, int x, int y, unsigned char *ds
     char url[192];
 
     snprintf(url, sizeof url, ESRI "%d/%d/%d?blankTile=false", z, y, x);
-    curl_easy_setopt(curl, CURLOPT_URL, url);
     unsigned char *gray = allocate(TILE_PX, TILE_PX);
+    long status = fetch(curl, data, url, gray);
 
-    for (int attempt_index = 0; attempt_index < 3 && !atomic_load(&app.stop); attempt_index++) {
-        data->used = 0;
-        CURLcode answer = curl_easy_perform(curl);
-        long status = 0;
+    if (status == 404) {
+        snprintf(url, sizeof url,
+                 "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/%d/%d/%d.jpg", z,
+                 y, x);
+        // Bound fallback traffic when many workers reach the coast together.
+        pthread_mutex_t *slot = sentinel + (size_t)x % (sizeof sentinel / sizeof *sentinel);
 
-        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-        if (answer == CURLE_OK && status == 200 && decode(data, gray)) {
-            blit(dst, pitch, gray);
-            pthread_mutex_lock(&lock);
-            int which = 0;
-
-            for (int k = 1; k < WAYS; k++)
-                if (bucket[k].tick < bucket[which].tick)
-                    which = k;
-
-            free(bucket[which].gray);
-            bucket[which] = (Tile){.key = key, .tick = ++tick, .gray = gray};
-            pthread_mutex_unlock(&lock);
-
-            return true;
-        }
-
-        if (status == 404)
-            break;
-
-        sleep(1);
+        pthread_mutex_lock(slot);
+        status = fetch(curl, data, url, gray);
+        pthread_mutex_unlock(slot);
     }
 
-    log_line("Unavailable Esri tile %d/%d/%d", z, y, x);
-    free(gray);
+    if (status != 200) {
+        log_line("Unavailable reference tile %d/%d/%d", z, y, x);
+        free(gray);
 
-    return false;
+        return false;
+    }
+
+    blit(dst, pitch, gray);
+    pthread_mutex_lock(&lock);
+    int which = 0;
+
+    for (int k = 1; k < WAYS; k++)
+        if (bucket[k].tick < bucket[which].tick)
+            which = k;
+
+    free(bucket[which].gray);
+    bucket[which] = (Tile){.key = key, .tick = ++tick, .gray = gray};
+    pthread_mutex_unlock(&lock);
+
+    return true;
 }
 
 void clear_tiles(void) {
@@ -287,7 +317,7 @@ static void map_region(const Frame *f, Image dst, int left, int top, int w, int 
 
     atomic_fetch_sub(&app.fetching, 1);
     if (atomic_load(&app.stop) || atomic_load(&mosaic.failed))
-        reject("incomplete Esri reference");
+        reject("incomplete reference imagery");
 
     int stride = mosaic.width * TILE_PX;
 

@@ -98,7 +98,7 @@
    <progress id="activity-progress" aria-label="Scans downloaded" value="0" max="1"></progress>
    <div class="metric-info"><span id="activity-transfers"></span><span id="activity-speed"></span><span id="activity-bytes"></span></div>
   </div>
-  <footer id="map-sources"><a id="imagery-credit" href="https://www.esri.com/">Powered by Esri</a><a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a><a href="#sources" onclick="document.getElementById('sources').showModal();return false">Map sources</a></footer>
+  <footer id="map-sources"><a id="imagery-credit" href="https://www.esri.com/">Powered by Esri</a><a href="https://maps.eox.at/">EOX</a><a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a><a href="#sources" onclick="document.getElementById('sources').showModal();return false">Map sources</a></footer>
  </section>
 </div>
 <section id="time" hidden><select id="date" aria-label="Film date"></select><input type="range" id="opacity" aria-label="Film opacity" min="0" max="100" value="100"></section>
@@ -106,7 +106,7 @@
 <dialog id="sources"><form method="dialog"><button aria-label="Close sources">×</button></form><h2>Map sources</h2><p>Historical photographs from <a href="https://earthexplorer.usgs.gov/">USGS EarthExplorer</a>, Declassified Satellite Imagery 1, 2 and 3. The entire photograph must pass alignment checks before any settlement can show it. We check the joins between sections, the image geometry and the position of independent reference features across the frame. If an area fails, the whole scan is withheld. The map displays the full photograph. Alignment checks cannot guarantee the position of every individual feature. The slider reveals the modern map underneath.</p>
 <p>Settlement names and codes from KATOTTG via <a href="https://github.com/alexbabintsev/ua-geo">ua-geo</a>. Boundaries adapted from <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a> and <a href="https://data.humdata.org/dataset/cod-ab-ukr">OCHA Ukraine</a> (<a href="https://services6.arcgis.com/iQmrDAoJ9p9x6OMg/ArcGIS/rest/services/Atlas_2_WFL1/FeatureServer/10">populated areas</a>, CC BY-IGO).</p>
 <p>Street and rail references from the <a href="https://download.geofabrik.de/europe/ukraine.html">Geofabrik Ukraine extract</a>. © OpenStreetMap contributors, ODbL.</p>
-<p>Powered by Esri. Modern basemap from <a href="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer">Esri World Imagery</a> (Esri, Vantor, Earthstar Geographics, GIS User Community). Your browser loads the imagery directly from Esri. Higher zooms magnify the available imagery. <a href="https://leafletjs.com">Leaflet</a>.</p>
+<p>Powered by Esri. Modern basemap from <a href="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer">Esri World Imagery</a> (Esri, Vantor, Earthstar Geographics, GIS User Community). For missing coverage, the map uses <a href="https://cloudless.eox.at/">Sentinel-2 Cloudless by EOX</a> (modified Copernicus Sentinel data 2025, <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>). Higher zooms magnify the available imagery. <a href="https://leafletjs.com">Leaflet</a>.</p>
 </dialog>
 <script src="/leaflet.js"></script>
 <script>
@@ -126,6 +126,7 @@ function initialView(){
 const startView=initialView();
 if(!restoreCamera())map.setView([startView.lat,startView.lng],startView.zoom);
 const imageryUrl='https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false';
+const sentinelUrl='https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/{z}/{y}/{x}.jpg';
 const imagery=L.tileLayer(imageryUrl,{
  maxNativeZoom:19,maxZoom:23,keepBuffer:1,className:'base',crossOrigin:'anonymous',referrerPolicy:'strict-origin-when-cross-origin',
  attribution:el('imagery-credit').textContent
@@ -134,16 +135,17 @@ const imagery=L.tileLayer(imageryUrl,{
 // Keep Leaflet's original tile position, load callback and cancellation behavior.
 const createImage=imagery.createTile.bind(imagery);
 imagery.createTile=function(coords,done){
- let zoom=coords.z;
+ let zoom=coords.z,sentinel=false;
  return createImage(coords,(error,tile)=>{
-  if(!error||zoom<=17||!tile.isConnected){done(error,tile);return}
-  zoom--;
+  if(!error||sentinel||!tile.isConnected){done(error,tile);return}
+  if(zoom>17)zoom--;
+  else sentinel=true;
   const factor=2**(coords.z-zoom),size=this.getTileSize().x,extent=size*factor;
   const left=(coords.x%factor)*size,top=(coords.y%factor)*size;
   tile.style.width=tile.style.height=extent+'px';
   tile.style.marginLeft=-left+'px';tile.style.marginTop=-top+'px';
   tile.style.clipPath='inset('+[top,extent-left-size,extent-top-size,left].map(n=>n+'px').join(' ')+')';
-  tile.src=L.Util.template(imageryUrl,{z:zoom,x:Math.floor(coords.x/factor),y:Math.floor(coords.y/factor)})
+  tile.src=L.Util.template(sentinel?sentinelUrl:imageryUrl,{z:zoom,x:Math.floor(coords.x/factor),y:Math.floor(coords.y/factor)})
  })
 };
 imagery.addTo(map);
