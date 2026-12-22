@@ -114,7 +114,7 @@ bool needs_finer_reference(Image map) {
     return gap;
 }
 
-static void measure_camera(Frame *f, bool first, bool detailed) {
+static bool measure_camera(Frame *f, bool first, bool detailed) {
     f->reference = detailed && f->sparse ? (Image){0} : esri(f, 1);
     if (detailed && (f->sparse || needs_finer_reference(f->reference))) {
         // Use a single reference for the whole window. Downsample actual
@@ -127,13 +127,20 @@ static void measure_camera(Frame *f, bool first, bool detailed) {
     Image initial = render(f, 1, true);
 
     coarse(f, initial, f->reference, first);
+    // Keep the dense grid where missing coverage already limits landmarks.
+    bool reduce = fmin(f->scale.x, f->scale.y) >= 20 && !needs_finer_reference(initial) &&
+                  !needs_finer_reference(f->reference);
+
     discard(initial.p);
+
+    return reduce;
 }
 
 void fit_window(Frame *f, bool first) {
     bool detailed = f->panorama && fmax(f->scale.x, f->scale.y) < 5;
 
-    measure_camera(f, first, detailed);
+    bool reduce = measure_camera(f, first, detailed);
+
     if (f->panorama && f->w == f->extent.right - f->extent.left &&
         f->h == f->extent.bottom - f->extent.top) {
         Point origin = aperture_origin(f);
@@ -151,7 +158,7 @@ void fit_window(Frame *f, bool first) {
             f->core = f->extent = (Bounds){origin.x, origin.y, origin.x + f->w, origin.y + f->h};
             f->camera.base = f->camera.grid;
             f->camera.grid = new_grid(f->w / GAP + 2, f->h / GAP + 2, origin, GAP);
-            measure_camera(f, true, detailed);
+            reduce = measure_camera(f, true, detailed);
 
             for (int i = 0; i < f->controls.n; i++)
                 add_match(&earlier, f->controls.a[i].p, f->controls.a[i].d);
@@ -165,7 +172,7 @@ void fit_window(Frame *f, bool first) {
 
     // Only reduce the early fit when neither film axis resolves 20 m.
     // Terrain fitting and the final correction use the original grid.
-    Image reduced = fmin(f->scale.x, f->scale.y) >= 20 ? reduce_image(f->reference, 2) : (Image){0};
+    Image reduced = reduce ? reduce_image(f->reference, 2) : (Image){0};
 
     for (int pass = 0; pass < 4; pass++) {
         void *mark = checkpoint();
