@@ -38,6 +38,50 @@ static size_t receive(void *ptr, size_t size, size_t count, void *arg) {
     return n;
 }
 
+// GLO-30 has regional coverage gaps. Only an explicit missing object
+// in the worldwide GLO-90 collection identifies a sea-only tile.
+bool ocean_tile(int north, int east) {
+    static atomic_bool ocean[90][180];
+
+    if (north < 0 || north >= 90 || east < 0 || east >= 180)
+        return false;
+
+    if (atomic_load(&ocean[north][east]))
+        return true;
+
+    char name[72], url[244], key[176];
+
+    snprintf(name, sizeof name, "Copernicus_DSM_COG_30_N%02d_00_E%03d_00_DEM", north, east);
+    snprintf(url, sizeof url, "https://copernicus-dem-90m.s3.amazonaws.com/%s/%s.tif", name, name);
+    snprintf(key, sizeof key, "<Key>%s/%s.tif</Key>", name, name);
+    CURL *curl = curl_easy_init();
+
+    if (!curl)
+        return false;
+
+    Response r = {0};
+
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_RANGE, "0-0");
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 12L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &r);
+    CURLcode result = curl_easy_perform(curl);
+    long status = 0;
+
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    curl_easy_cleanup(curl);
+    bool water = result == CURLE_OK && status == 404 && r.text &&
+                 strstr(r.text, "<Code>NoSuchKey</Code>") && strstr(r.text, key);
+
+    free(r.text);
+    if (water)
+        atomic_store(&ocean[north][east], true);
+
+    return water;
+}
+
 static void delay(int seconds) {
     for (int i = 0; i < seconds && !atomic_load(&app.stop); i++)
         sleep(1);

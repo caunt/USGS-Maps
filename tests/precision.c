@@ -384,3 +384,15 @@ Test(correlation, narrow_fft_reproduces_every_used_shift) {
     cr_assert_gt(compact[CENTER + 5 * SIDE - 7], .9999f);
     rewind_work(NULL);
 }
+
+Test(terrain, assigns_boundary_points_to_the_correct_copernicus_tile) {
+    Point a = terrain_tile(pt(31. - .25 / 3600, 47. + .25 / 3600));
+    Point b = terrain_tile(pt(31. - .75 / 3600, 47. + .75 / 3600));
+    Point c = terrain_tile(pt(31. - .45 / 2400, 52.5));
+
+    cr_assert_eq(a.x, 31);
+    cr_assert_eq(a.y, 46);
+    cr_assert_eq(b.x, 30);
+    cr_assert_eq(b.y, 47);
+    cr_assert_eq(c.x, 31);
+}

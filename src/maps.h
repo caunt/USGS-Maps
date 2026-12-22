@@ -192,6 +192,7 @@ bool publish(Film *film, Map *m);
 void *serve(void);
 void stop_serving(void *server);
 bool download(Film *film);
+bool ocean_tile(int north, int east);
 bool prepare(Film *film, Camera *camera);
 Map *realign(Film *film);
 void clear_tiles(void);

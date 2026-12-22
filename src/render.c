@@ -185,6 +185,20 @@ Image render(const Frame *f, double pitch, bool training) {
     return out;
 }
 
+// Copernicus samples are points on a geographic grid. Tiles include
+// the north and west samples and end half a sample past the last point.
+Point terrain_tile(Point location) {
+    double north = floor(location.y - .5 / 3600);
+    int width = north < 50   ? 3600
+                : north < 60 ? 2400
+                : north < 70 ? 1800
+                : north < 80 ? 1200
+                : north < 85 ? 720
+                             : 360;
+
+    return pt(floor(location.x + .5 / width), north);
+}
+
 Image elevation(const Frame *f, int gap) {
     int w = (f->w + gap - 1) / gap + 2, h = (f->h + gap - 1) / gap + 2;
     Image out = image(w, h);
@@ -241,9 +255,19 @@ Image elevation(const Frame *f, int gap) {
     if (!ok)
         reject("cannot reproject terrain");
 
-    for (size_t i = 0; i < count_pixels(out); i++)
-        if (!(fabs(out.p[i]) < 9000))
-            reject("missing elevation data");
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            float *z = at(out, x, y);
+            if (isnan(*z)) {
+                Point p = add(f->origin, pt(x * gap, y * gap));
+                Point tile = terrain_tile(lonlat(project(f->ground, p)));
+                if (ocean_tile((int)tile.y, (int)tile.x))
+                    *z = 0;
+            }
+
+            if (!(fabs(*z) < 9000))
+                reject("missing elevation data");
+        }
 
     return out;
 }
