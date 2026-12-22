@@ -4,6 +4,7 @@
 Image image(int w, int h) {
     if (w <= 0 || h <= 0 || area(w, h) > 600000000ULL)
         reject("invalid raster dimensions %d x %d", w, h);
+
     return (Image){w, h, temporary(area(w, h), sizeof(float))};
 }
 
@@ -13,6 +14,7 @@ float linear(Image a, double x, double y) {
     int i = (int)x, j = (int)y;
     int k = imin(a.w - 1, i + 1), l = imin(a.h - 1, j + 1);
     double u = x - i, v = y - j;
+
     return (float)((*at(a, i, j) * (1 - u) + *at(a, k, j) * u) * (1 - v) +
                    (*at(a, i, l) * (1 - u) + *at(a, k, l) * u) * v);
 }
@@ -23,6 +25,7 @@ float sample(Image a, double x, double y) {
     int i = (int)floor(x), j = (int)floor(y);
     double u = x - i, v = y - j;
     double nw = 0, ne = 0, sw = 0, se = 0;
+
     if (j >= 0) {
         if (i >= 0)
             nw = *at(a, i, j);
@@ -35,53 +38,69 @@ float sample(Image a, double x, double y) {
         if (i + 1 < a.w)
             se = *at(a, i + 1, j + 1);
     }
+
     return (float)(nw * (1 - v) * (1 - u) + ne * (1 - v) * u + sw * v * (1 - u) + se * v * u);
 }
 
 Image resize(Image src, int w, int h) {
     Image out = image(w, h);
     double dx = (double)src.w / w, dy = (double)src.h / h;
+
     if (w >= src.w && h >= src.h) {
         if (w == src.w && h == src.h) {
             memcpy(out.p, src.p, count_pixels(out) * sizeof(float));
+
             return out;
         }
+
         for (int j = 0; j < h; j++)
             for (int i = 0; i < w; i++)
                 *at(out, i, j) = linear(src, (i + .5) * dx - .5, (j + .5) * dy - .5);
     } else if (src.w % w == 0 && src.h % h == 0) {
         int sx = src.w / w, sy = src.h / h;
+
         for (int j = 0; j < h; j++)
             for (int i = 0; i < w; i++) {
                 float sum = 0;
+
                 for (int y = 0; y < sy; y++) {
                     float *p = at(src, i * sx, j * sy + y);
+
                     for (int x = 0; x < sx; x++)
                         sum += p[x];
                 }
+
                 *at(out, i, j) = sum / (float)(sx * sy);
             }
     } else {
         Image tmp = image(w, src.h);
+
         for (int i = 0; i < w; i++) {
             double left = i * dx, right = (i + 1) * dx;
+
             for (int k = (int)left; k < imin(src.w, (int)ceil(right)); k++) {
                 float weight = (float)((fmin(right, k + 1.) - fmax(left, k)) / dx);
+
                 for (int j = 0; j < src.h; j++)
                     *at(tmp, i, j) += *at(src, k, j) * weight;
             }
         }
+
         for (int j = 0; j < h; j++) {
             double top = j * dy, bottom = (j + 1) * dy;
+
             for (int k = (int)top; k < imin(src.h, (int)ceil(bottom)); k++) {
                 float weight = (float)((fmin(bottom, k + 1.) - fmax(top, k)) / dy);
                 float *a = at(tmp, 0, k), *b = at(out, 0, j);
+
                 for (int i = 0; i < w; i++)
                     b[i] += a[i] * weight;
             }
         }
+
         discard(tmp.p);
     }
+
     return out;
 }
 
@@ -93,6 +112,7 @@ static int reflect(int x, int w) {
     if (w < 2)
         return 0;
     x = abs(x) % (2 * w - 2);
+
     return x < w ? x : 2 * w - 2 - x;
 }
 
@@ -100,53 +120,70 @@ void gaussian(Image src, Image out, double sigma, int size, bool zero) {
     if (src.w != out.w || src.h != out.h || !(sigma > 0))
         reject("bad blur dimensions");
     int r = size ? size / 2 : ((int)lrint(8 * sigma + 1) | 1) / 2;
+
     if (r <= 0) {
         if (src.p != out.p)
             memcpy(out.p, src.p, count_pixels(src) * sizeof(float));
+
         return;
     }
     if (r > 4096)
         reject("bad blur radius");
     float *kernel = temporary((size_t)r + 1, sizeof(float));
     double sum = 0;
+
     for (int i = 0; i <= r; i++) {
         double g = exp(-.5 * i * i / (sigma * sigma));
+
         kernel[i] = (float)g;
         sum += i ? 2 * g : g;
     }
+
     for (int i = 0; i <= r; i++)
         kernel[i] = (float)(kernel[i] / sum);
+
     int w = src.w, h = src.h;
     Image tmp = image(w, h);
     float *row = temporary((size_t)w + 2 * r, sizeof(float));
+
     for (int y = 0; y < h; y++) {
         float *t = at(tmp, 0, y), *p = at(src, 0, y);
+
         memcpy(row + r, p, (size_t)w * sizeof(float));
         if (!zero)
             for (int k = 1; k <= r; k++) {
                 row[r - k] = p[reflect(-k, w)];
                 row[w - 1 + r + k] = p[reflect(w - 1 + k, w)];
             }
+
         for (int x = 0; x < w; x++)
             t[x] = p[x] * kernel[0];
+
         for (int j = 1; j <= r; j++) {
             float *a = row + r - j, *b = row + r + j;
+
             for (int x = 0; x < w; x++)
                 t[x] += (a[x] + b[x]) * kernel[j];
         }
     }
+
     memset(row, 0, (size_t)w * sizeof(float));
+
     for (int y = 0; y < h; y++) {
         float *t = at(out, 0, y), *p = at(tmp, 0, y);
+
         for (int x = 0; x < w; x++)
             t[x] = p[x] * kernel[0];
+
         for (int j = 1; j <= r; j++) {
             float *a = (zero && y < j) ? row : at(tmp, 0, reflect(y - j, h));
             float *b = (zero && y + j >= h) ? row : at(tmp, 0, reflect(y + j, h));
+
             for (int x = 0; x < w; x++)
                 t[x] += (a[x] + b[x]) * kernel[j];
         }
     }
+
     discard(row);
     discard(tmp.p);
     discard(kernel);
@@ -155,30 +192,39 @@ void gaussian(Image src, Image out, double sigma, int size, bool zero) {
 void box_filter(Image src, Image dst, int size) {
     int w = src.w, h = src.h, r = size / 2;
     Image tmp = image(w, h);
+
     for (int y = 0; y < h; y++) {
         float *p = at(src, 0, y), *q = at(tmp, 0, y);
         double sum = 0;
+
         for (int j = -r; j <= r; j++)
             sum += p[reflect(j, w)];
+
         for (int x = 0; x < w; x++) {
             q[x] = (float)sum;
             sum += (double)p[reflect(x + r + 1, w)] - p[reflect(x - r, w)];
         }
     }
+
     double *totals = temporary((size_t)w, sizeof(double));
+
     for (int j = -r; j <= r; j++) {
         float *p = at(tmp, 0, reflect(j, h));
+
         for (int x = 0; x < w; x++)
             totals[x] += p[x];
     }
+
     for (int y = 0; y < h; y++) {
         float *a = at(tmp, 0, reflect(y - r, h)), *b = at(tmp, 0, reflect(y + r + 1, h)),
               *q = at(dst, 0, y);
+
         for (int x = 0; x < w; x++) {
             q[x] = (float)(totals[x] / (size * size));
             totals[x] += (double)b[x] - a[x];
         }
     }
+
     discard(tmp.p);
     discard(totals);
 }
@@ -187,29 +233,37 @@ void normal_filter(double *out, const double *src, int n, double sigma) {
     int r = (int)floor(4 * sigma + .5);
     double *weights = temporary((size_t)r + 1, sizeof(double));
     double sum = 0;
+
     for (int i = 0; i <= r; i++) {
         weights[i] = exp(-.5 * i * i / (sigma * sigma));
         sum += weights[i] * (i ? 2 : 1);
     }
+
     for (int i = 0; i < n; i++) {
         double v = 0;
+
         for (int j = -r; j <= r; j++) {
             int k = (i + j) % (2 * n);
+
             if (k < 0)
                 k += 2 * n;
             v += weights[abs(j)] * src[k < n ? k : 2 * n - 1 - k];
         }
+
         out[i] = v / sum;
     }
+
     discard(weights);
 }
 
 Image warp_image(Image source, Matrix map, int w, int h) {
     Image dst = image(w, h);
+
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
             Point p = project(map, pt(x, y));
             *at(dst, x, y) = sample(source, nearbyint(p.x * 32) / 32, nearbyint(p.y * 32) / 32);
         }
+
     return dst;
 }

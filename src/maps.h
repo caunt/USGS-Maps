@@ -14,21 +14,26 @@
 #define MAX_SHEETS 120
 #define ESRI "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/"
 typedef struct json_object Json;
+
 typedef struct {
     double x, y;
 } Point;
+
 typedef struct {
     double v[9];
 } Matrix;
+
 typedef struct {
     int w, h;
     double gap;
     Point origin;
     Point *v;
 } Grid;
+
 typedef struct {
     int left, top, right, bottom;
 } Rect;
+
 typedef struct {
     char path[128], name[160];
     int w, h;
@@ -46,14 +51,17 @@ typedef struct {
     int n;
     Sheet *sheet;
 } Camera;
+
 typedef struct {
     int index;
     double cover;
 } Location;
+
 typedef struct {
     int cells, image_count, road_count, supported;
     double image[3], roads[3];
 } Scores;
+
 typedef struct {
     Camera camera;
     Location *places;
@@ -68,13 +76,16 @@ typedef struct {
     int64_t bytes;
     atomic_bool archived, downloading;
     atomic_int_fast64_t received, rate;
+
     _Atomic(Map *) map;
 } Film;
+
 typedef struct {
     char id[24], parent[24], *en;
     double lat, lon, area;
     atomic_int count, visits;
 } Place;
+
 typedef struct {
     Film *film;
     Place *place;
@@ -84,49 +95,64 @@ typedef struct {
     atomic_int active, failed, published, transfers;
     atomic_bool stop;
 } Application;
+
 extern Application app;
 
 static inline Point pt(double x, double y) {
     return (Point){x, y};
 }
+
 static inline Point add(Point a, Point b) {
     return pt(a.x + b.x, a.y + b.y);
 }
+
 static inline Point sub(Point a, Point b) {
     return pt(a.x - b.x, a.y - b.y);
 }
+
 static inline Point mul(Point a, double k) {
     return pt(a.x * k, a.y * k);
 }
+
 static inline double dot2(Point a, Point b) {
     return a.x * b.x + a.y * b.y;
 }
+
 static inline double len2(Point a) {
     return dot2(a, a);
 }
+
 static inline double length(Point a) {
     return sqrt(len2(a));
 }
+
 static inline double clamp(double x, double min, double max) {
     return fmin(max, fmax(min, x));
 }
+
 static inline int imin(int x, int y) {
     return x < y ? x : y;
 }
+
 static inline int imax(int x, int y) {
     return x > y ? x : y;
 }
+
 static inline size_t area(int w, int h) {
     return (size_t)w * (size_t)h;
 }
+
 static inline Matrix identity(void) {
     return (Matrix){{1, 0, 0, 0, 1, 0, 0, 0, 1}};
 }
+
 static inline Point project(Matrix a, Point p) {
     const double *m = a.v;
     double r = 1.0 / (m[6] * p.x + m[7] * p.y + m[8]);
+
     return pt((m[0] * p.x + m[1] * p.y + m[2]) * r, (m[3] * p.x + m[4] * p.y + m[5]) * r);
 }
+
 Matrix compose(Matrix a, Matrix b);
 Matrix inverse(Matrix a);
 Point mercator(Point lonlat);
@@ -162,6 +188,7 @@ Map *realign(Film *film);
 void clear_tiles(void);
 
 unsigned char *map_tile(const Camera *camera, int zoom, int x, int y, size_t *length_out);
+
 Json *activity(void);
 
 bool file_hash(const char *path, const EVP_MD *hash, char hex[65]);

@@ -34,6 +34,6 @@ The image expects an existing archive. The following paths are relative to its r
 docker build -t usgs-maps .
 ```
 
-The build runs `make check` before producing the image. The tests use Criterion, AddressSanitizer and UndefinedBehaviorSanitizer. Run `make format` for formatting and `make lint` for the formatting check and static analysis. The build stage contains the full toolchain.
+The build runs `make check` before producing the image. The tests use Criterion, AddressSanitizer and UndefinedBehaviorSanitizer. `make format` applies Uncrustify’s blank-line rules and clang-format’s layout rules. `make lint` verifies the result and runs clang-tidy. The build stage contains the full toolchain.
 
 The executable embeds the page and [Leaflet](src/web/leaflet/LICENSE). The correlation kernel uses AVX2 and FMA on x86-64 and NEON on ARM64. The published image targets x86-64-v3.

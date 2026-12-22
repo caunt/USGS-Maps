@@ -1,13 +1,13 @@
 FROM debian:trixie-slim AS toolchain
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential pkg-config clang-format clang-tidy ca-certificates \
+    build-essential pkg-config clang-format clang-tidy uncrustify ca-certificates \
     libarchive-dev libcriterion-dev libcurl4-openssl-dev libfftw3-dev libgdal-dev libgeos-dev \
     libjpeg62-turbo-dev libjson-c-dev liblapacke-dev libmicrohttpd-dev \
     libpng-dev libsqlite3-dev libssl-dev libvlfeat-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 
 FROM toolchain AS build
-COPY Makefile .clang-tidy .clang-format ./
+COPY Makefile .clang-tidy .clang-format .uncrustify.cfg ./
 COPY src src
 COPY tests tests
 RUN make -j4 check && make -j4

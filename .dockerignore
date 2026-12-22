@@ -1,6 +1,7 @@
 *
 !Makefile
 !.clang-format
+!.uncrustify.cfg
 !.clang-tidy
 !src/
 !tests/

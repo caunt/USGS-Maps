@@ -2,20 +2,25 @@
 #include "maps.h"
 
 enum { PATCH = 24, SIDE = 21, BINS = 441, CENTER = 220, GAP = 12 };
+
 typedef struct {
     int w, h;
     float *p;
 } Image;
+
 typedef struct {
     Point p, d;
 } Match;
+
 typedef struct {
     int n, cap;
     Match *a;
 } Matches;
+
 typedef struct {
     double left, top, right, bottom;
 } Bounds;
+
 typedef struct {
     Camera camera;
     const Film *film;
@@ -28,11 +33,13 @@ typedef struct {
     Image reference, detail;
     Matches controls;
 } Frame;
+
 typedef struct {
     int w, h;
     float *values;
     Point *origins;
 } Costs;
+
 typedef struct {
     int count;
     Point *p, *observed, *xy;
@@ -40,6 +47,7 @@ typedef struct {
     float *score;
     bool *good;
 } Evidence;
+
 typedef struct {
     int n;
     Point *centers;
@@ -50,6 +58,7 @@ typedef struct {
     double distance;
 } Neighbour;
 typedef struct Tree Tree;
+
 typedef struct {
     int n;
     int *ids;
@@ -59,6 +68,7 @@ typedef struct RoadTest RoadTest;
 
 bool attempt(void (*fn)(void *), void *context);
 _Noreturn void reject(const char *format, ...) __attribute__((format(printf, 1, 2)));
+
 void *temporary(size_t count, size_t width);
 void discard(void *ptr);
 void *checkpoint(void);
@@ -79,16 +89,21 @@ Point *smooth_motion(const Matches *matches, const Grid *grid, double radius);
 static inline Point xy_at(const Frame *f, int x, int y, double pitch) {
     return add(f->origin, pt((x + .5) * pitch - .5, (y + .5) * pitch - .5));
 }
+
 static inline Point sensor(const Frame *f, Point xy) {
     Point p = scan_point(&f->camera, xy);
+
     return pt(p.x * f->scale.x, p.y * f->scale.y);
 }
+
 static inline float *at(Image a, int x, int y) {
     return a.p + (size_t)y * a.w + x;
 }
+
 static inline size_t count_pixels(Image a) {
     return area(a.w, a.h);
 }
+
 static inline bool reserved(int x, int y) {
     return (x / 2 * 37 + y / 2 * 19) % 3 == 0;
 }
@@ -116,7 +131,9 @@ void match_template(Image a, Image b, Image result, int channels);
 Matches patches(Image target, Image source, int stride, double support);
 void correlation_fft(float *scores, const float *film, const float *target, int w, int h,
                      const int *positions, int n, int patch, int reach, int channels);
+
 typedef enum { BASIC, NARROW, WIDE, PRECISE, FINE, CONTOUR, CORNER, BROAD, MEDIUM } Descriptor;
+
 Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held, int reach);
 Costs measure(Image target, Image film, bool held);
 void free_costs(Costs *costs);
@@ -138,6 +155,7 @@ void matcher_scores(Matcher *m, const float *source, int w, int h, int pitch, si
 void close_matcher(Matcher *m);
 
 enum Model { SIMILARITY = 2, AFFINE = 3, HOMOGRAPHY = 4 };
+
 int robust_fit(Matches matches, enum Model kind, double tolerance, int iterations, Matrix *result,
                bool *mask);
 Matches landmarks(Image a, Image b, bool training);
@@ -154,6 +172,7 @@ typedef struct {
     float peak, separation;
     bool ok;
 } Shift;
+
 float patch_focus(Image a, int x, int y);
 float *quality_weights(Image film, Image target, const Costs *c, const bool *use);
 float *reliability(const Costs *c, const bool *use, const float *quality);

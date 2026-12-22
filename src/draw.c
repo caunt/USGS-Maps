@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 enum { STEP = 16, SIDE = TILE / STEP + 1 };
+
 typedef struct {
     unsigned char gray, alpha;
 } Pixel;
@@ -11,8 +12,10 @@ typedef struct {
 static void draw(const Sheet *s, const Point *grid, Pixel *pixels, float *priority) {
     Point mesh[SIDE * SIDE];
     double l = s->w, t = s->h, r = 0, b = 0;
+
     for (int i = 0; i < SIDE * SIDE; i++) {
         Point p = mesh[i] = project(s->transform, grid[i]);
+
         if (!isfinite(p.x) || !isfinite(p.y))
             return;
         l = fmin(l, p.x - 4);
@@ -20,6 +23,7 @@ static void draw(const Sheet *s, const Point *grid, Pixel *pixels, float *priori
         r = fmax(r, p.x + 4);
         b = fmax(b, p.y + 4);
     }
+
     l = fmax(s->clip.left, floor(l));
     t = fmax(s->clip.top, floor(t));
     r = fmin(s->clip.right, ceil(r));
@@ -27,16 +31,20 @@ static void draw(const Sheet *s, const Point *grid, Pixel *pixels, float *priori
     if (l >= r || t >= b)
         return;
     GDALDatasetH ds = GDALOpen(s->path, GA_ReadOnly);
+
     if (!ds)
         return;
     GDALRasterBandH band = GDALGetRasterBand(ds, 1);
     double scale = fmax(r - l, b - t) / TILE;
     int level = 1;
+
     for (int i = 0; i < GDALGetOverviewCount(band); i++) {
         int factor = (int)lround((double)s->w / GDALGetRasterBandXSize(GDALGetOverview(band, i)));
+
         if (factor <= scale)
             level = imax(level, factor);
     }
+
     int x0 = imax(0, (int)(floor(l / level) - 2) * level);
     int y0 = imax(0, (int)(floor(t / level) - 2) * level);
     int w = imin(s->w, (int)(ceil(r / level) + 2) * level) - x0;
@@ -46,11 +54,14 @@ static void draw(const Sheet *s, const Point *grid, Pixel *pixels, float *priori
     unsigned short *raw = allocate(area(tw, th), sizeof *raw);
     int div = GDALGetRasterDataType(band) == GDT_UInt16 ? 257 : 1;
     CPLErr result = GDALRasterIO(band, GF_Read, x0, y0, w, h, raw, tw, th, GDT_UInt16, 0, 0);
+
     GDALClose(ds);
     if (result != CE_None || w <= 0 || h <= 0) {
         free(raw);
+
         return;
     }
+
     for (int y = 0; y < TILE; y++)
         for (int x = 0; x < TILE; x++) {
             int j = (y / STEP) * SIDE + x / STEP;
@@ -76,6 +87,7 @@ static void draw(const Sheet *s, const Point *grid, Pixel *pixels, float *priori
             pixels[dst] = (Pixel){(unsigned char)lround(top * (1 - dy) + bottom * dy), 255};
             priority[dst] = (float)weight;
         }
+
     free(raw);
 }
 
@@ -84,16 +96,21 @@ unsigned char *map_tile(const Camera *camera, int zoom, int x, int y, size_t *le
         return NULL;
     double size = 2 * WORLD / ((double)TILE * (1 << zoom));
     Point grid[SIDE * SIDE];
+
     for (int j = 0; j < SIDE; j++)
         for (int i = 0; i < SIDE; i++)
             grid[SIDE * j + i] = negative(
                 camera, pt(-WORLD + size * (x * TILE + i * STEP), WORLD - size * (y * TILE + j * STEP)));
+
     Pixel *pixels = allocate(TILE * TILE, sizeof *pixels);
     float *weight = allocate(TILE * TILE, sizeof *weight);
+
     for (int i = 0; i < TILE * TILE; i++)
         weight[i] = -1;
+
     for (int i = 0; i < camera->n; i++)
         draw(camera->sheet + i, grid, pixels, weight);
+
     free(weight);
     png_image image = {.version = PNG_IMAGE_VERSION,
                        .width = TILE,
@@ -102,6 +119,7 @@ unsigned char *map_tile(const Camera *camera, int zoom, int x, int y, size_t *le
                        .flags = PNG_IMAGE_FLAG_FAST};
     size_t bytes = PNG_IMAGE_PNG_SIZE_MAX(image);
     unsigned char *out = allocate(bytes, 1);
+
     if (!png_image_write_to_memory(&image, out, &bytes, 0, pixels, 0, NULL)) {
         free(out);
         out = NULL;
@@ -109,5 +127,6 @@ unsigned char *map_tile(const Camera *camera, int zoom, int x, int y, size_t *le
     png_image_free(&image);
     free(pixels);
     *length_out = bytes;
+
     return out;
 }

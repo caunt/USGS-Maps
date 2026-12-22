@@ -14,6 +14,7 @@ HEADERS := $(wildcard src/*.h)
 ASSETS := src/web/index.html src/web/leaflet/leaflet.css src/web/leaflet/leaflet.js src/web/leaflet/LICENSE
 OBJECTS := $(patsubst src/%.c,build/%.o,$(SOURCES)) build/assets.o
 TESTS := $(wildcard tests/*.c)
+FILES := $(HEADERS) $(SOURCES) $(TESTS)
 
 .PHONY: all check lint format clean
 all: usgs-maps
@@ -33,10 +34,14 @@ build/assets.o: $(ASSETS) | build
 	objcopy --rename-section .data=.rodata,alloc,load,readonly,data,contents $@
 
 format:
-	clang-format -i $(HEADERS) $(SOURCES) $(TESTS)
+	uncrustify -q -c .uncrustify.cfg -l C --no-backup --replace $(FILES)
+	clang-format -i $(FILES)
 
 lint:
-	clang-format --dry-run --Werror $(HEADERS) $(SOURCES) $(TESTS)
+	clang-format --dry-run --Werror $(FILES)
+	@set -e; for f in $(FILES); do \
+	    uncrustify -q -c .uncrustify.cfg -l C -f "$$f" | clang-format --assume-filename="$$f" | diff -u "$$f" -; \
+	done
 	clang-tidy --quiet $(SOURCES) $(TESTS) -- $(CPPFLAGS) $(CFLAGS)
 
 build/test: $(filter-out src/main.c,$(SOURCES)) $(HEADERS) $(TESTS) build/assets.o

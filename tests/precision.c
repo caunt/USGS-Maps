@@ -4,29 +4,38 @@
 Test(camera, inverse_projection) {
     Matrix m = {{.98, .23, 510., -.11, 1.4, -343., .00002, .00001, 1}};
     Point p = pt(850, 472);
+
     cr_assert_lt(length(sub(project(inverse(m), project(m, p)), p)), 1e-8);
     Point a = pt(34.7, 48.3);
+
     cr_assert_lt(length(sub(lonlat(mercator(a)), a)), 1e-8);
 }
 
 Test(correlation, assembly_matches_fft) {
     enum { N = 64 };
+
     float scene[3 * N * N], film[3 * N * N], fast[BINS], reference[BINS];
     unsigned state = 45;
+
     for (size_t i = 0; i < 3 * N * N; i++) {
         state = 1664525U * state + 1013904223U;
         scene[i] = (float)(state >> 8) / 16777216.f;
     }
+
     for (int c = 0; c < 3; c++)
         for (int y = 0; y < N; y++)
             for (int x = 0; x < N; x++)
                 film[c * N * N + y * N + x] = scene[c * N * N + ((y + 5) % N) * N + (x - 3 + N) % N];
+
     const int anchor[] = {22, 22};
+
     correlate20(fast, film, scene, N, N, anchor, 1);
     correlation_fft(reference, film, scene, N, N, anchor, 1, 20, 10, 3);
     double largest = 0.;
+
     for (int j = 0; j < BINS; j++)
         largest = fmax(largest, fabs(fast[j] - reference[j]));
+
     cr_assert_lt(largest, .00001);
     cr_assert_gt(fast[CENTER - 5 * SIDE + 3], .9999);
 }
@@ -39,6 +48,7 @@ Test(accuracy, enforces_both_precision_limits) {
     double good[10] = {1, 2, 3, 4, 5, 5, 8, 10, 10, 20};
     double median[10] = {1, 2, 3, 4, 5.01, 5.01, 8, 9, 9, 9};
     double upper[10] = {1, 2, 3, 4, 4, 4, 4, 10.01, 10.01, 10.01};
+
     cr_assert(attempt(check, good));
     cr_assert_not(attempt(check, median));
     cr_assert_not(attempt(check, upper));
@@ -47,22 +57,29 @@ Test(accuracy, enforces_both_precision_limits) {
 static void shifted_image(void *unused) {
     Image reference = image(720, 480), film = image(720, 480);
     unsigned seed = 9;
+
     for (size_t i = 0; i < count_pixels(reference); i++) {
         seed = 1664525U * seed + 1013904223U;
         reference.p[i] = 40.f + (float)(seed >> 24) * .7f;
     }
+
     for (int y = 1; y < film.h; y++)
         for (int x = 0; x < film.w - 2; x++)
             *at(film, x + 2, y - 1) = *at(reference, x, y);
+
     Costs cost = measure(reference, film, false);
     Matches m = shifts(film, reference, &cost, 4, false, NULL);
     double *errors = temporary((size_t)m.n, sizeof(double));
+
     for (int i = 0; i < m.n; i++) {
         Match p = m.a[i];
+
         cr_assert_not(reserved((int)p.p.x / 24, (int)p.p.y / 24));
         errors[i] = length(sub(p.d, pt(2, -1)));
     }
+
     double q[3];
+
     quantiles(errors, m.n, q);
     cr_assert_lt(q[2], .15);
 }
@@ -73,6 +90,7 @@ Test(registration, recovers_signed_translation_on_independent_blocks) {
 
 static void unsafe_mesh(void *unused) {
     Grid g = new_grid(3, 3, pt(0, 0), 12);
+
     g.v[4] = pt(3, 0);
     check_shape(&g, true);
 }

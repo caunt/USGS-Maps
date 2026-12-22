@@ -7,3 +7,5 @@ AllowShortIfStatementsOnASingleLine: Never
 AllowShortLoopsOnASingleLine: false
 SortIncludes: CaseSensitive
 BreakBeforeBraces: Attach
+MaxEmptyLinesToKeep: 1
+SeparateDefinitionBlocks: Always

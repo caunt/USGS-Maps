@@ -7,22 +7,30 @@ static Image normalized(Image signal, Image weight, double sigma, double minimum
     Image output = image(w, h);
     void *mark = checkpoint();
     Image blurred = image(w, h), mass = image(w, h), energy = image(w, h);
+
     gaussian(signal, blurred, sigma, 0, false);
     gaussian(weight, mass, sigma, 0, false);
+
     for (size_t k = 0; k < count_pixels(signal); k++) {
         float v = signal.p[k] - weight.p[k] * blurred.p[k] / fmaxf(mass.p[k], .001f);
+
         output.p[k] = v;
         energy.p[k] = v * v;
     }
+
     gaussian(energy, energy, sigma, 0, false);
+
     for (size_t k = 0; k < count_pixels(output); k++)
         output.p[k] = (float)clamp(output.p[k] / sqrt(minimum + energy.p[k]), -2, 2);
+
     rewind_work(mark);
+
     return output;
 }
 
 static Image contrast(Image src, int w, int h, int pitch) {
     Image x = image(src.w, src.h), valid = image(src.w, src.h);
+
     for (int j = 0; j < src.h; j++)
         for (int i = 0; i < src.w; i++) {
             int k = j * src.w + i;
@@ -31,47 +39,62 @@ static Image contrast(Image src, int w, int h, int pitch) {
                 valid.p[k] = 1;
             }
         }
+
     Image values = resize(x, w, h), weights = resize(valid, w, h);
+
     discard(x.p);
     discard(valid.p);
     Image used = image(w, h);
+
     for (int y = 0; y < h; y++)
         for (int i = 0; i < w; i++) {
             bool enough = true;
+
             for (int v = imax(0, y - 1); v <= imin(h - 1, y + 1); v++)
                 for (int u = imax(0, i - 1); u <= imin(w - 1, i + 1); u++)
                     if (*at(weights, u, v) <= .27f)
                         enough = false;
+
             *at(used, i, y) = enough ? 1 : 0;
             *at(values, i, y) = enough ? *at(values, i, y) / fmaxf(.1f, *at(weights, i, y)) : 0;
         }
+
     Image output = normalized(values, used, 4, 6);
+
     for (size_t k = 0; k < count_pixels(output); k++)
         output.p[k] = (float)clamp(output.p[k], -1.8, 1.8);
+
     discard(values.p);
     discard(weights.p);
     discard(used.p);
+
     return output;
 }
 
 static Image band(Image a, int step) {
     Image valid = image(a.w, a.h);
+
     for (size_t i = 0; i < count_pixels(a); i++)
         valid.p[i] = a.p[i] > 1 ? 1.f : 0.f;
+
     Image weight = reduce_image(valid, step), signal = reduce_image(a, step);
     Image result = normalized(signal, weight, 3, 5);
+
     discard(weight.p);
     discard(signal.p);
     discard(valid.p);
+
     return result;
 }
 
 static Image training(Image image_in, int pitch, int step) {
     Image result = reduce_image(image_in, step);
+
     for (int y = 0; y < result.h; y++)
         for (int x = 0; x < result.w; x++)
             if (reserved(x * step * pitch / 24, y * step * pitch / 24))
                 *at(result, x, y) = 0;
+
     return result;
 }
 
@@ -80,13 +103,17 @@ static Matrix orientation(Image ref, Image photo, int pitch, double aspect) {
         m = imax(1, (int)lrint(w / aspect)), pad = w / 5;
     Image a = contrast(ref, w, h, pitch), b = contrast(photo, w, m, pitch);
     Image search = image(w + 2 * pad, h + 2 * pad);
+
     for (int y = 0; y < h; y++)
         memcpy(at(search, pad, pad + y), at(a, 0, y), (size_t)w * sizeof(float));
+
     Matcher *fft = new_matcher(search.w, search.h, 1);
+
     matcher_set(fft, search.p, search.w, count_pixels(search));
     Matrix best = identity();
     double strength = 0;
     Image scores = image(pad * 2 + 1, pad * 2 + 1);
+
     for (int angle = 0; angle < 360 && !atomic_load(&app.stop); angle += 2) {
         for (int k = 0; k <= 15; k++) {
             double scale = .60 + .04 * k, c = cos(angle * M_PI / 180) * scale,
@@ -95,15 +122,21 @@ static Matrix orientation(Image ref, Image photo, int pitch, double aspect) {
             Matrix mat = {
                 {c, s, (1 - c) * cx - s * cy, -s, c, s * cx + (1 - c) * cy + (h - m) * .5, 0, 0, 1}};
             Image pattern = warp_image(b, inverse(mat), w, h);
+
             matcher_scores(fft, pattern.p, w, h, w, count_pixels(pattern), scores.p, false);
             int j = 0;
+
             for (int i = 1; i < scores.w * scores.h; i++)
                 if (scores.p[i] > scores.p[j])
                     j = i;
+
             double sum = 0;
+
             for (size_t i = 0; i < count_pixels(pattern); i++)
                 sum += pattern.p[i] * pattern.p[i];
+
             double merit = scores.p[j] / fmax(1., sqrt(sum));
+
             if (merit > strength) {
                 mat.v[2] += j % scores.w - pad;
                 mat.v[5] += j / scores.w - pad;
@@ -113,6 +146,7 @@ static Matrix orientation(Image ref, Image photo, int pitch, double aspect) {
             discard(pattern.p);
         }
     }
+
     close_matcher(fft);
     if (strength <= 0 || atomic_load(&app.stop))
         reject("cannot estimate camera orientation");
@@ -120,8 +154,10 @@ static Matrix orientation(Image ref, Image photo, int pitch, double aspect) {
                            compose(inverse(best), resize_map(w, h, photo.w, photo.h)));
     int finest = imax(6, (60 + pitch - 1) / pitch);
     int steps[] = {imax(12, finest + 4), imax(8, finest + 2), finest};
+
     for (int k = 0; k < 3; k++) {
         int step = steps[k];
+
         w = photo.w / step;
         h = photo.h / step;
         a = contrast(ref, w, h, pitch);
@@ -130,15 +166,19 @@ static Matrix orientation(Image ref, Image photo, int pitch, double aspect) {
         Matrix tr = compose(inverse(size), compose(model, size));
         Image aligned = warp_image(b, tr, w, h);
         Matches m0 = patches(a, aligned, 10, .85);
+
         for (int j = 0; j < m0.n; j++)
             m0.a[j].d = project(tr, m0.a[j].d);
+
         bool *mask = temporary((size_t)m0.n, sizeof(bool));
         Matrix fit;
         int n = robust_fit(m0, HOMOGRAPHY, 4., 10000, &fit, mask);
+
         if (n < 15 || n * 2 <= m0.n)
             reject("inconsistent camera orientation");
         model = compose(size, compose(fit, inverse(size)));
     }
+
     return model;
 }
 
@@ -147,13 +187,16 @@ static Matches match_band(Image a, Image b, int width, int height, Matrix model,
     Matrix tr = compose(inverse(scale), compose(model, scale));
     Image aligned = warp_image(b, tr, a.w, a.h);
     Matches pairs = patches(a, aligned, stride, .85 * 2 / 3);
+
     for (int i = 0; i < pairs.n; i++) {
         pairs.a[i].p = project(scale, pairs.a[i].p);
         pairs.a[i].d = project(model, project(scale, pairs.a[i].d));
     }
+
     discard(aligned.p);
     discard(a.p);
     discard(b.p);
+
     return pairs;
 }
 
@@ -163,49 +206,64 @@ Matches local_pose(Image ref, Image film, Matrix *pose) {
         Matches ties = landmarks(ref, film, true);
         bool *mask = temporary((size_t)ties.n, sizeof(bool));
         int n = robust_fit(ties, SIMILARITY, 6., 5000, pose, mask);
+
         if (n < 15)
             reject("insufficient frame landmarks");
         int count = 0;
+
         for (int j = 0; j < ties.n; j++)
             if (mask[j])
                 ties.a[count++] = ties.a[j];
+
         ties.n = count;
+
         return ties;
     }
     Image target = training(ref, 1, 6), source = training(film, 1, 6);
     Matches current = {0};
+
     for (int step = 4; step >= 1; step--) {
         current = match_band(band(target, step), band(source, step), ref.w, ref.h, *pose, 10);
         bool *mask = temporary((size_t)current.n, sizeof(bool));
+
         if (robust_fit(current, SIMILARITY, step * step * 6., 5000, pose, mask) < 15)
             reject("inconsistent image landmarks");
         int n = 0;
+
         for (int i = 0; i < current.n; i++)
             if (mask[i])
                 current.a[n++] = current.a[i];
+
         current.n = n;
     }
+
     return current;
 }
 
 static Matches terrain_ties(Image ref, Image film, int pitch, Matrix *pose) {
     Image target = training(ref, pitch, 1), source = training(film, pitch, 1);
     Matches current = {0};
+
     for (int step = 3; step; step--) {
         current = match_band(band(target, step), band(source, step), ref.w, ref.h, *pose, 20);
         if (step > 1) {
             bool *mask = temporary((size_t)current.n, sizeof(bool));
+
             if (robust_fit(current, HOMOGRAPHY, 3 * step, 8000, pose, mask) < 30)
                 reject("insufficient camera controls");
         }
     }
+
     int n = 0;
+
     for (int i = 0; i < current.n; i++)
         if (length(sub(current.a[i].d, project(*pose, current.a[i].p))) < 10)
             current.a[n++] = current.a[i];
+
     if (n < 30)
         reject("insufficient terrain controls");
     current.n = n;
+
     return current;
 }
 
@@ -214,6 +272,7 @@ static void earth_xyz(const Frame *f, Point pixel, double elevation_m, double ou
     double lat = atan(sinh(world.y / EARTH)), lon = world.x / EARTH;
     double s = sin(lat), c = cos(lat), ecc = .0066943799901413165;
     double normal = EARTH / sqrt(1 - ecc * s * s);
+
     out[0] = (normal + elevation_m) * c * cos(lon);
     out[1] = (normal + elevation_m) * c * sin(lon);
     out[2] = (normal * (1 - ecc) + elevation_m) * s;
@@ -221,93 +280,121 @@ static void earth_xyz(const Frame *f, Point pixel, double elevation_m, double ou
 
 static Point perspective(const double camera[11], const double xyz[3]) {
     double x = camera[3], y = camera[7], den = 1;
+
     for (int i = 0; i < 3; i++) {
         x += camera[i] * xyz[i];
         y += camera[i + 4] * xyz[i];
         den += camera[i + 8] * xyz[i];
     }
+
     return pt(x / den, y / den);
 }
 
 static Grid terrain_camera(Frame *f, Matches pairs) {
     enum { INTERVAL = 6 };
+
     Image z = elevation(f, INTERVAL);
     int n = pairs.n;
     double center[3] = {0}, params[11] = {0};
     double *xyz = temporary(area(n, 3), sizeof(double)),
            *design = temporary(area(2 * n, 11), sizeof(double));
     double *rhs = temporary(area(2, n), sizeof(double)), *weight = temporary(area(2, n), sizeof(double));
+
     for (int i = 0; i < n; i++) {
         Point p = pairs.a[i].p, d = mul(sub(p, f->origin), 1. / INTERVAL);
+
         earth_xyz(f, p, linear(z, d.x, d.y), xyz + 3 * i);
+
         for (int j = 0; j < 3; j++)
             center[j] += xyz[3 * i + j] / n;
+
         weight[i * 2] = weight[i * 2 + 1] = 1;
     }
+
     for (int i = 0; i < n; i++) {
         double *row = design + 22 * i;
+
         rhs[2 * i] = pairs.a[i].d.x;
         rhs[2 * i + 1] = pairs.a[i].d.y;
+
         for (int j = 0; j < 3; j++) {
             xyz[3 * i + j] = (xyz[3 * i + j] - center[j]) / 100000;
             row[j] = row[15 + j] = xyz[3 * i + j];
             row[8 + j] = -rhs[2 * i] * row[j];
             row[19 + j] = -rhs[2 * i + 1] * row[j];
         }
+
         row[3] = row[18] = 1;
     }
+
     int support = 0;
     const double radii[] = {1200, 600, 240, 120, 60, 30};
+
     for (int pass = 0; pass < 6; pass++) {
         fit_linear(design, rhs, weight, n * 2, 11, 1, params);
         support = 0;
+
         for (int i = 0; i < n; i++) {
             double error = length(sub(perspective(params, xyz + 3 * i), pairs.a[i].d)) * 10;
+
             support += error < 60;
             double normalized_distance = error / radii[imin(5, pass + 1)];
+
             weight[2 * i] = weight[2 * i + 1] = 1. / sqrt(1 + normalized_distance * normalized_distance);
         }
     }
+
     if (support < 30)
         reject("insufficient terrain agreement");
     Matrix back = inverse(f->camera.camera);
     Grid field = new_grid(z.w, z.h, f->origin, INTERVAL);
+
     for (int j = 0; j < z.h; j++)
         for (int i = 0; i < z.w; i++) {
             Point p = add(f->origin, pt(i * INTERVAL, j * INTERVAL));
             double a[3];
             earth_xyz(f, p, *at(z, i, j), a);
+
             for (int k = 0; k < 3; k++)
                 a[k] = (a[k] - center[k]) / 100000;
+
             Point film = perspective(params, a);
             Point actual = sub(mul(project(back, mul(add(film, pt(.5, .5)), .25)), 4), pt(.5, .5));
             field.v[j * z.w + i] = sub(actual, p);
         }
+
     check_shape(&field, false);
+
     return field;
 }
 
 void align_overview(Frame *f) {
     int steps[] = {2, 3, 4, 6, 8, 12, 16, 24, 48}, pitch = 48;
+
     for (int i = 0; i < 9; i++)
         if (imax(f->w, f->h) <= 5000 * steps[i]) {
             pitch = steps[i];
             break;
         }
+
     Image film = render(f, pitch, false), ref = esri(f, pitch);
     const double *box = f->camera.bounds;
     Matrix pose = orientation(ref, film, pitch, (box[2] - box[0]) / (box[3] - box[1]));
     Matches controls = {0};
+
     if (fmin(f->scale.x, f->scale.y) <= 10. && f->camera.theta < .001) {
         controls = terrain_ties(ref, film, pitch, &pose);
+
         for (int i = 0; i < controls.n; i++) {
             Point a = controls.a[i].p, b = controls.a[i].d;
+
             controls.a[i].p = add(f->origin, sub(mul(add(a, pt(.5, .5)), pitch), pt(.5, .5)));
             controls.a[i].d = add(f->origin, sub(mul(add(b, pt(.5, .5)), pitch), pt(.5, .5)));
         }
     }
     Matrix axis = {{pitch * .25, 0, (f->origin.x + pitch * .5) / 4, 0, pitch * .25,
                     (f->origin.y + pitch * .5) / 4, 0, 0, 1}};
+
     f->camera.camera = compose(axis, compose(pose, inverse(axis)));
     model_bounds(f, film_extent(&f->camera));
     if (controls.n)

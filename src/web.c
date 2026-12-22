@@ -17,9 +17,11 @@
 
 static int settlements(void) {
     int n = 0;
+
     for (int i = 0; i < app.nplaces; i++)
         if (atomic_load(&app.place[i].visits))
             n++;
+
     return n;
 }
 
@@ -28,8 +30,10 @@ Json *activity(void) {
     int active = atomic_load(&app.active), downloading = atomic_load(&app.transfers);
     int done = 0, views = 0;
     int64_t bytes = 0, speed = 0;
+
     for (int i = 0; i < app.nfilms; i++) {
         Film *f = app.film + i;
+
         if (atomic_load(&f->archived)) {
             done++;
             bytes += f->bytes;
@@ -37,9 +41,11 @@ Json *activity(void) {
             bytes += atomic_load(&f->received);
         speed += atomic_load(&f->rate);
         const Map *m = atomic_load(&f->map);
+
         if (m)
             views += m->nplaces;
     }
+
     STR(out, "state", active || downloading ? "running" : "idle");
     INT(out, "total", app.nfilms);
     INT(out, "downloaded", done);
@@ -52,41 +58,52 @@ Json *activity(void) {
     INT(out, "failed", atomic_load(&app.failed));
     INT(out, "settlements", settlements());
     INT(out, "validatedViews", views);
+
     return out;
 }
 
 static int by_area(const void *a, const void *b) {
     const Place *p = *(const Place *const *)a, *q = *(const Place *const *)b;
+
     if (p->area != q->area)
         return p->area > q->area ? -1 : 1;
+
     return strcmp(p->id, q->id);
 }
 
 static Json *pins(void) {
     const Place **list = allocate((size_t)app.nplaces, sizeof *list);
     int n = 0;
+
     for (int i = 0; i < app.nplaces; i++)
         if (atomic_load(&app.place[i].visits))
             list[n++] = app.place + i;
+
     qsort(list, (size_t)n, sizeof *list, by_area);
     Json *array = json_object_new_array();
+
     for (int i = 0; i < n; i++) {
         const Place *p = list[i];
         Json *entry = json_object_new_array();
+
         json_object_array_add(entry, json_object_new_string(p->id));
         json_object_array_add(entry, json_object_new_double(p->lat));
         json_object_array_add(entry, json_object_new_double(p->lon));
         json_object_array_add(entry, json_object_new_string(p->en));
         json_object_array_add(array, entry);
     }
+
     free(list);
+
     return array;
 }
 
 static Json *record(sqlite3_stmt *s, int count) {
     Json *row = json_object_new_object();
+
     for (int j = 0; j < count; j++) {
         const char *key = sqlite3_column_name(s, j);
+
         switch (sqlite3_column_type(s, j)) {
         case SQLITE_INTEGER:
             INT(row, key, sqlite3_column_int64(s, j));
@@ -101,26 +118,36 @@ static Json *record(sqlite3_stmt *s, int count) {
             FIELD(row, key, NULL);
         }
     }
+
     int p = place_index(string_field(row, "id"));
+
     INT(row, "count", p >= 0 ? atomic_load(&app.place[p].count) : 0);
+
     return row;
 }
 
 static Json *rows(sqlite3 *db, const char *sql, const char **args, int n, int limit) {
     sqlite3_stmt *s = NULL;
+
     if (sqlite3_prepare_v2(db, sql, -1, &s, NULL) != SQLITE_OK)
         return NULL;
+
     for (int j = 0; j < n; j++)
         sqlite3_bind_text(s, j + 1, args[j], -1, SQLITE_STATIC);
+
     Json *records = json_object_new_array();
+
     while (limit && sqlite3_step(s) == SQLITE_ROW) {
         int p = place_index((const char *)sqlite3_column_text(s, 0));
+
         if (p >= 0 && atomic_load(&app.place[p].count) > 0) {
             json_object_array_add(records, record(s, sqlite3_column_count(s)));
             limit--;
         }
     }
+
     sqlite3_finalize(s);
+
     return records;
 }
 
@@ -129,9 +156,11 @@ static Json *search(sqlite3 *db, const char *text) {
     int n = 0;
     size_t length_out = 0;
     mbstate_t in = {0}, out = {0};
+
     for (int i = 0; text && *text && i < 95 && n < 4; i++) {
         wchar_t c;
         size_t read_count = mbrtowc(&c, text, MB_CUR_MAX, &in);
+
         if (read_count == (size_t)-1 || read_count == (size_t)-2 || !read_count)
             break;
         text += read_count;
@@ -145,22 +174,29 @@ static Json *search(sqlite3 *db, const char *text) {
         if (length_out + MB_CUR_MAX >= sizeof words[0])
             break;
         size_t len = wcrtomb(words[n] + length_out, (wchar_t)towlower(c), &out);
+
         if (len == (size_t)-1)
             break;
         length_out += len;
     }
+
     if (length_out)
         n++;
     if (n == 0)
         return json_object_new_array();
     char first[520], also[520], more[3][520];
+
     snprintf(first, sizeof first, "%s%%", words[0]);
     snprintf(also, sizeof also, "%% %s%%", words[0]);
+
     for (int j = 1; j < 4; j++) {
         const char *word = j < n ? words[j] : "";
+
         snprintf(more[j - 1], sizeof more[0], "%%%s%%", word);
     }
+
     const char *args[] = {first, also, more[0], more[1], more[2]};
+
     return rows(db,
                 "SELECT " COLUMNS ",r.name oblast,a.name district FROM places p "
                 "LEFT JOIN places r ON p.region=r.id LEFT JOIN places b ON p.parent=b.id LEFT JOIN "
@@ -176,25 +212,31 @@ static Json *search(sqlite3 *db, const char *text) {
 
 static bool in_photo(const Camera *camera, Point world) {
     Point p = negative(camera, world);
+
     for (int i = 0; i < camera->n; i++) {
         const Sheet *sheet = camera->sheet + i;
         Point q = project(sheet->transform, p);
         Rect b = sheet->clip;
+
         if (q.x > b.left && q.x < b.right && q.y > b.top && q.y < b.bottom)
             return true;
     }
+
     return false;
 }
 
 static Json *focus_bounds(GEOSContextHandle_t geo, const GEOSGeometry *poly, const Camera *camera) {
     double x0, y0, x1, y1;
+
     if (!GEOSGeom_getExtent_r(geo, poly, &x0, &y0, &x1, &y1))
         return NULL;
     double bounds[4] = {x1, y1, x0, y0};
     const GEOSPreparedGeometry *shape = GEOSPrepare_r(geo, poly);
+
     if (!shape)
         return NULL;
     int hits = 0, inside = 0;
+
     for (int j = 0; j < 96; j++)
         for (int i = 0; i < 96; i++) {
             double x = x0 + i * (x1 - x0) / 95, y = y0 + j * (y1 - y0) / 95;
@@ -209,35 +251,45 @@ static Json *focus_bounds(GEOSContextHandle_t geo, const GEOSGeometry *poly, con
             bounds[2] = fmax(bounds[2], x);
             bounds[3] = fmax(bounds[3], y);
         }
+
     GEOSPreparedGeom_destroy_r(geo, shape);
     if (hits < 4 || 2 * hits > inside)
         return NULL;
     Json *array = json_object_new_array();
+
     for (int i = 0; i < 4; i++)
         json_object_array_add(array, json_object_new_double(bounds[i]));
+
     return array;
 }
 
 static int chronological(const void *a, const void *b) {
     const Film *p = *(const Film *const *)a, *q = *(const Film *const *)b;
     int cmp = strcmp(p->day, q->day);
+
     return cmp ? cmp : strcmp(p->id, q->id);
 }
+
 static Json *timeline(int index, GEOSContextHandle_t geo, const GEOSGeometry *polygon) {
     const Film **list = allocate((size_t)app.nfilms, sizeof *list);
     int count = 0;
+
     for (int j = 0; j < app.nfilms; j++)
         if (coverage(atomic_load(&app.film[j].map), index))
             list[count++] = app.film + j;
+
     qsort(list, (size_t)count, sizeof *list, chronological);
     Json *array = json_object_new_array();
+
     for (int i = 0; i < count; i++) {
         const Film *f = list[i];
         const Map *m = atomic_load(&f->map);
         const Location *loc = coverage(m, index);
+
         if (!loc)
             continue;
         Json *row = json_object_new_object();
+
         STR(row, "id", f->id);
         STR(row, "day", f->day);
         STR(row, "label", f->label);
@@ -249,36 +301,45 @@ static Json *timeline(int index, GEOSContextHandle_t geo, const GEOSGeometry *po
             FIELD(row, "focusBounds", focus_bounds(geo, polygon, &m->camera));
         json_object_array_add(array, row);
     }
+
     free(list);
+
     return array;
 }
 
 static Json *place_info(sqlite3 *db, const char *id) {
     int index = place_index(id);
+
     if (index < 0)
         return NULL;
     sqlite3_stmt *s = NULL;
+
     if (sqlite3_prepare_v2(db, "SELECT " COLUMNS ",p.wkb,p.bbox FROM places p WHERE id=?", -1, &s,
                            NULL) != SQLITE_OK)
         return NULL;
     sqlite3_bind_text(s, 1, id, -1, SQLITE_STATIC);
     if (sqlite3_step(s) != SQLITE_ROW) {
         sqlite3_finalize(s);
+
         return NULL;
     }
     Json *result = record(s, 11);
     const char *box = (const char *)sqlite3_column_text(s, 12);
+
     FIELD(result, "bbox", box ? json_tokener_parse(box) : NULL);
     GEOSContextHandle_t geo = GEOS_init_r();
     const unsigned char *wkb = sqlite3_column_blob(s, 11);
     GEOSGeometry *poly =
         wkb ? GEOSGeomFromWKB_buf_r(geo, wkb, (size_t)sqlite3_column_bytes(s, 11)) : NULL;
+
     sqlite3_finalize(s);
     double l, t, r, b;
+
     if (poly && GEOSGeom_getExtent_r(geo, poly, &l, &t, &r, &b)) {
         GEOSGeometry *small = GEOSTopologyPreserveSimplify_r(geo, poly, fmax(r - l, b - t) / 1100);
         GEOSGeoJSONWriter *writer = GEOSGeoJSONWriter_create_r(geo);
         char *shape = GEOSGeoJSONWriter_writeGeometry_r(geo, writer, small ? small : poly, 0);
+
         if (shape) {
             FIELD(result, "shape", json_tokener_parse(shape));
             GEOSFree_r(geo, shape);
@@ -293,6 +354,7 @@ static Json *place_info(sqlite3 *db, const char *id) {
     if (poly)
         GEOSGeom_destroy_r(geo, poly);
     GEOS_finish_r(geo);
+
     return result;
 }
 
@@ -304,20 +366,25 @@ static bool number(const char *text, int *value) {
     if (!text || !*text)
         return false;
     char *end = NULL;
+
     errno = 0;
     long n = strtol(text, &end, 10);
+
     if (*end || errno || n < 0 || n > INT_MAX)
         return false;
     *value = (int)n;
+
     return true;
 }
 
 static enum MHD_Result reply(struct MHD_Connection *conn, unsigned int code, const char *mime,
                              const void *data, size_t size, enum MHD_ResponseMemoryMode mode) {
     struct MHD_Response *r = MHD_create_response_from_buffer(size, (void *)data, mode);
+
     if (!r) {
         if (mode == MHD_RESPMEM_MUST_FREE)
             free((void *)data);
+
         return MHD_NO;
     }
     MHD_add_response_header(r, "Content-Type", mime);
@@ -328,7 +395,9 @@ static enum MHD_Result reply(struct MHD_Connection *conn, unsigned int code, con
         "default-src 'self'; img-src 'self' blob: data: https://server.arcgisonline.com; script-src "
         "'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'");
     enum MHD_Result ok = MHD_queue_response(conn, code, r);
+
     MHD_destroy_response(r);
+
     return ok;
 }
 
@@ -339,6 +408,7 @@ static enum MHD_Result error_reply(struct MHD_Connection *c, unsigned int code) 
 static enum MHD_Result tile_request(struct MHD_Connection *conn, const char *path) {
     char id[56];
     const char *delimiter = strchr(path, '/');
+
     if (!delimiter || strcmp(delimiter, "/tile") || (size_t)(delimiter - path) >= sizeof id)
         return error_reply(conn, 404);
     memcpy(id, path, (size_t)(delimiter - path));
@@ -346,6 +416,7 @@ static enum MHD_Result tile_request(struct MHD_Connection *conn, const char *pat
     const char *place = param(conn, "place");
     int idx = place ? place_index(place) : -1;
     int z = 0, x = 0, y = 0;
+
     if (!number(param(conn, "z"), &z) || !number(param(conn, "x"), &x) ||
         !number(param(conn, "y"), &y) || z > 22 || x >= (1 << z) || y >= (1 << z))
         return error_reply(conn, 400);
@@ -360,8 +431,10 @@ static enum MHD_Result tile_request(struct MHD_Connection *conn, const char *pat
             unsigned char *png = map_tile(&m->camera, z, x, y, &bytes);
             if (!png)
                 return error_reply(conn, 503);
+
             return reply(conn, 200, "image/png", png, bytes, MHD_RESPMEM_MUST_FREE);
         }
+
     return error_reply(conn, 404);
 }
 
@@ -396,6 +469,7 @@ static enum MHD_Result handle(void *cls, struct MHD_Connection *conn, const char
         doc = pins();
     else if (!strcmp(path, "/api/generation")) {
         char generation[64];
+
         snprintf(generation, sizeof generation, "%" PRId64 "-%d", app.started,
                  atomic_load(&app.published));
         doc = json_object_new_object();
@@ -423,7 +497,9 @@ static enum MHD_Result handle(void *cls, struct MHD_Connection *conn, const char
     const char *text = json_object_to_json_string_ext(doc, JSON_C_TO_STRING_PLAIN);
     enum MHD_Result ok =
         reply(conn, 200, "application/json; charset=utf-8", text, strlen(text), MHD_RESPMEM_MUST_COPY);
+
     json_object_put(doc);
+
     return ok;
 }
 
