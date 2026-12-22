@@ -334,7 +334,7 @@ void image_checks(Frame *f, const Tree *controls, Evidence groups[3], Matches *s
 
     discard(corners.p);
     DetailScores detail;
-    Costs base = measure(target, film, true, &detail);
+    Costs base = measure(target, film, 10, true, &detail);
     size_t blocks = area(base.w, base.h);
     // All four views share the patch locations and original pixels. Only
     // their correlation scores and the resulting matches differ.

@@ -112,7 +112,7 @@ static void shifted_image(void *unused) {
         for (int x = 0; x < film.w - 2; x++)
             *at(film, x + 2, y - 1) = *at(reference, x, y);
 
-    Costs cost = measure(reference, film, false, NULL);
+    Costs cost = measure(reference, film, 10, false, NULL);
     Matches m = shifts(film, reference, &cost, 4, false, NULL);
     double *errors = temporary((size_t)m.n, sizeof(double));
 
@@ -128,8 +128,25 @@ static void shifted_image(void *unused) {
     quantiles(errors, m.n, q);
     cr_assert_lt(q[2], .15);
 
+    // The same pixel shift at 20 m is twice as large in the camera grid.
+    Costs coarse = measure(reference, film, 20, false, NULL);
+    Matches rough = shifts(film, reference, &coarse, 4, false, NULL);
+    double *scaled = temporary((size_t)rough.n, sizeof(double));
+
+    for (int i = 0; i < rough.n; i++) {
+        Match tie = rough.a[i];
+
+        cr_assert_eq(fmod(tie.p.x + .5, 2 * PATCH), PATCH);
+        cr_assert_eq(fmod(tie.p.y + .5, 2 * PATCH), PATCH);
+        cr_assert_not(reserved((int)tie.p.x / PATCH, (int)tie.p.y / PATCH));
+        scaled[i] = length(sub(tie.d, pt(4, -2)));
+    }
+
+    quantiles(scaled, rough.n, q);
+    cr_assert_lt(q[2], .3);
+
     DetailScores detail;
-    Costs held = measure(reference, film, true, &detail);
+    Costs held = measure(reference, film, 10, true, &detail);
     Costs a = correlate(reference, film, 10, PRECISE, true, 10);
     Costs b = correlate(film, reference, 10, PRECISE, true, 10);
     Costs narrow = correlate(reference, film, 10, NARROW, true, 10);

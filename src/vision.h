@@ -40,6 +40,7 @@ typedef struct {
 
 typedef struct {
     int w, h, patch, reach;
+    int spacing; // Distance between patch centres in units of a 240 m block.
     float *values;
     Point *origins;
 } Costs;
@@ -157,7 +158,7 @@ typedef struct {
 
 void blend_scores(Costs c, Image target, Image film, Descriptor mode, float keep, float add_weight,
                   DetailScores *details);
-Costs measure(Image target, Image film, bool held, DetailScores *details);
+Costs measure(Image target, Image film, int pitch, bool held, DetailScores *details);
 Costs rescore(Costs grid, Image target, Image film, Descriptor mode);
 void free_costs(Costs *costs);
 Matches shifts(Image film, Image target, const Costs *costs, double sigma, bool adaptive, float **peaks);

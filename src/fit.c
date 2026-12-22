@@ -1,8 +1,8 @@
 #include "vision.h"
 #include <string.h>
 
-static Costs fine_match(Image target, Image photo) {
-    Costs a = correlate(target, photo, 10, BASIC, false, 10);
+static Costs fine_match(Image target, Image photo, int pitch) {
+    Costs a = correlate(target, photo, pitch, BASIC, false, 10);
 
     blend_scores(a, target, photo, FINE, .35f, .65f, NULL);
 
@@ -163,18 +163,24 @@ void fit_window(Frame *f, bool first) {
 
     Grid *g = &f->camera.grid;
 
+    // Only reduce the early fit when neither film axis resolves 20 m.
+    // Terrain fitting and the final correction use the original grid.
+    Image reduced = fmin(f->scale.x, f->scale.y) >= 20 ? reduce_image(f->reference, 2) : (Image){0};
+
     for (int pass = 0; pass < 4; pass++) {
         void *mark = checkpoint();
-        Image photo = render(f, 1, true);
-        Costs c = pass == 0 || pass == 3 ? measure(f->reference, photo, false, NULL)
-                                         : fine_match(f->reference, photo);
         bool terrain = pass == 1 && f->panorama;
+        int step = reduced.p && !terrain && pass < 3 ? 2 : 1;
+        Image ref = step == 2 ? reduced : f->reference;
+        Image photo = render(f, step, step == 1);
+        Costs c = pass == 0 || pass == 3 ? measure(ref, photo, 10 * step, false, NULL)
+                                         : fine_match(ref, photo, 10 * step);
         float *peak = NULL;
-        Matches ties =
-            shifts(photo, f->reference, &c, pass == 3 ? 12. : 4., false, terrain ? &peak : NULL);
+        Matches ties = shifts(photo, ref, &c, pass == 3 ? 12. : 4., false, terrain ? &peak : NULL);
 
         free_costs(&c);
-        Point *delta = smooth_motion(&ties, g, 85.);
+        // Keep the same neighbourhood in patch units as the grid spacing changes.
+        Point *delta = smooth_motion(&ties, g, 85. * step);
 
         if (terrain)
             relief(f, ties, peak, delta);
@@ -183,6 +189,7 @@ void fit_window(Frame *f, bool first) {
         rewind_work(mark);
     }
 
+    discard(reduced.p);
     if (detailed)
         refine_detail(f);
 }
@@ -231,7 +238,7 @@ void refine(Frame *f, Point *streets) {
 
     update_grid(&probe.camera.grid, shift);
     film = render(&probe, 1, true);
-    Costs c = measure(f->reference, film, false, NULL);
+    Costs c = measure(f->reference, film, 10, false, NULL);
     bool *keep = training_mask(&c);
     float *quality = quality_weights(film, f->reference, &c, keep);
     float *weights = reliability(&c, keep, quality);
@@ -261,7 +268,7 @@ static Point *broad_motion(const Frame *f, Image photo, double radius) {
     void *mark = checkpoint();
     Image softness;
     Image target = optical_resolution(photo, f->reference, &softness);
-    Costs c = measure(target, photo, false, NULL);
+    Costs c = measure(target, photo, 10, false, NULL);
     Matches broad = shifts(photo, target, &c, radius, false, NULL);
 
     free_costs(&c);

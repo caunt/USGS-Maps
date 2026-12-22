@@ -40,7 +40,7 @@ bool *training_mask(const Costs *c) {
     for (int y = 0; y < c->h; y++)
         for (int x = 0; x < c->w; x++) {
             int i = y * c->w + x;
-            if (reserved(x, y) || c->origins[i].x < 0)
+            if (reserved(x * c->spacing, y * c->spacing) || c->origins[i].x < 0)
                 continue;
 
             for (int k = 0; k < BINS; k++)
@@ -349,12 +349,14 @@ Matches shifts(Image film, Image target, const Costs *c, double sigma, bool adap
     }
 
     Matches m = {0};
+    int stride = PATCH * c->spacing;
 
     for (int j = 0; j < c->h; j++)
         for (int i = 0; i < c->w; i++) {
             int k = j * c->w + i;
             if (chosen[k].ok)
-                add_match(&m, pt(i * 24 + 11.5, j * 24 + 11.5), chosen[k].d);
+                add_match(&m, pt((i + .5) * stride - .5, (j + .5) * stride - .5),
+                          mul(chosen[k].d, c->spacing));
         }
 
     if (m.n < 30)

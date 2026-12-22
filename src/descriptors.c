@@ -240,7 +240,7 @@ static int support(const unsigned char *ok, int step, int n) {
     return sum;
 }
 
-static Point *patch_grid(Image target, Image film, int n, int reach, bool held) {
+static Point *patch_grid(Image target, Image film, int n, int reach, int spacing, bool held) {
     int w = film.w, h = film.h, rows = h / n, cols = w / n;
     Point *origins = temporary(area(cols, rows), sizeof(Point));
     unsigned char *valid = search_support(target, film, reach + 1);
@@ -249,7 +249,7 @@ static Point *patch_grid(Image target, Image film, int n, int reach, bool held) 
         for (int x = 0; x < cols; x++) {
             Point *p = origins + y * cols + x;
             *p = pt(-1, -1);
-            if (held != reserved(x, y))
+            if (held != reserved(x * spacing, y * spacing))
                 continue;
 
             int count = support(valid + y * n * w + x * n, w, n);
@@ -284,16 +284,19 @@ static Point *patch_grid(Image target, Image film, int n, int reach, bool held) 
 }
 
 Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held, int reach) {
-    if ((pitch != 10 && pitch != 5) || film.w != target.w || film.h != target.h ||
-        (reach != 10 && reach != 20))
+    if ((pitch != 5 && pitch != 10 && pitch != 20) || (pitch == 20 && held) || film.w != target.w ||
+        film.h != target.h || (reach != 10 && reach != 20))
         reject("incompatible correlation grids");
 
-    int n = 240 / pitch;
+    // A 20 m patch spans a complete 2 x 2 group of 10 m patches. All four
+    // belong to the same side of the training/verification split.
+    int n = imax(PATCH, 240 / pitch), spacing = n * pitch / 240;
     Costs grid = {.w = film.w / n,
                   .h = film.h / n,
                   .patch = n,
                   .reach = reach,
-                  .origins = patch_grid(target, film, n, reach, held)};
+                  .spacing = spacing,
+                  .origins = patch_grid(target, film, n, reach, spacing, held)};
 
     return rescore(grid, target, film, mode);
 }
@@ -414,8 +417,8 @@ void free_costs(Costs *c) {
     *c = (Costs){0};
 }
 
-Costs measure(Image target, Image film, bool held, DetailScores *details) {
-    Costs a = correlate(target, film, 10, NARROW, held, 10);
+Costs measure(Image target, Image film, int pitch, bool held, DetailScores *details) {
+    Costs a = correlate(target, film, pitch, NARROW, held, 10);
 
     blend_scores(a, target, film, WIDE, .25f, .25f, NULL);
     blend_scores(a, target, film, PRECISE, 1.f, .5f, details);
