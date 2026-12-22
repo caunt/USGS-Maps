@@ -141,7 +141,7 @@ void correlation_fft(float *scores, const float *film, const float *target, int 
 typedef enum { BASIC, NARROW, WIDE, PRECISE, FINE, CONTOUR, CORNER, BROAD, MEDIUM } Descriptor;
 
 Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held, int reach);
-Costs measure(Image target, Image film, bool held);
+Costs measure(Image target, Image film, bool held, Costs *precise);
 void free_costs(Costs *costs);
 Matches shifts(Image film, Image target, const Costs *costs, double sigma, bool adaptive, float **peaks);
 Image optical_resolution(Image film, Image reference, Image *softness);

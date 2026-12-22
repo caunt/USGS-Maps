@@ -321,20 +321,19 @@ static float vote(float value) {
 void image_checks(Frame *f, const Tree *controls, Evidence groups[3], Matches *streets) {
     Image film = render(f, 1, false), soft;
     Image target = optical_resolution(film, f->reference, &soft);
-    Costs base = measure(target, film, true);
     Image strength = structure(film), corners = structure(target);
 
     for (size_t i = 0; i < count_pixels(strength); i++)
         strength.p[i] = sqrtf(strength.p[i] * corners.p[i]);
 
     discard(corners.p);
+    Costs a, base = measure(target, film, true, &a);
     Costs street = copy_costs(base);
 
     balance(street, strength, true);
     evaluate(f, film, target, controls, street, NULL, NULL, streets);
     discard(street.values);
-    Costs a = correlate(target, film, 10, PRECISE, true, 10),
-          b = correlate(film, target, 10, PRECISE, true, 10);
+    Costs b = correlate(film, target, 10, PRECISE, true, 10);
     size_t blocks = area(a.w, a.h);
 
     for (size_t i = 0; i < blocks; i++)

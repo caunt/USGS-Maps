@@ -302,7 +302,7 @@ static void map_region(const Frame *f, Image dst, int left, int top, int w, int 
 
     pthread_t workers[7];
     int n = 0;
-    int wanted = imin(8, imax(2, app.threads / imax(1, atomic_load(&app.active))));
+    int wanted = imin(8, imax(1, 2 * app.threads / imax(1, atomic_load(&app.active))));
 
     atomic_fetch_add(&app.fetching, 1);
 

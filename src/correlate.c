@@ -13,8 +13,12 @@ typedef float Lane __attribute__((vector_size(16)));
 static inline Lane dot(Lane sum, const float *p, float a) {
     Lane x;
 
-    memcpy(&x, p, sizeof x);
-    __asm__("fmla %0.4s, %1.4s, %2.s[0]" : "+w"(sum) : "w"(x), "w"(a));
+    // Keep the load adjacent to its FMA so GCC does not spill the
+    // overlapping inputs of the unrolled loop to the stack.
+    __asm__("ldr %q1, %2\n\t"
+            "fmla %0.4s, %1.4s, %3.s[0]"
+            : "+w"(sum), "=&w"(x)
+            : "m"(*(const float(*)[4])p), "w"(a));
 
     return sum;
 }

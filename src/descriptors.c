@@ -315,7 +315,7 @@ void free_costs(Costs *c) {
     *c = (Costs){0};
 }
 
-Costs measure(Image target, Image film, bool held) {
+Costs measure(Image target, Image film, bool held, Costs *precise) {
     Costs a = correlate(target, film, 10, NARROW, held, 10);
     Costs b = correlate(target, film, 10, WIDE, held, 10);
     size_t n = area(a.w, a.h) * BINS;
@@ -329,7 +329,10 @@ Costs measure(Image target, Image film, bool held) {
     for (size_t i = 0; i < n; i++)
         a.values[i] += .5f * d.values[i];
 
-    free_costs(&d);
+    if (precise)
+        *precise = d;
+    else
+        free_costs(&d);
 
     return a;
 }

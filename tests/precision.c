@@ -68,7 +68,7 @@ static void shifted_image(void *unused) {
         for (int x = 0; x < film.w - 2; x++)
             *at(film, x + 2, y - 1) = *at(reference, x, y);
 
-    Costs cost = measure(reference, film, false);
+    Costs cost = measure(reference, film, false, NULL);
     Matches m = shifts(film, reference, &cost, 4, false, NULL);
     double *errors = temporary((size_t)m.n, sizeof(double));
 
@@ -83,6 +83,13 @@ static void shifted_image(void *unused) {
 
     quantiles(errors, m.n, q);
     cr_assert_lt(q[2], .15);
+
+    Costs detail, held = measure(reference, film, true, &detail);
+    Costs expected = correlate(reference, film, 10, PRECISE, true, 10);
+    size_t n = area(held.w, held.h);
+
+    cr_assert_arr_eq(detail.origins, expected.origins, n * sizeof(Point));
+    cr_assert_arr_eq(detail.values, expected.values, n * BINS * sizeof(float));
 }
 
 Test(registration, recovers_signed_translation_on_independent_blocks) {

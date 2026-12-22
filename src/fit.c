@@ -171,7 +171,7 @@ void fit_window(Frame *f, bool first) {
     for (int pass = 0; pass < 4; pass++) {
         void *mark = checkpoint();
         Image photo = render(f, 1, true);
-        Costs c = pass == 0 || pass == 3 ? measure(f->reference, photo, false)
+        Costs c = pass == 0 || pass == 3 ? measure(f->reference, photo, false, NULL)
                                          : fine_match(f->reference, photo);
         bool terrain = pass == 1 && f->panorama;
         float *peak = NULL;
@@ -236,7 +236,7 @@ void refine(Frame *f, Point *streets) {
 
     update_grid(&probe.camera.grid, shift);
     film = render(&probe, 1, true);
-    Costs c = measure(f->reference, film, false);
+    Costs c = measure(f->reference, film, false, NULL);
     bool *keep = training_mask(&c);
     float *quality = quality_weights(film, f->reference, &c, keep);
     float *weights = reliability(&c, keep, quality);
@@ -266,7 +266,7 @@ static Point *broad_motion(const Frame *f, Image photo, double radius) {
     void *mark = checkpoint();
     Image softness;
     Image target = optical_resolution(photo, f->reference, &softness);
-    Costs c = measure(target, photo, false);
+    Costs c = measure(target, photo, false, NULL);
     Matches broad = shifts(photo, target, &c, radius, false, NULL);
 
     free_costs(&c);
