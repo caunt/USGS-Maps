@@ -219,6 +219,7 @@ typedef struct {
     Film *film;
     Map *map;
     GDALDatasetH images[MAX_SHEETS];
+    struct FilmWindow *windows;
 } Run;
 
 static void solve(void *arg) {
@@ -239,6 +240,7 @@ static void solve(void *arg) {
     Areas areas = {0};
 
     locate(&f, &areas);
+    f.windows = &run->windows;
     f.camera.grid = new_grid(f.w / GAP + 2, f.h / GAP + 2, f.origin, GAP);
     double *weights = temporary(area(f.camera.grid.w, f.camera.grid.h), sizeof(double));
     int count = 0;
@@ -280,6 +282,8 @@ Map *realign(Film *film) {
     Map *map = allocate(1, sizeof *map);
     Run run = {.film = film, .map = map};
     bool ok = attempt(solve, &run);
+
+    free_windows(run.windows);
 
     for (int i = 0; i < map->camera.n; i++)
         if (run.images[i])

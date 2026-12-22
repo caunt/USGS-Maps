@@ -187,3 +187,73 @@ Test(registration, native_correction_requires_independent_directions) {
     VSIUnlink(sheet.path);
     GDALDestroyDriverManager();
 }
+
+Test(registration, repeated_windows_preserve_fractional_crops_and_camera_updates) {
+    // The fine scale is wider than a single film read. Shifting the camera
+    // moves its crop without changing the original sheet or its resolution.
+    enum { W = 66003, H = 139, PATCH_WIDTH = 1024 };
+
+    GDALAllRegister();
+    Sheet sheets[] = {
+        {.path = "/vsimem/left.tif", .w = W, .h = H, .clip = {0, 0, 450, H}, .transform = identity()},
+        {.path = "/vsimem/right.tif",
+         .w = W,
+         .h = H,
+         .clip = {450, 0, PATCH_WIDTH, H},
+         .transform = identity()}};
+
+    for (int i = 0; i < 2; i++) {
+        GDALDataType type = i ? GDT_UInt16 : GDT_Byte;
+        GDALDatasetH ds = GDALCreate(GDALGetDriverByName("GTiff"), sheets[i].path, W, H, 1, type, NULL);
+
+        cr_assert_not_null(ds);
+        uint16_t row[PATCH_WIDTH];
+
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < PATCH_WIDTH; x++)
+                row[x] = (uint16_t)(i ? (x * 61 + y * 139) % 65535 : (x * 17 + y * 5) % 251);
+
+            cr_assert_eq(GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Write, 0, y, PATCH_WIDTH, 1, row,
+                                      PATCH_WIDTH, 1, GDT_UInt16, 0, 0),
+                         CE_None);
+        }
+
+        GDALClose(ds);
+    }
+
+    Frame frame = {.w = 128,
+                   .h = 16,
+                   .camera = {.sheet = sheets,
+                              .n = 2,
+                              .theta = .27,
+                              .span = {32, 4},
+                              .bounds = {0, 0, 900, H},
+                              .camera = identity()}};
+    struct FilmWindow *windows = NULL;
+
+    for (int i = 0; i < 6; i++) {
+        double pitch = i % 2 ? .5 : 1.;
+
+        frame.camera.camera.v[2] = (i / 2) % 2;
+        frame.camera.camera.v[0] = i >= 4 ? .95 : 1.;
+        frame.windows = NULL;
+        Image direct = render(&frame, pitch, false);
+
+        frame.windows = &windows;
+        Image saved = render(&frame, pitch, false);
+        struct FilmWindow *head = windows;
+
+        cr_assert_not_null(head);
+        Image replay = render(&frame, pitch, false);
+
+        cr_assert_eq(head, windows);
+        cr_assert_arr_eq(direct.p, saved.p, count_pixels(direct) * sizeof(float));
+        cr_assert_arr_eq(direct.p, replay.p, count_pixels(direct) * sizeof(float));
+        rewind_work(NULL);
+    }
+
+    free_windows(windows);
+    VSIUnlink(sheets[0].path);
+    VSIUnlink(sheets[1].path);
+    GDALDestroyDriverManager();
+}

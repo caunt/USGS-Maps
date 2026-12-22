@@ -7,9 +7,93 @@
 #include <string.h>
 #include <unistd.h>
 
-static Image read_window(const Sheet *s, double x, double y, double w, double h, int out_w, int out_h,
-                         double sigma) {
-    Image a = image(out_w, out_h);
+// The source rectangle must match exactly. GDAL can round a fractional
+// window differently from the corresponding crop of a larger reduction.
+typedef struct FilmWindow {
+    struct FilmWindow *previous;
+    const Sheet *sheet;
+    double x, y, w, h;
+    int width, height;
+    size_t used;
+    bool wide;
+    uint16_t data[];
+} FilmWindow;
+
+void free_windows(FilmWindow *window) {
+    while (window) {
+        FilmWindow *previous = window->previous;
+
+        free(window);
+        window = previous;
+    }
+}
+
+static void unpack(Image a, const FilmWindow *window) {
+    size_t n = count_pixels(a);
+
+    if (!window->wide) {
+        const unsigned char *p = (const unsigned char *)window->data;
+
+        for (size_t i = 0; i < n; i++)
+            a.p[i] = p[i];
+    } else {
+        for (size_t i = 0; i < n; i++)
+            a.p[i] = (float)window->data[i] / 257.f;
+    }
+}
+
+// Store only exact integer samples, before the camera-dependent blur.
+static void remember(FilmWindow **windows, Image a, const Sheet *s, double x, double y, double w,
+                     double h, bool wide) {
+    size_t used = *windows ? (*windows)->used : 0;
+    size_t n = count_pixels(a);
+    size_t bytes = sizeof(FilmWindow) + n * (wide ? 2 : 1);
+
+    // Bound each worker's extra memory. Larger reads still use GDAL directly.
+    if (used + bytes > 512 * 1024 * 1024)
+        return;
+
+    FilmWindow *window = malloc(bytes);
+
+    if (!window)
+        return;
+
+    *window = (FilmWindow){*windows, s, x, y, w, h, a.w, a.h, used + bytes, wide};
+    unsigned char *narrow = (unsigned char *)window->data;
+    int changed = 0;
+#pragma omp simd reduction(| : changed)
+
+    for (size_t i = 0; i < n; i++) {
+        if (wide) {
+            window->data[i] = (uint16_t)a.p[i];
+            changed |= (float)window->data[i] != a.p[i];
+        } else {
+            narrow[i] = (unsigned char)a.p[i];
+            changed |= (float)narrow[i] != a.p[i];
+        }
+    }
+
+    if (changed)
+        free(window);
+    else
+        *windows = window;
+}
+
+static void read_pixels(FilmWindow **windows, Image a, const Sheet *s, double x, double y, double w,
+                        double h) {
+    int out_w = a.w, out_h = a.h;
+
+    if (out_w >= w)
+        windows = NULL;
+
+    for (const FilmWindow *p = windows ? *windows : NULL; p; p = p->previous)
+        if (p->sheet == s && p->width == out_w && p->height == out_h && p->x == x && p->y == y &&
+            p->w == w && p->h == h) {
+            unpack(a, p);
+
+            return;
+        }
+
     GDALDatasetH ds = GDALOpenShared(s->path, GA_ReadOnly);
 
     if (!ds)
@@ -30,15 +114,25 @@ static Image read_window(const Sheet *s, double x, double y, double w, double h,
               GDALRasterIOEx(band, GF_Read, left, top, imin(s->w - left, imax((int)lrint(w), 1)),
                              imin(s->h - top, imax((int)lrint(h), 1)), a.p, out_w, out_h, GDT_Float32, 0,
                              0, &args) == CE_None;
-    bool wide = band && GDALGetRasterDataType(band) == GDT_UInt16;
+    GDALDataType type = band ? GDALGetRasterDataType(band) : GDT_Unknown;
 
     GDALClose(ds);
     if (!ok)
         reject("failed to read film pixels");
 
-    if (wide)
+    if (windows && (type == GDT_Byte || type == GDT_UInt16))
+        remember(windows, a, s, x, y, w, h, type == GDT_UInt16);
+
+    if (type == GDT_UInt16)
         for (size_t i = 0; i < count_pixels(a); i++)
             a.p[i] /= 257.f;
+}
+
+static Image read_window(FilmWindow **windows, const Sheet *s, double x, double y, double w, double h,
+                         int out_w, int out_h, double sigma) {
+    Image a = image(out_w, out_h);
+
+    read_pixels(windows, a, s, x, y, w, h);
 
     if (sigma > .1)
         gaussian(a, a, sigma, 0, false);
@@ -47,7 +141,8 @@ static Image read_window(const Sheet *s, double x, double y, double w, double h,
 }
 
 Image read_sheet(const Sheet *sheet, Rect box, int w, int h) {
-    return read_window(sheet, box.left, box.top, box.right - box.left, box.bottom - box.top, w, h, 0);
+    return read_window(NULL, sheet, box.left, box.top, box.right - box.left, box.bottom - box.top, w, h,
+                       0);
 }
 
 static void points_for_tile(const Frame *f, double pitch, int x, int y, int w, int h, bool training,
@@ -83,6 +178,44 @@ static void points_for_tile(const Frame *f, double pitch, int x, int y, int w, i
     discard(g.v);
 }
 
+static Bounds extent(const Point *points, int n) {
+    double left = INFINITY, right = -INFINITY, top = INFINITY, bottom = -INFINITY;
+
+#pragma omp simd reduction(min : left, top) reduction(max : right, bottom)
+
+    for (int i = 0; i < n; i++) {
+        Point a = points[i];
+
+        left = a.x < left ? a.x : left;
+        right = a.x > right ? a.x : right;
+        top = a.y < top ? a.y : top;
+        bottom = a.y > bottom ? a.y : bottom;
+    }
+
+    return (Bounds){left, top, right, bottom};
+}
+
+// An affine sheet reaches its extreme coordinates at the four corners.
+// Each tile can omit sheets that cannot contain any of its sample points.
+static bool intersects(const Sheet *s, Bounds b) {
+    const double *m = s->transform.v;
+
+    if (m[6] != 0 || m[7] != 0 || m[8] != 1)
+        return true;
+
+    Rect r = s->clip;
+    unsigned outside = 15;
+
+    for (int j = 0; j < 4; j++) {
+        Point p = project(s->transform, pt(j & 1 ? b.right : b.left, j & 2 ? b.bottom : b.top));
+
+        outside &=
+            (p.x < r.left) | ((p.x >= r.right) << 1) | ((p.y < r.top) << 2) | ((p.y >= r.bottom) << 3);
+    }
+
+    return outside == 0;
+}
+
 Image render(const Frame *f, double pitch, bool training) {
     int w = (int)ceil(f->w / pitch), h = (int)ceil(f->h / pitch);
     Image out = image(w, h);
@@ -107,9 +240,16 @@ Image render(const Frame *f, double pitch, bool training) {
             int width = imin(w - x, BLOCK), height = imin(h - y, BLOCK);
             points_for_tile(f, pitch, x, y, width, height, training, points);
             int incomplete = width * height;
+            Bounds tile = {0};
+
+            if (cam->n > 1)
+                tile = extent(points, incomplete);
 
             for (int piece = 0; piece < cam->n && incomplete; piece++) {
                 const Sheet *s = cam->sheet + piece;
+                if (cam->n > 1 && !intersects(s, tile))
+                    continue;
+
                 Rect clip = s->clip;
                 int div = imax(1, (int)lrint(5 * pitch * s->h / (cam->span.y * 40)));
                 int sw = imax(1, (int)lrint((double)s->w / div)),
@@ -143,7 +283,7 @@ Image render(const Frame *f, double pitch, bool training) {
                 bool entire = area(sw, sh) <= 64000000 && imax(sw, sh) < 32767;
                 if (entire) {
                     if (!full[piece].p)
-                        full[piece] = read_window(s, 0, 0, s->w, s->h, sw, sh, sigma);
+                        full[piece] = read_window(f->windows, s, 0, 0, s->w, s->h, sw, sh, sigma);
 
                     patch = full[piece];
                 } else {
@@ -155,7 +295,8 @@ Image render(const Frame *f, double pitch, bool training) {
                     if (dx <= 0 || dy <= 0 || area(dx, dy) > 450000000)
                         reject("invalid film sampling window");
 
-                    patch = read_window(s, x0 / sx, y0 / sy, dx / sx, dy / sy, dx, dy, sigma);
+                    patch =
+                        read_window(f->windows, s, x0 / sx, y0 / sy, dx / sx, dy / sy, dx, dy, sigma);
                 }
 
                 for (int j = 0; j < height; j++)

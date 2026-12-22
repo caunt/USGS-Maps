@@ -34,6 +34,7 @@ typedef struct {
     Bounds core, extent;
     bool panorama, sparse;
     Image reference, detail;
+    struct FilmWindow **windows;
     Matches controls;
 } Frame;
 
@@ -128,6 +129,7 @@ void box_filter(Image a, Image dst, int size);
 void normal_filter(double *out, const double *src, int n, double sigma);
 Image warp_image(Image source, Matrix map, int w, int h);
 Image esri(const Frame *frame, double pitch);
+void free_windows(struct FilmWindow *window);
 Image render(const Frame *frame, double pitch, bool training);
 Point terrain_tile(Point location);
 Image elevation(const Frame *frame, int gap);
