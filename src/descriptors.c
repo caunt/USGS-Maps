@@ -8,8 +8,8 @@ static Image channel(Image source, int i) {
     return source;
 }
 
-static Image channels(int w, int h) {
-    return (Image){w, h, temporary(area(w, h) * 3, sizeof(float))};
+static Image scratch_image(int w, int h, int planes) {
+    return (Image){w, h, scratch_array(area(w, h) * planes, sizeof(float))};
 }
 
 typedef struct {
@@ -18,54 +18,76 @@ typedef struct {
 } Response;
 
 static inline void gradient(const float *prev, const float *row, const float *next, int i, int a, int b,
-                            int k, float *norm, Image out, Image extra, Response response) {
+                            float *gx, float *gy, float *power, Response response) {
     float side = response.side, center = response.center;
     float x = side * ((prev[b] - prev[a]) + (next[b] - next[a])) + center * (row[b] - row[a]);
     float y = side * ((next[a] - prev[a]) + (next[b] - prev[b])) + center * (next[i] - prev[i]);
-    float p = x * x + y * y;
 
-    if (!out.p) {
-        norm[i] = p;
-
-        return;
-    }
-
-    float weight = 1.f / (p + response.strength * norm[i] + response.bias);
-    float gain = response.gain;
-    size_t n = count_pixels(out);
-
-    out.p[k] += gain * ((x * x - y * y) * weight);
-    out.p[k + n] += gain * (2 * x * y * weight);
-    out.p[k + 2 * n] += gain * (p * weight + (extra.p ? extra.p[k] : 0));
+    gx[i] = x;
+    gy[i] = y;
+    power[i] = x * x + y * y;
 }
 
-// Recompute the two differences in registers instead of streaming three
-// full-size intermediate images back from memory.
-static inline void gradients(Image in, Image norm, Image out, Image extra, Response response) {
-    int w = in.w, h = in.h;
+// Keep only the gradients awaiting their local mean.
+static void gradients(Image in, Image out, Image extra, Response response, int size) {
+    int w = in.w, h = in.h, r = size / 2, depth = r + 2, next = 0;
+    Image dx = image(w, depth), dy = image(w, depth), sums = image(w, imin(h, 2 * r + 2));
+    double *totals = temporary(w, sizeof(double));
+    float *norm = temporary(w, sizeof(float));
+    size_t n = count_pixels(in);
 
     for (int j = 0; j < h; j++) {
-        const float *prev = at(in, 0, j ? j - 1 : 1), *row = at(in, 0, j),
-                    *next = at(in, 0, j + 1 < h ? j + 1 : h - 2);
-        float *q = at(norm, 0, j);
+        for (; next < h && next <= j + r + 1; next++) {
+            const float *prev = at(in, 0, next ? next - 1 : 1), *row = at(in, 0, next),
+                        *below = at(in, 0, next + 1 < h ? next + 1 : h - 2);
+            float *gx = at(dx, 0, next % depth), *gy = at(dy, 0, next % depth);
 
-        for (int edge = 0; edge < 2; edge++) {
-            int i = edge ? w - 1 : 0, a = i ? i - 1 : 1;
-
-            gradient(prev, row, next, i, a, a, j * w + i, q, out, extra, response);
-        }
-
+            gradient(prev, row, below, 0, 1, 1, gx, gy, norm, response);
+            gradient(prev, row, below, w - 1, w - 2, w - 2, gx, gy, norm, response);
 #pragma omp simd
 
-        for (int i = 1; i < w - 1; i++)
-            gradient(prev, row, next, i, i - 1, i + 1, j * w + i, q, out, extra, response);
+            for (int i = 1; i < w - 1; i++)
+                gradient(prev, row, below, i, i - 1, i + 1, gx, gy, norm, response);
+
+            box_sum(norm, at(sums, 0, next % sums.h), w, r);
+        }
+
+        box_mean(sums, totals, norm, j, h, size);
+        float *gx = at(dx, 0, j % depth), *gy = at(dy, 0, j % depth);
+#pragma omp simd
+
+        for (int i = 0; i < w; i++) {
+            int k = j * w + i;
+            float x = gx[i], y = gy[i], p = x * x + y * y;
+            float weight = 1.f / (p + response.strength * norm[i] + response.bias);
+            float xx = (x * x - y * y) * weight, xy = 2 * x * y * weight,
+                  energy = p * weight + (extra.p ? extra.p[k] : 0.f);
+
+            // The first level writes all channels. Later levels add their contribution.
+            if (response.gain == 1.f) {
+                out.p[k] = xx;
+                out.p[k + n] = xy;
+                out.p[k + 2 * n] = energy;
+            } else {
+                out.p[k] += response.gain * xx;
+                out.p[k + n] += response.gain * xy;
+                out.p[k + 2 * n] += response.gain * energy;
+            }
+        }
     }
 }
 
-static void level(Image src, Image out, double sigma, Descriptor mode, float gain) {
-    int w = src.w, h = src.h;
+// A tile starts inside the original raster. The blur handles its borders
+// locally, without copying each input into a tightly packed image.
+typedef struct {
+    const float *p;
+    int stride;
+} Tile;
+
+static void level(Tile src, Image out, double sigma, Descriptor mode, float gain) {
+    int w = out.w, h = out.h;
     void *mark = checkpoint();
-    Image g = image(w, h), norm = image(w, h), extra = {0};
+    Image g = scratch_image(w, h, 1), extra = {0};
     bool fine = mode == FINE, classic = mode <= WIDE || mode == BROAD || mode == MEDIUM;
     Response response = {.gain = gain,
                          .strength = classic          ? .24f
@@ -79,12 +101,10 @@ static void level(Image src, Image out, double sigma, Descriptor mode, float gai
                          .side = classic ? 1.f : 3.f / 32,
                          .center = classic ? 2.f : 10.f / 32};
 
-    gaussian(src, g, sigma, 0, false);
-    gradients(g, norm, (Image){0}, extra, response);
-    box_filter(norm, norm, classic ? 19 : fine ? 11 : mode == CORNER ? 13 : 15);
+    gaussian_rows(src.p, src.stride, g, sigma, 0, false);
     if (fine) {
-        extra = image(w, h);
-        Image abs2 = image(w, h);
+        extra = scratch_image(w, h, 1);
+        Image abs2 = scratch_image(w, h, 1);
 
         gaussian(g, extra, 1.2, 7, false);
 
@@ -99,12 +119,12 @@ static void level(Image src, Image out, double sigma, Descriptor mode, float gai
             extra.p[i] = .4f * tanhf(extra.p[i] / sqrtf(.55f * abs2.p[i] + 1));
     }
 
-    gradients(g, norm, out, extra, response);
+    gradients(g, out, extra, response, classic ? 19 : fine ? 11 : mode == CORNER ? 13 : 15);
     rewind_work(mark);
 }
 
-static void emphasize(Image source, Image out, Descriptor mode) {
-    Image edge = channels(source.w, source.h);
+static void emphasize(Tile source, Image out, Descriptor mode) {
+    Image edge = scratch_image(out.w, out.h, 3);
 
     level(source, edge, mode == CORNER ? .8 : .9, mode, 1);
 
@@ -125,15 +145,14 @@ static void emphasize(Image source, Image out, Descriptor mode) {
     discard(edge.p);
 }
 
-static Image describe(Image source, Descriptor mode) {
-    int w = source.w, h = source.h;
-    Image out = channels(w, h);
+static Image describe(Tile source, int w, int h, Descriptor mode) {
+    Image out = scratch_image(w, h, 3);
     void *mark = checkpoint();
 
     if (mode == PRECISE || mode == CORNER || mode == CONTOUR) {
         level(source, out, .64, PRECISE, 1);
         level(source, out, 1.1, PRECISE, .65f);
-        Image coarse = image(w, h);
+        Image coarse = scratch_image(w, h, 1);
 
         for (int c = 0; c < 3; c++) {
             Image a = channel(out, c);
@@ -264,15 +283,6 @@ static Point *patch_grid(Image target, Image film, int n, int reach, bool held) 
     return origins;
 }
 
-static Image crop(Image src, int x, int y, int w, int h) {
-    Image dst = image(w, h);
-
-    for (int j = 0; j < h; j++)
-        memcpy(at(dst, 0, j), at(src, x, y + j), (size_t)w * sizeof(float));
-
-    return dst;
-}
-
 Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held, int reach) {
     if ((pitch != 10 && pitch != 5) || film.w != target.w || film.h != target.h ||
         (reach != 10 && reach != 20))
@@ -339,9 +349,9 @@ static Costs score_grid(Costs c, Image target, Image film, Descriptor mode, Deta
                 continue;
 
             void *mark = checkpoint();
-            Image map = crop(target, left, top, w, h), scan = crop(film, left, top, w, h);
-            Image a = describe(map, mode), b = describe(scan, mode);
-            float *values = temporary((size_t)BINS * hits, sizeof(float));
+            Tile map = {at(target, left, top), target.w}, scan = {at(film, left, top), film.w};
+            Image a = describe(map, w, h, mode), b = describe(scan, w, h, mode);
+            float *values = scratch_array((size_t)BINS * hits, sizeof(float));
             if (n == 24 && reach == 10)
                 correlate20(values, b.p, a.p, h, w, xy, hits);
             else

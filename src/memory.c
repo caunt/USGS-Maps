@@ -31,11 +31,12 @@ static void push(Block *p) {
     head = p;
 }
 
-void *temporary(size_t count, size_t width) {
+static void *reserve(size_t count, size_t width, bool clear) {
     if (!width || count > (SIZE_MAX - sizeof(Block)) / width)
         reject("invalid array size");
 
-    Block *p = calloc(1, sizeof *p + count * width);
+    size_t bytes = sizeof(Block) + count * width;
+    Block *p = clear ? calloc(1, bytes) : malloc(bytes);
 
     if (!p)
         reject("out of memory");
@@ -43,6 +44,15 @@ void *temporary(size_t count, size_t width) {
     push(p);
 
     return p + 1;
+}
+
+void *temporary(size_t count, size_t width) {
+    return reserve(count, width, true);
+}
+
+// For arrays that are fully written before they are first read.
+void *scratch_array(size_t count, size_t width) {
+    return reserve(count, width, false);
 }
 
 void discard(void *ptr) {

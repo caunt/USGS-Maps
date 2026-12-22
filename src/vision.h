@@ -73,6 +73,7 @@ bool attempt(void (*fn)(void *), void *context);
 _Noreturn void reject(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
 void *temporary(size_t count, size_t width);
+void *scratch_array(size_t count, size_t width);
 void discard(void *ptr);
 void *checkpoint(void);
 void rewind_work(void *point);
@@ -117,7 +118,10 @@ Image resize(Image source, int w, int h);
 Image reduce_image(Image source, int factor);
 float linear(Image a, double x, double y);
 float sample(Image a, double x, double y);
+void gaussian_rows(const float *source, int stride, Image out, double sigma, int size, bool zero);
 void gaussian(Image a, Image dst, double sigma, int size, bool outside_zero);
+void box_sum(const float *p, float *q, int w, int r);
+void box_mean(Image tmp, double *totals, float *q, int y, int h, int size);
 void box_filter(Image a, Image dst, int size);
 void normal_filter(double *out, const double *src, int n, double sigma);
 Image warp_image(Image source, Matrix map, int w, int h);

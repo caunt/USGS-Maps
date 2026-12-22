@@ -501,3 +501,25 @@ Test(registration, every_texture_scale_excludes_reserved_pixels) {
 
     rewind_work(NULL);
 }
+
+Test(image, strided_blur_uses_only_the_selected_tile) {
+    Image source = image(181, 83), tile = image(145, 61);
+    Image copy = image(tile.w, tile.h), direct = image(tile.w, tile.h);
+
+    for (int y = 0; y < tile.h; y++) {
+        for (int x = 0; x < tile.w; x++)
+            *at(tile, x, y) = (float)((x * x + 19 * y + 11 * x * y) % 251) + 5.f;
+
+        memcpy(at(source, 13, y + 9), at(tile, 0, y), (size_t)tile.w * sizeof(float));
+    }
+
+    for (int zero = 0; zero <= 1; zero++) {
+        for (int size = 0; size < 4; size++) {
+            gaussian(tile, copy, 1.3, size, zero);
+            gaussian_rows(at(source, 13, 9), source.w, direct, 1.3, size, zero);
+            cr_assert_arr_eq(direct.p, copy.p, count_pixels(tile) * sizeof(float));
+        }
+    }
+
+    rewind_work(NULL);
+}

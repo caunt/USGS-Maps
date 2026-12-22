@@ -223,14 +223,22 @@ static inline void blur_row(float *restrict dest, int w, const float *const *row
 }
 
 void gaussian(Image src, Image out, double sigma, int size, bool zero) {
-    if (src.w != out.w || src.h != out.h || !(sigma > 0))
+    if (src.w != out.w || src.h != out.h)
+        reject("bad blur dimensions");
+
+    gaussian_rows(src.p, src.w, out, sigma, size, zero);
+}
+
+void gaussian_rows(const float *source, int stride, Image out, double sigma, int size, bool zero) {
+    if (stride < out.w || !(sigma > 0))
         reject("bad blur dimensions");
 
     int r = size ? size / 2 : ((int)lrint(8 * sigma + 1) | 1) / 2;
 
     if (r <= 0) {
-        if (src.p != out.p)
-            memcpy(out.p, src.p, count_pixels(src) * sizeof(float));
+        if (source != out.p)
+            for (int j = 0; j < out.h; j++)
+                memcpy(at(out, 0, j), source + (size_t)j * stride, (size_t)out.w * sizeof(float));
 
         return;
     }
@@ -251,7 +259,7 @@ void gaussian(Image src, Image out, double sigma, int size, bool zero) {
     for (int i = 0; i <= r; i++)
         kernel[i] = (float)(kernel[i] / sum);
 
-    int w = src.w, h = src.h;
+    int w = out.w, h = out.h;
     // Once a row leaves the vertical filter it can be overwritten, even
     // when the input and output are the same image.
     Image tmp = image(w, imin(h, 2 * r + 1));
@@ -262,7 +270,8 @@ void gaussian(Image src, Image out, double sigma, int size, bool zero) {
 
     for (int y = 0; y < h; y++) {
         for (; next < h && next <= y + r; next++) {
-            float *t = at(tmp, 0, next % tmp.h), *p = at(src, 0, next);
+            float *t = at(tmp, 0, next % tmp.h);
+            const float *p = source + (size_t)next * stride;
 
             memcpy(row + r, p, (size_t)w * sizeof(float));
             if (!zero)
@@ -291,6 +300,50 @@ void gaussian(Image src, Image out, double sigma, int size, bool zero) {
     discard(kernel);
 }
 
+void box_sum(const float *p, float *q, int w, int r) {
+    double sum = 0;
+
+    for (int j = -r; j <= r; j++)
+        sum += p[reflect(j, w)];
+
+    int x = 0;
+
+    for (; x < imin(w, r); x++) {
+        q[x] = (float)sum;
+        sum += (double)p[reflect(x + r + 1, w)] - p[reflect(x - r, w)];
+    }
+
+    for (; x < w - r - 1; x++) {
+        q[x] = (float)sum;
+        sum += (double)p[x + r + 1] - p[x - r];
+    }
+
+    for (; x < w; x++) {
+        q[x] = (float)sum;
+        sum += (double)p[reflect(x + r + 1, w)] - p[x - r];
+    }
+}
+
+void box_mean(Image tmp, double *totals, float *q, int y, int h, int size) {
+    int w = tmp.w, r = size / 2;
+
+    if (!y)
+        for (int j = -r; j <= r; j++) {
+            const float *p = at(tmp, 0, reflect(j, h) % tmp.h);
+
+            for (int x = 0; x < w; x++)
+                totals[x] += p[x];
+        }
+
+    const float *a = at(tmp, 0, reflect(y - r, h) % tmp.h),
+                *b = at(tmp, 0, reflect(y + r + 1, h) % tmp.h);
+
+    for (int x = 0; x < w; x++) {
+        q[x] = (float)(totals[x] / (size * size));
+        totals[x] += (double)b[x] - a[x];
+    }
+}
+
 void box_filter(Image src, Image dst, int size) {
     int w = src.w, h = src.h, r = size / 2;
     Image tmp = image(w, imin(h, 2 * r + 2));
@@ -301,45 +354,11 @@ void box_filter(Image src, Image dst, int size) {
         for (; next < h && next <= y + r + 1; next++) {
             const float *p = at(src, 0, next);
             float *q = at(tmp, 0, next % tmp.h);
-            double sum = 0;
 
-            for (int j = -r; j <= r; j++)
-                sum += p[reflect(j, w)];
-
-            int x = 0;
-
-            for (; x < imin(w, r); x++) {
-                q[x] = (float)sum;
-                sum += (double)p[reflect(x + r + 1, w)] - p[reflect(x - r, w)];
-            }
-
-            for (; x < w - r - 1; x++) {
-                q[x] = (float)sum;
-                sum += (double)p[x + r + 1] - p[x - r];
-            }
-
-            for (; x < w; x++) {
-                q[x] = (float)sum;
-                sum += (double)p[reflect(x + r + 1, w)] - p[x - r];
-            }
+            box_sum(p, q, w, r);
         }
 
-        if (!y)
-            for (int j = -r; j <= r; j++) {
-                const float *p = at(tmp, 0, reflect(j, h) % tmp.h);
-
-                for (int x = 0; x < w; x++)
-                    totals[x] += p[x];
-            }
-
-        const float *a = at(tmp, 0, reflect(y - r, h) % tmp.h),
-                    *b = at(tmp, 0, reflect(y + r + 1, h) % tmp.h);
-        float *q = at(dst, 0, y);
-
-        for (int x = 0; x < w; x++) {
-            q[x] = (float)(totals[x] / (size * size));
-            totals[x] += (double)b[x] - a[x];
-        }
+        box_mean(tmp, totals, at(dst, 0, y), y, h, size);
     }
 
     discard(tmp.p);
