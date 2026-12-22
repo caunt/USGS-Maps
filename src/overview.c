@@ -148,6 +148,15 @@ static Matrix orientation(Image ref, Image photo, int pitch, double aspect) {
 
             double merit = scores.p[j] / fmax(1., sqrt(sum));
 
+            // The reference grid follows the footprint's principal axes.
+            // Prefer a centered, similarly sized exposure among competing peaks.
+            double tilt = fmin(fabs(s), fabs(c));
+            double expected =
+                fabs(c) >= fabs(s) ? fmin(1., (double)h / m) : fmin((double)w / m, (double)h / w);
+            double size_error = scale - expected;
+            double offset = len2(pt(j % scores.w - pad, j / scores.w - pad)) / (w * (double)w);
+
+            merit /= 1. + 3 * (tilt * tilt + size_error * size_error + 3 * offset);
             if (merit > strength) {
                 mat.v[2] += j % scores.w - pad;
                 mat.v[5] += j / scores.w - pad;
