@@ -129,24 +129,48 @@ static int strongest(const void *a, const void *b) {
     return (p->score < q->score) - (p->score > q->score);
 }
 
-static int search_section(Matcher *m, Image ref, Image src, int x, int half, Vote *selected) {
+typedef struct {
+    double center, radius, dx, dy;
+} Footprint;
+
+static int search_section(Matcher *global, Image ref, Image src, int x, int half, Vote *selected,
+                          Footprint view) {
     Vote peaks[180];
     int found = 0;
 
-    for (int sign = 1; sign >= -1; sign -= 2)
+    for (int sign = 1; sign >= -1; sign -= 2) {
+        Matcher *m = global;
+        int left = 0, right = ref.w;
+
+        if (!global) {
+            double center = sign > 0 ? view.center : ref.w - view.center;
+            double extent = view.radius + half * view.dx;
+
+            left = imax(0, (int)floor(center - extent));
+            right = imin(ref.w, (int)ceil(center + extent));
+            if (right <= left)
+                continue;
+
+            m = new_matcher(right - left, ref.h, 1);
+            matcher_set(m, at(ref, left, 0), ref.w, count_pixels(ref));
+        }
+
         for (int i = 0; i < 5; i++)
             for (int j = 0; j < 3; j++)
                 for (int k = -1; k <= 1; k++) {
-                    double sx = .8 + .15 * i, sy = .8 + .15 * j, shear = k * .15;
+                    double sx = global ? .8 + .15 * i : view.dx * (.88 + .06 * i);
+                    double sy = global ? .8 + .15 * j : view.dy * (.92 + .08 * j);
+                    double shear = k * (global ? .15 : .06);
                     int w = (int)lrint(1.65 * half * sx), h = (int)lrint(1.6 * half * sy);
-                    if (w > ref.w || h > ref.h || !w || !h)
+                    if (w > right - left || h > ref.h || !w || !h)
                         continue;
 
                     Image pattern = image(w, h);
 
                     for (int v = 0; v < h; v++)
                         for (int u = 0; u < w; u++) {
-                            double along = (u - w * .5) * sign / sx;
+                            double along =
+                                (u - w * .5 + (global ? 0 : shear * (v - h * .5))) * sign / sx;
                             double across = (v - h * .5 - shear * (u - w * .5)) * sign / sy;
                             double px = nearbyint((x + along) * 32.) / 32.,
                                    py = nearbyint((src.h * .5 + across) * 32.) / 32.;
@@ -154,7 +178,7 @@ static int search_section(Matcher *m, Image ref, Image src, int x, int half, Vot
                                 *at(pattern, u, v) = sample(src, px, py);
                         }
 
-                    Image scores = image(ref.w - w + 1, ref.h - h + 1);
+                    Image scores = image(right - left - w + 1, ref.h - h + 1);
                     matcher_scores(m, pattern.p, w, h, w, count_pixels(pattern), scores.p, true);
 
                     for (int rank = 0; rank < 2; rank++) {
@@ -164,8 +188,12 @@ static int search_section(Matcher *m, Image ref, Image src, int x, int half, Vot
                             if (scores.p[t] > scores.p[index])
                                 index = t;
 
+                        if (scores.p[index] <= 0)
+                            break;
+
                         int u = index % scores.w, v = index / scores.w;
-                        peaks[found++] = (Vote){pt(u + w * .5, v + h * .5), scores.p[index], sy, sign};
+                        peaks[found++] =
+                            (Vote){pt(left + u + w * .5, v + h * .5), scores.p[index], sy, sign};
 
                         for (int row = imax(0, v - 10); row <= imin(v + 10, scores.h - 1); row++)
                             for (int col = imax(0, u - 10); col <= imin(u + 10, scores.w - 1); col++)
@@ -176,6 +204,10 @@ static int search_section(Matcher *m, Image ref, Image src, int x, int half, Vot
                     discard(pattern.p);
                     discard(scores.p);
                 }
+
+        if (!global)
+            close_matcher(m);
+    }
 
     qsort(peaks, (size_t)found, sizeof(Vote), strongest);
     int n = 0;
@@ -217,34 +249,49 @@ static Image strip_map(const Frame *frame, Point pad) {
     return target;
 }
 
-void find_strip(Frame *f, Bounds box, double width) {
-    void *mark = checkpoint();
-    Camera *c = &f->camera;
+// The first sweep covers the entire map. When the peaks do not span
+// the film, project each section through the camera's scan angle and
+// sample the local scale more finely around that prediction.
+static int fit_strip(Camera *c, Bounds box, double width, int factor, Image film, Image target,
+                     Point pad, bool guided) {
     double height = box.bottom - box.top, xspan = c->span.x * 4, yspan = c->span.y * 4;
-    int factor = imax(1, (int)lrint(height / yspan));
-    Image initial = panorama(c, box, factor);
-    Image film = texture_band(initial, DOWNSAMPLE, false);
-
-    discard(initial.p);
-    Point pad = pt(ceil(.06 * xspan / 144) * 144, ceil(.9 * yspan / 144) * 144);
-    Image target = strip_map(f, pad);
     int half = (int)fmin(film.h * .39, film.w * .16);
     int xs[SECTIONS], sizes[SECTIONS];
     Vote votes[SECTIONS][OPTIONS] = {0};
-    Matcher *matcher = new_matcher(target.w, target.h, 1);
+    Matcher *matcher = NULL;
 
-    matcher_set(matcher, target.p, target.w, count_pixels(target));
+    if (!guided) {
+        matcher = new_matcher(target.w, target.h, 1);
+        matcher_set(matcher, target.p, target.w, count_pixels(target));
+    }
 
     for (int i = 0; i < SECTIONS; i++) {
         xs[i] = half + (film.w - 2 * half) * i / (SECTIONS - 1);
-        sizes[i] = search_section(matcher, target, film, xs[i], half, votes[i]);
+        double theta = c->theta;
+        double angle =
+            ((xs[i] + .5) * DOWNSAMPLE * factor - (box.right - box.left) * .5) / width * 2 * theta;
+        double cosine = cos(angle);
+        // Differentiate the cylindrical projection at this film column.
+        // A partial strip can start anywhere in the missing film width.
+        Footprint view = {.center = target.w * .5 + .5 * tan(angle) / tan(theta) * xspan / DOWNSAMPLE,
+                          .dx = xspan * factor / width * theta / tan(theta) / (cosine * cosine),
+                          .dy = yspan * factor / height * cos(.7 * theta) / cosine,
+                          .radius = (2 * pad.x + (1. - (box.right - box.left) / width) * theta /
+                                                     sin(2 * theta) * xspan) /
+                                    DOWNSAMPLE};
+
+        sizes[i] = search_section(matcher, target, film, xs[i], half, votes[i], view);
         if (atomic_load(&app.stop)) {
-            close_matcher(matcher);
+            if (matcher)
+                close_matcher(matcher);
+
             reject("stopped");
         }
     }
 
-    close_matcher(matcher);
+    if (matcher)
+        close_matcher(matcher);
+
     double theta = c->theta, best = 0, start = 0;
     int n = 0, sign = 0, first = 0, last = 0;
     double design[SECTIONS * 2], right[SECTIONS * 2], ratios[SECTIONS];
@@ -325,7 +372,7 @@ void find_strip(Frame *f, Bounds box, double width) {
     }
 
     if (n < 4 || last - first <= film.w * .44)
-        reject("inconsistent panorama landmarks");
+        return 0;
 
     double fit[4];
 
@@ -341,6 +388,35 @@ void find_strip(Frame *f, Bounds box, double width) {
     c->bounds[0] = start;
     c->bounds[2] = start + width;
     c->flip = sign < 0;
+
+    return n;
+}
+
+int match_strip(Camera *c, Bounds box, double width, int factor, Image film, Image target, Point pad) {
+    int n = fit_strip(c, box, width, factor, film, target, pad, false);
+
+    if (!n)
+        n = fit_strip(c, box, width, factor, film, target, pad, true);
+
+    if (!n)
+        reject("inconsistent panorama landmarks");
+
+    return n;
+}
+
+void find_strip(Frame *f, Bounds box, double width) {
+    void *mark = checkpoint();
+    Camera *c = &f->camera;
+    double height = box.bottom - box.top, xspan = c->span.x * 4, yspan = c->span.y * 4;
+    int factor = imax(1, (int)lrint(height / yspan));
+    Image initial = panorama(c, box, factor);
+    Image film = texture_band(initial, DOWNSAMPLE, false);
+
+    discard(initial.p);
+    Point pad = pt(ceil(.06 * xspan / 144) * 144, ceil(.9 * yspan / 144) * 144);
+    Image target = strip_map(f, pad);
+    int n = match_strip(c, box, width, factor, film, target, pad);
+
     log_line("%s panorama %d of %d sections", f->film->id, n, SECTIONS);
     rewind_work(mark);
 }

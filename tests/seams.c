@@ -54,3 +54,48 @@ Test(registration, faint_overlaps_require_distributed_evidence) {
     VSIUnlink(sheets[1].path);
     GDALDestroyDriverManager();
 }
+
+static void sweep(void *arg) {
+    bool pattern = *(const bool *)arg;
+
+    enum { W = 196, H = 48, M = 378, PAD = 24 };
+
+    Image film = image(W, H), map = image(M + 2 * PAD, H + 2 * PAD);
+    Camera c = {.theta = .607, .span = {M * 4, H * 4}};
+    Bounds box = {0, 0, W * 16, H * 16};
+
+    if (pattern) {
+        unsigned seed = 36;
+
+        for (size_t i = 0; i < count_pixels(map); i++) {
+            seed = seed * 1664525U + 1013904223U;
+            map.p[i] = (float)(seed >> 24);
+        }
+
+        gaussian(map, map, 1.5, 0, false);
+
+        for (int j = 0; j < H; j++)
+            for (int i = 0; i < W; i++) {
+                double a = ((i + .5) / W - .5) * 2 * c.theta;
+                double x = (.5 - .5 * tan(a) / tan(c.theta)) * M;
+                double y = H * .5 - (j + .5 - H * .5) * cos(.7 * c.theta) / cos(a);
+                *at(film, i, j) = linear(map, x + PAD - .5, y + PAD - .5);
+            }
+    }
+
+    int n = match_strip(&c, box, box.right, 1, film, map, pt(PAD * 16, PAD * 16));
+
+    cr_assert_geq(n, 4);
+    cr_assert(c.flip);
+    cr_assert_float_eq(c.camera.v[0], 1., .04);
+    cr_assert_float_eq(c.camera.v[4], 1., .05);
+}
+
+Test(registration, follows_panorama_scale_from_center_to_edges) {
+    bool texture = true;
+
+    cr_assert(attempt(sweep, &texture), "%s", failure_reason());
+    texture = false;
+    cr_assert_not(attempt(sweep, &texture));
+    cr_assert_str_eq(failure_reason(), "inconsistent panorama landmarks");
+}

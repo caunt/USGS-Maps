@@ -167,6 +167,7 @@ Matrix resize_map(int w, int h, int out_w, int out_h);
 void align_overview(Frame *f);
 void model_bounds(Frame *f, Bounds box);
 
+int match_strip(Camera *c, Bounds box, double width, int factor, Image film, Image target, Point pad);
 void find_strip(Frame *f, Bounds box, double full_width);
 Bounds film_extent(const Camera *c);
 
