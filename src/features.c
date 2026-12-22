@@ -172,8 +172,9 @@ typedef struct {
     Point *position;
 } Keypoints;
 
-static Keypoints features(Image im, bool training) {
-    int limit = training ? 18000 : 3600;
+static Keypoints features(Image im, enum Subject subject) {
+    int limit = subject == GROUND ? 18000 : subject == FAINT_FILM ? 9000 : 3600;
+    double noise = subject == FAINT_FILM ? .1 : 100;
     Keypoints keys = {.descriptor = temporary(area(limit, 128), sizeof(float)),
                       .position = temporary((size_t)limit, sizeof(Point))};
     Image avg = image(im.w, im.h), squared = image(im.w, im.h);
@@ -185,7 +186,7 @@ static Keypoints features(Image im, bool training) {
     box_filter(squared, squared, 31);
 
     for (size_t i = 0; i < count_pixels(im); i++) {
-        double m = avg.p[i], sd = sqrt(fmax(0, squared.p[i] - m * m) + 100);
+        double m = avg.p[i], sd = sqrt(fmax(0, squared.p[i] - m * m) + noise);
 
         avg.p[i] = (float)clamp(128 + 45 * (im.p[i] - m) / sd, 0, 255);
     }
@@ -204,7 +205,7 @@ static Keypoints features(Image im, bool training) {
         const VlSiftKeypoint *k = vl_sift_get_keypoints(s);
 
         for (int i = 0; i < vl_sift_get_nkeypoints(s) && keys.n < limit; i++) {
-            if (training && reserved((int)k[i].x / 24, (int)k[i].y / 24))
+            if (subject == GROUND && reserved((int)k[i].x / 24, (int)k[i].y / 24))
                 continue;
 
             double angles[4];
@@ -225,9 +226,9 @@ static Keypoints features(Image im, bool training) {
     return keys;
 }
 
-Matches landmarks(Image a, Image b, bool training) {
+Matches landmarks(Image a, Image b, enum Subject subject) {
     Matches m = {0};
-    Keypoints x = features(a, training), y = features(b, training);
+    Keypoints x = features(a, subject), y = features(b, subject);
 
     if (x.n >= 20 && y.n >= 20) {
         VlKDForest *tree = vl_kdforest_new(VL_TYPE_FLOAT, 128, 2, VlDistanceL2);
@@ -308,10 +309,17 @@ static Point follow(Image a, Image b, Point p, Point expected) {
     return pt(u + bx - 4 + dx + p.x - x, v + by - 4 + dy + p.y - y);
 }
 
-static int seam(const Sheet *a, const Sheet *b, bool right, Matrix *matrix) {
+static void track(Matches *full, Image source, Image dest, Point p, Point expected, Matrix a, Matrix b) {
+    Point q = follow(source, dest, p, expected);
+
+    if (isfinite(q.x) && length(sub(p, follow(dest, source, q, p))) < .8)
+        add_match(full, project(a, p), project(b, q));
+}
+
+static int seam(const Sheet *a, const Sheet *b, bool right, enum Subject subject, Matrix *matrix) {
     Image source = crop_end(a, right, 3), dest = crop_end(b, !right, 3);
     Image u = reduce_image(source, 3), v = reduce_image(dest, 3);
-    Matches links = landmarks(u, v, false);
+    Matches links = landmarks(u, v, subject);
     bool *mask = temporary((size_t)links.n, sizeof(bool));
     Matrix fit = identity();
     int n = robust_fit(links, SIMILARITY, 2., 5000, &fit, mask);
@@ -332,17 +340,28 @@ static int seam(const Sheet *a, const Sheet *b, bool right, Matrix *matrix) {
 
     Matches full = {0};
 
-    for (int i = 0; i < links.n; i++)
-        if (mask[i]) {
-            Point p = project(large, links.a[i].p), q = project(other, links.a[i].d);
-            q = follow(source, dest, p, q);
-            if (!isfinite(q.x))
-                continue;
+    if (subject == FAINT_FILM) {
+        // Low contrast can concentrate keypoints on one edge. Use their
+        // transform only to locate independent patches across the overlap.
+        Matrix prediction = compose(other, compose(fit, inverse(large)));
 
-            Point back = follow(dest, source, q, p);
-            if (length(sub(p, back)) < .8)
-                add_match(&full, project(a_scale, p), project(b_scale, q));
-        }
+        box_filter(source, source, 3);
+        box_filter(dest, dest, 3);
+
+        for (int y = 15; y < source.h - 15; y += 60)
+            for (int x = 15; x < source.w - 15; x += 60) {
+                Point p = pt(x, y);
+                track(&full, source, dest, p, project(prediction, p), a_scale, b_scale);
+            }
+
+        discard(mask);
+        mask = temporary((size_t)full.n, sizeof(bool));
+    } else {
+        for (int i = 0; i < links.n; i++)
+            if (mask[i])
+                track(&full, source, dest, project(large, links.a[i].p), project(other, links.a[i].d),
+                      a_scale, b_scale);
+    }
 
     n = robust_fit(full, SIMILARITY, 6, 5000, &fit, mask);
     if (n < 30)
@@ -370,6 +389,8 @@ static int seam(const Sheet *a, const Sheet *b, bool right, Matrix *matrix) {
 }
 
 void join_sheets(Camera *c) {
+    // Each worker builds randomized descriptor trees. Start each film from the same state.
+    vl_rand_init(vl_get_rand());
     if (c->n < 1)
         reject("no film sheets");
 
@@ -393,18 +414,19 @@ void join_sheets(Camera *c) {
         int best = 0;
         Matrix selected = identity();
 
-        for (int side = 0; side < 2; side++) {
-            void *mark = checkpoint();
-            Matrix fit = identity();
-            int n = seam(a, b, side != 0, &fit);
+        for (int pass = 0; pass < 2 && !best; pass++)
+            for (int side = 0; side < 2; side++) {
+                void *mark = checkpoint();
+                Matrix fit = identity();
+                int n = seam(a, b, side != 0, pass ? FAINT_FILM : FILM, &fit);
 
-            if (n > best) {
-                best = n;
-                selected = fit;
+                if (n > best) {
+                    best = n;
+                    selected = fit;
+                }
+
+                rewind_work(mark);
             }
-
-            rewind_work(mark);
-        }
 
         if (!best)
             reject("no verified overlap between sheets %d and %d", order[j - 1], order[j]);

@@ -217,7 +217,7 @@ static Matches match_band(Image a, Image b, int width, int height, Matrix model,
 Matches local_pose(const Frame *f, Image ref, Image film, Matrix *pose) {
     *pose = identity();
     if (imin(ref.w, ref.h) < 1800) {
-        Matches ties = landmarks(ref, film, true);
+        Matches ties = landmarks(ref, film, GROUND);
         bool *mask = temporary((size_t)ties.n, sizeof(bool));
         int n = robust_fit(ties, SIMILARITY, 6., 5000, pose, mask);
 

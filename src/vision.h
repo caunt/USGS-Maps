@@ -158,7 +158,10 @@ enum Model { SIMILARITY = 2, AFFINE = 3, HOMOGRAPHY = 4 };
 
 int robust_fit(Matches matches, enum Model kind, double tolerance, int iterations, Matrix *result,
                bool *mask);
-Matches landmarks(Image a, Image b, bool training);
+
+enum Subject { GROUND, FILM, FAINT_FILM };
+
+Matches landmarks(Image a, Image b, enum Subject subject);
 Image texture_band(Image source, int step, bool training);
 Matrix resize_map(int w, int h, int out_w, int out_h);
 void align_overview(Frame *f);
