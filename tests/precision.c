@@ -565,3 +565,32 @@ Test(registration, fallback_keeps_all_neighbours_in_the_estimate) {
 
     rewind_work(NULL);
 }
+
+Test(image, blend_levels_preserves_interpolation_and_aliasing) {
+    Image weights = image(9, 7), low = image(215, 155), high = image(215, 155), out = image(215, 155);
+    size_t n = count_pixels(out);
+
+    for (size_t i = 0; i < count_pixels(weights); i++)
+        weights.p[i] = (float)(i % 13) / 13;
+
+    for (size_t i = 0; i < n; i++) {
+        low.p[i] = (float)(i % 47);
+        high.p[i] = (float)(i % 251);
+    }
+
+    double dx = (double)weights.w / out.w, dy = (double)weights.h / out.h;
+
+    blend_levels(weights, out, low, low, high);
+    blend_levels(weights, out, high, high, out);
+
+    for (int y = 0; y < out.h; y++)
+        for (int x = 0; x < out.w; x++) {
+            float a = *at(low, x, y), b = *at(high, x, y);
+            float amount = linear(weights, (x + .5) * dx - .5, (y + .5) * dy - .5);
+            float first = a + (b - a) * amount;
+            *at(low, x, y) = b + (first - b) * amount;
+        }
+
+    cr_assert_arr_eq(out.p, low.p, n * sizeof(float));
+    rewind_work(NULL);
+}

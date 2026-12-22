@@ -46,6 +46,46 @@ float sample(Image a, double x, double y) {
     return (float)(nw * (1 - v) * (1 - u) + ne * (1 - v) * u + sw * v * (1 - u) + se * v * u);
 }
 
+// Adjacent output rows usually interpolate between the same two source
+// rows. Keep the horizontal pass in double precision until the final mix.
+void blend_levels(Image weights, Image out, Image base, Image low, Image high) {
+    int w = out.w;
+    int next = 0;
+    double dx = (double)weights.w / w, dy = (double)weights.h / out.h;
+    double *rows = scratch_array(2 * (size_t)w, sizeof(double));
+
+    for (int y = 0; y < out.h; y++) {
+        double pos = clamp((y + .5) * dy - .5, 0, weights.h - 1);
+        int top = (int)pos, bottom = imin(top + 1, weights.h - 1);
+        double v = pos - top;
+
+        for (; next <= bottom; next++) {
+            const float *p = at(weights, 0, next);
+            double *r = rows + (next % 2) * w;
+
+            for (int x = 0; x < w; x++) {
+                double col = clamp((x + .5) * dx - .5, 0, weights.w - 1);
+                int a = (int)col, b = imin(a + 1, weights.w - 1);
+                double u = col - a;
+
+                r[x] = p[a] * (1 - u) + p[b] * u;
+            }
+        }
+
+        const double *a = rows + (top % 2) * w, *b = rows + (bottom % 2) * w;
+        float *line = at(out, 0, y);
+
+        for (int x = 0; x < w; x++) {
+            float amount = (float)(a[x] * (1 - v) + b[x] * v);
+            int k = y * w + x;
+
+            line[x] = base.p ? base.p[k] + (high.p[k] - low.p[k]) * amount : amount;
+        }
+    }
+
+    discard(rows);
+}
+
 Image resize(Image src, int w, int h) {
     Image out = image(w, h);
     double dx = (double)src.w / w, dy = (double)src.h / h;
@@ -57,27 +97,7 @@ Image resize(Image src, int w, int h) {
             return out;
         }
 
-        double *xs = temporary((size_t)w, sizeof(double));
-
-        for (int i = 0; i < w; i++)
-            xs[i] = clamp((i + .5) * dx - .5, 0, src.w - 1);
-
-        for (int j = 0; j < h; j++) {
-            double y = clamp((j + .5) * dy - .5, 0, src.h - 1);
-            double v = y - (int)y;
-            const float *a = at(src, 0, (int)y), *b = at(src, 0, imin(src.h - 1, (int)y + 1));
-            float *p = at(out, 0, j);
-
-            for (int i = 0; i < w; i++) {
-                int left = (int)xs[i], right = imin(left + 1, src.w - 1);
-                double u = xs[i] - left;
-
-                p[i] = (float)((a[left] * (1 - u) + a[right] * u) * (1 - v) +
-                               (b[left] * (1 - u) + b[right] * u) * v);
-            }
-        }
-
-        discard(xs);
+        blend_levels(src, out, (Image){0}, (Image){0}, (Image){0});
     } else if (src.w % w == 0 && src.h % h == 0) {
         int sx = src.w / w, sy = src.h / h;
 

@@ -52,12 +52,13 @@ Image optical_resolution(Image film, Image target, Image *softness) {
     for (size_t i = 0; i < count_pixels(a); i++)
         softness->p[i] = (float)clamp(1. - wanted.p[i] / fmaxf(.01f, a.p[i]), 0, .5);
 
-    memcpy(output.p, target.p, count_pixels(target) * sizeof(float));
     const double radii[] = {.65, 1.2, 2.2, 4.};
     Image previous = target;
+    // Each step needs just its own blur and the previous one.
+    Image scales[2] = {image(film.w, film.h), image(film.w, film.h)};
 
     for (int j = 0; j < 4; j++) {
-        Image blurred = image(film.w, film.h);
+        Image blurred = scales[j % 2];
 
         gaussian(target, blurred, radii[j], 0, false);
         Image b = detail_level(blurred, valid, mass);
@@ -65,26 +66,13 @@ Image optical_resolution(Image film, Image target, Image *softness) {
         for (size_t i = 0; i < count_pixels(a); i++)
             a.p[i] = (float)clamp((a.p[i] - wanted.p[i]) / fmaxf(.001f, a.p[i] - b.p[i]), 0, 1);
 
-        Image blend = resize(a, film.w, film.h);
-
-        for (size_t i = 0; i < count_pixels(blurred); i++)
-            output.p[i] += (blurred.p[i] - previous.p[i]) * blend.p[i];
-
-        discard(blend.p);
+        blend_levels(a, output, j ? output : target, previous, blurred);
         discard(a.p);
-        if (j)
-            discard(previous.p);
-
         previous = blurred;
         a = b;
     }
 
-    discard(previous.p);
-    Image amount = resize(*softness, film.w, film.h);
-
-    for (size_t i = 0; i < count_pixels(output); i++)
-        output.p[i] = target.p[i] + (output.p[i] - target.p[i]) * amount.p[i];
-
+    blend_levels(*softness, output, target, target, output);
     rewind_work(mark);
 
     return output;
@@ -93,45 +81,70 @@ Image optical_resolution(Image film, Image target, Image *softness) {
 static Image structure(Image src) {
     Image corners = image(src.w / PATCH, src.h / PATCH);
     void *mark = checkpoint();
-    int w = src.w, h = src.h;
-    Image gray = image(w, h), energy = image(w, h), floor_image = image(w, h);
-    Image dx = image(w, h), dy = image(w, h);
+    int w = src.w, h = src.h, next = 0;
+
+    // The vertical mean needs the next R+1 rows before emitting this row.
+    enum { SIZE = 17, R = SIZE / 2, DEPTH = R + 2 };
+
+    Image gray = image(w, h), dx = image(w, DEPTH), dy = image(w, DEPTH);
+    Image sums = image(w, 2 * R + 2);
+    float *row = temporary(w, sizeof(float));
+    double *means = temporary(w, sizeof(double));
+
+    typedef struct {
+        double xx, xy, yy;
+    } Tensor;
+
+    // One running structure tensor per patch in the current row.
+    Tensor *tensors = temporary(corners.w, sizeof *tensors);
 
     gaussian(src, gray, .85, 5, false);
 
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) {
-            int l = x ? x - 1 : 1, r = x + 1 < w ? x + 1 : w - 2, t = y ? y - 1 : 1,
-                b = y + 1 < h ? y + 1 : h - 2;
-            float a = (3 * (*at(gray, r, t) - *at(gray, l, t) + *at(gray, r, b) - *at(gray, l, b)) +
-                       10 * (*at(gray, r, y) - *at(gray, l, y))) /
-                      32;
-            float v = (3 * (*at(gray, l, b) - *at(gray, l, t) + *at(gray, r, b) - *at(gray, r, t)) +
-                       10 * (*at(gray, x, b) - *at(gray, x, t))) /
-                      32;
-            *at(dx, x, y) = a;
-            *at(dy, x, y) = v;
-            *at(energy, x, y) = a * a + v * v;
+    for (int y = 0; y < corners.h * PATCH; y++) {
+        for (; next <= y + R + 1 && next < h; next++) {
+            float *gx = at(dx, 0, next % DEPTH), *gy = at(dy, 0, next % DEPTH);
+
+            for (int x = 0; x < w; x++) {
+                int l = x ? x - 1 : 1, r = x + 1 < w ? x + 1 : w - 2, t = next ? next - 1 : 1,
+                    b = next + 1 < h ? next + 1 : h - 2;
+                float a = (3 * (*at(gray, r, t) - *at(gray, l, t) + *at(gray, r, b) - *at(gray, l, b)) +
+                           10 * (*at(gray, r, next) - *at(gray, l, next))) /
+                          32;
+                float v = (3 * (*at(gray, l, b) - *at(gray, l, t) + *at(gray, r, b) - *at(gray, r, t)) +
+                           10 * (*at(gray, x, b) - *at(gray, x, t))) /
+                          32;
+
+                gx[x] = a;
+                gy[x] = v;
+                row[x] = a * a + v * v;
+            }
+
+            box_sum(row, at(sums, 0, next % sums.h), w, R);
         }
 
-    box_filter(energy, floor_image, 17);
+        box_mean(sums, means, row, y, h, SIZE);
+        const float *gx = at(dx, 0, y % DEPTH), *gy = at(dy, 0, y % DEPTH);
 
-    for (int y = 0; y < corners.h; y++)
         for (int x = 0; x < corners.w; x++) {
-            double xx = 0, xy = 0, yy = 0;
+            Tensor t = tensors[x];
 
-            for (int j = 0; j < PATCH; j++)
-                for (int i = 0; i < PATCH; i++) {
-                    int k = (y * PATCH + j) * w + x * PATCH + i;
-                    double a = dx.p[k], b = dy.p[k], d = energy.p[k] + .3 * floor_image.p[k] + 2;
-                    xx += a * a / d;
-                    xy += a * b / d;
-                    yy += b * b / d;
-                }
+            for (int i = x * PATCH; i < (x + 1) * PATCH; i++) {
+                double a = gx[i], b = gy[i], d = (gx[i] * gx[i] + gy[i] * gy[i]) + .3 * row[i] + 2;
 
-            *at(corners, x, y) =
-                (float)(.5 * fmax(0, xx + yy - hypot(xx - yy, 2 * xy)) / (PATCH * PATCH));
+                t.xx += a * a / d;
+                t.xy += a * b / d;
+                t.yy += b * b / d;
+            }
+
+            if ((y + 1) % PATCH == 0) {
+                *at(corners, x, y / PATCH) =
+                    (float)(.5 * fmax(0, t.xx + t.yy - hypot(t.xx - t.yy, 2 * t.xy)) / (PATCH * PATCH));
+                t = (Tensor){0};
+            }
+
+            tensors[x] = t;
         }
+    }
 
     rewind_work(mark);
 
@@ -211,7 +224,7 @@ double residual(const Frame *f, Point p, Point q) {
            cosh(project(f->ground, p).y / EARTH);
 }
 
-static void evaluate(Frame *f, Image film, Image target, const Tree *controls, Costs c, Costs *sharp,
+static void evaluate(Frame *f, const bool *eligible, const float *quality, Costs c, Costs *sharp,
                      Evidence *out, Matches *street) {
     bool powered = out != NULL;
     size_t n = area(c.w, c.h);
@@ -219,27 +232,22 @@ static void evaluate(Frame *f, Image film, Image target, const Tree *controls, C
     int count = 0;
 
     for (size_t i = 0; i < n; i++) {
-        if (c.origins[i].x < 0)
+        if (!eligible[i])
             continue;
 
         const float *s = c.values + i * BINS;
 
-        if (s[maximum(s)] <= 0)
-            continue;
-
-        Point p = add(f->origin, add(c.origins[i], pt(11.5, 11.5)));
-        Neighbour near;
-
-        if (nearest(controls, p, 1, &near) && near.distance * 10 > 150) {
-            use[i] = true;
-            count++;
-        }
+        for (int j = 0; j < BINS; j++)
+            if (s[j] > 0) {
+                use[i] = true;
+                count++;
+                break;
+            }
     }
 
     if (count < 30)
         reject("too few independent image blocks");
 
-    float *quality = quality_weights(film, target, &c, use);
     float *reliable = reliability(&c, use, quality);
     Shift *broad = estimate(&c, use, 12, reliable, powered, -1, NULL);
     Shift *left = estimate(&c, use, 3.4, NULL, powered, 0, NULL),
@@ -300,7 +308,6 @@ static void evaluate(Frame *f, Image film, Image target, const Tree *controls, C
         }
 
     discard(use);
-    discard(quality);
     discard(reliable);
     discard(broad);
     discard(left);
@@ -329,6 +336,22 @@ void image_checks(Frame *f, const Tree *controls, Evidence groups[3], Matches *s
     DetailScores detail;
     Costs base = measure(target, film, true, &detail);
     size_t blocks = area(base.w, base.h);
+    // All four views share the patch locations and original pixels. Only
+    // their correlation scores and the resulting matches differ.
+    bool *eligible = temporary(blocks, sizeof(bool));
+
+    for (size_t i = 0; i < blocks; i++) {
+        if (base.origins[i].x < 0)
+            continue;
+
+        Point p = add(f->origin, add(base.origins[i], pt(11.5, 11.5)));
+        Neighbour near;
+
+        eligible[i] = nearest(controls, p, 1, &near) && near.distance * 10 > 150;
+    }
+
+    float *quality = quality_weights(film, target, &base, eligible);
+
     Costs joint = base;
 
     joint.values = detail.corners;
@@ -345,7 +368,7 @@ void image_checks(Frame *f, const Tree *controls, Evidence groups[3], Matches *s
     }
 
     balance(base, strength, true);
-    evaluate(f, film, target, controls, base, NULL, NULL, streets);
+    evaluate(f, eligible, quality, base, NULL, NULL, streets);
     discard(base.values);
     Costs wide = rescore(joint, target, film, BROAD);
 
@@ -386,11 +409,13 @@ void image_checks(Frame *f, const Tree *controls, Evidence groups[3], Matches *s
             }
         }
 
-        evaluate(f, film, target, controls, votes, &sharp, groups + section, NULL);
+        evaluate(f, eligible, quality, votes, &sharp, groups + section, NULL);
         discard(votes.values);
         discard(sharp.values);
     }
 
+    discard(quality);
+    discard(eligible);
     discard(detail.symmetric);
     free_costs(&joint);
     free_costs(&wide);

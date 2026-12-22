@@ -114,6 +114,8 @@ static inline bool reserved(int x, int y) {
 }
 
 Image image(int w, int h);
+// Expand a weight map, optionally applying it to high - low and adding base.
+void blend_levels(Image weights, Image out, Image base, Image low, Image high);
 Image resize(Image source, int w, int h);
 Image reduce_image(Image source, int factor);
 float linear(Image a, double x, double y);
