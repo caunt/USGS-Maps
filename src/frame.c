@@ -61,6 +61,32 @@ static Point film_corner(const Sheet *s, int i) {
     return project(inverse(s->transform), p);
 }
 
+static void trim_ends(Camera *camera) {
+    for (int side = 0; side < 2; side++) {
+        Sheet *end = camera->sheet;
+
+        for (int i = 1; i < camera->n; i++) {
+            Sheet *next = camera->sheet + i;
+            double dx = film_corner(next, side).x - film_corner(end, side).x;
+
+            if (side ? dx > 0 : dx < 0)
+                end = next;
+        }
+
+        Rect *box = &end->clip;
+        int width = box->right - box->left;
+        Image preview = read_sheet(end, *box, imin(width, 1024), imin(box->bottom - box->top, 512));
+        int margin = (int)((int64_t)blank_margin(preview, side != 0) * width / preview.w);
+
+        if (side)
+            box->right -= margin;
+        else
+            box->left += margin;
+
+        discard(preview.p);
+    }
+}
+
 Bounds film_extent(const Camera *c) {
     Bounds b = {INFINITY, INFINITY, -INFINITY, -INFINITY};
 
@@ -245,6 +271,9 @@ void locate(Frame *f, Areas *areas) {
     Camera *c = &f->camera;
 
     join_sheets(c);
+    if (c->n > 1)
+        trim_ends(c);
+
     Bounds box = film_extent(c);
 
     initial_model(f, box);

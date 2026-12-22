@@ -99,3 +99,31 @@ Test(registration, follows_panorama_scale_from_center_to_edges) {
     cr_assert_not(attempt(sweep, &texture));
     cr_assert_str_eq(failure_reason(), "inconsistent panorama landmarks");
 }
+
+Test(registration, detects_only_a_straight_unexposed_margin) {
+    Image preview = image(480, 120);
+
+    for (int y = 0; y < preview.h; y++)
+        for (int x = 0; x < preview.w; x++)
+            *at(preview, x, y) = x < 190 ? 90.f : 0.f;
+
+    *at(preview, 304, 28) = 255.f;
+    int width = blank_margin(preview, true);
+
+    cr_assert_leq(width, 290);
+    cr_assert_gt(width, 280);
+    cr_assert_eq(blank_margin(preview, false), 0);
+
+    for (int y = 0; y < preview.h; y++)
+        for (int x = 190; x < preview.w; x++)
+            *at(preview, x, y) = 7.f;
+
+    cr_assert_eq(blank_margin(preview, true), 0);
+
+    for (int y = 0; y < preview.h; y++)
+        for (int x = 190; x < preview.w; x++)
+            *at(preview, x, y) = x < 190 + y ? 21.f : 0.f;
+
+    cr_assert_eq(blank_margin(preview, true), 0);
+    discard(preview.p);
+}
