@@ -245,14 +245,21 @@ void coarse(Frame *f, Image film, Image target, bool first) {
             }
         }
 
+        // Filter the same training pixels once for all four scales.
+        Texture map_texture = filter_texture(target, true), film_texture = filter_texture(film, true);
+
         for (int step = 16; step >= 2; step /= 2) {
-            Image a = texture_band(target, step, true), b = texture_band(film, step, true);
+            void *band = checkpoint();
+            Image a = texture_band(map_texture, step), b = texture_band(film_texture, step);
 
             ties = follow_strip(&s, a, b, step, step == 16);
             // If most patches disagreed, recenter at the fitted camera pose
             // before reducing the search radius.
             if (step == 16 && 2 * ties.n < s.candidates)
                 ties = follow_strip(&s, a, b, step, false);
+
+            if (step > 2)
+                rewind_work(band);
         }
 
         for (int y = 0; y < g.h; y++)

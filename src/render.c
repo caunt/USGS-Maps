@@ -129,10 +129,10 @@ Image render(const Frame *f, double pitch, bool training) {
                     }
 
                     Point q = local[i] = pt((u.x + .5) * sx - .5, (u.y + .5) * sy - .5);
-                    l = fmin(l, q.x);
-                    r = fmax(r, q.x);
-                    t = fmin(t, q.y);
-                    bottom = fmax(bottom, q.y);
+                    l = q.x < l ? q.x : l;
+                    r = q.x > r ? q.x : r;
+                    t = q.y < t ? q.y : t;
+                    bottom = q.y > bottom ? q.y : bottom;
                 }
 
                 if (l > r || t > bottom)

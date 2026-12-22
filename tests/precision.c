@@ -480,3 +480,24 @@ Test(image, resizing_preserves_pixel_areas_and_sample_centres) {
 
     rewind_work(NULL);
 }
+
+Test(registration, every_texture_scale_excludes_reserved_pixels) {
+    Image a = image(241, 195), b = image(a.w, a.h);
+
+    for (int y = 0; y < a.h; y++)
+        for (int x = 0; x < a.w; x++) {
+            float v = (float)((x * y + 17 * x + 13 * y) % 251);
+            *at(a, x, y) = v;
+            *at(b, x, y) = reserved(x / PATCH, y / PATCH) ? 255.f - v : v;
+        }
+
+    Texture first = filter_texture(a, true), second = filter_texture(b, true);
+
+    for (int step = 16; step >= 2; step /= 2) {
+        Image u = texture_band(first, step), v = texture_band(second, step);
+
+        cr_assert_arr_eq(u.p, v.p, count_pixels(u) * sizeof(float));
+    }
+
+    rewind_work(NULL);
+}

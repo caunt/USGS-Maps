@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-Image texture_band(Image source, int step, bool training) {
+Texture filter_texture(Image source, bool training) {
     int w = source.w, h = source.h;
     Image x = image(w, h), mask = image(w, h);
 
@@ -13,16 +13,27 @@ Image texture_band(Image source, int step, bool training) {
             *at(mask, i, y) = valid;
         }
 
-    Image g = image(w, h), mass = image(w, h);
+    Image mass = image(w, h);
 
-    gaussian(x, g, 1.15, 0, false);
+    gaussian(x, x, 1.15, 0, false);
     gaussian(mask, mass, 1.15, 0, false);
 
-    for (size_t i = 0; i < count_pixels(x); i++)
-        x.p[i] = fminf(30.f, fabsf(x.p[i] - g.p[i] * mask.p[i] / fmaxf(.01f, mass.p[i])));
+    for (size_t i = 0; i < count_pixels(x); i++) {
+        float valid = mask.p[i];
+        float scale = mass.p[i] > .01f ? mass.p[i] : .01f;
+        float detail = fabsf(source.p[i] * valid - x.p[i] * valid / scale);
 
-    discard(g.p);
+        x.p[i] = detail < 30.f ? detail : 30.f;
+    }
+
     discard(mass.p);
+
+    return (Texture){x, mask};
+}
+
+Image texture_band(Texture source, int step) {
+    Image x = source.detail, mask = source.mask;
+    int w = x.w, h = x.h;
     int a = (int)lrint((double)w / step), b = (int)lrint((double)h / step);
     // The reduction grid starts at the first film pixel, including partial edge bins.
     Image high = image(a, b), weight = image(a, b);
@@ -43,8 +54,6 @@ Image texture_band(Image source, int step, bool training) {
             *at(weight, i, y) = amount / n;
         }
 
-    discard(x.p);
-    discard(mask.p);
     gaussian(high, high, .8, 0, false);
     gaussian(weight, weight, .8, 0, false);
     Image mean = image(a, b), den = image(a, b), variance = image(a, b);
@@ -226,6 +235,15 @@ static int search_section(Matcher *global, Image ref, Image src, int x, int half
     return n;
 }
 
+static Image overview_band(Image source, bool training) {
+    void *mark = checkpoint();
+    Image result = texture_band(filter_texture(source, training), DOWNSAMPLE);
+
+    rewind_keeping(mark, result.p);
+
+    return result;
+}
+
 static Image strip_map(const Frame *frame, Point pad) {
     int w = (int)ceil(frame->camera.span.x * 4 / 144) * 144 + 2 * (int)pad.x;
     int h = (int)ceil(frame->camera.span.y * 4 / 144) * 144 + 2 * (int)pad.y;
@@ -237,7 +255,7 @@ static Image strip_map(const Frame *frame, Point pad) {
         part.origin = sub(pt(x, 0), pad);
         part.w = imin(6912, w - x);
         part.h = h;
-        Image map = esri(&part, 1), reduced = texture_band(map, DOWNSAMPLE, true);
+        Image map = esri(&part, 1), reduced = overview_band(map, true);
 
         for (int y = 0; y < reduced.h; y++)
             memcpy(at(target, x / DOWNSAMPLE, y), at(reduced, 0, y), (size_t)reduced.w * sizeof(float));
@@ -410,7 +428,7 @@ void find_strip(Frame *f, Bounds box, double width) {
     double height = box.bottom - box.top, xspan = c->span.x * 4, yspan = c->span.y * 4;
     int factor = imax(1, (int)lrint(height / yspan));
     Image initial = panorama(c, box, factor);
-    Image film = texture_band(initial, DOWNSAMPLE, false);
+    Image film = overview_band(initial, false);
 
     discard(initial.p);
     Point pad = pt(ceil(.06 * xspan / 144) * 144, ceil(.9 * yspan / 144) * 144);

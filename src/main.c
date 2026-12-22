@@ -185,7 +185,6 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
 
     GDALAllRegister();
-    GDALSetCacheMax64(384LL * 1024 * 1024);
     if (!load_catalog()) {
         log_line("Cannot open the film and place catalogs in data/");
 
