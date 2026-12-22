@@ -119,11 +119,9 @@ bool needs_finer_reference(Image map) {
     return gap;
 }
 
-void fit_window(Frame *f, bool first) {
-    bool detailed = f->panorama && fmax(f->scale.x, f->scale.y) < 5;
-
-    f->reference = esri(f, 1);
-    if (detailed && needs_finer_reference(f->reference)) {
+static void measure_camera(Frame *f, bool first, bool detailed) {
+    f->reference = detailed && f->sparse ? (Image){0} : esri(f, 1);
+    if (detailed && (f->sparse || needs_finer_reference(f->reference))) {
         // Use a single reference for the whole window. Downsample actual
         // fine imagery without changing the pixel support or accuracy tests.
         f->detail = esri(f, .5);
@@ -135,6 +133,39 @@ void fit_window(Frame *f, bool first) {
 
     coarse(f, initial, f->reference, first);
     discard(initial.p);
+}
+
+void fit_window(Frame *f, bool first) {
+    bool detailed = f->panorama && fmax(f->scale.x, f->scale.y) < 5;
+
+    measure_camera(f, first, detailed);
+    if (f->panorama && f->w == f->extent.right - f->extent.left &&
+        f->h == f->extent.bottom - f->extent.top) {
+        Point origin = aperture_origin(f);
+
+        // An approximate catalogue footprint can put part of the negative
+        // outside the reference raster. Reproject the entire exposure and
+        // keep both sets of camera controls separate from verification.
+        if (origin.x != f->origin.x || origin.y != f->origin.y) {
+            Matches earlier = f->controls;
+
+            discard(f->reference.p);
+            discard(f->detail.p);
+            f->detail = (Image){0};
+            f->origin = origin;
+            f->core = f->extent = (Bounds){origin.x, origin.y, origin.x + f->w, origin.y + f->h};
+            f->camera.base = f->camera.grid;
+            f->camera.grid = new_grid(f->w / GAP + 2, f->h / GAP + 2, origin, GAP);
+            measure_camera(f, true, detailed);
+
+            for (int i = 0; i < f->controls.n; i++)
+                add_match(&earlier, f->controls.a[i].p, f->controls.a[i].d);
+
+            discard(f->controls.a);
+            f->controls = earlier;
+        }
+    }
+
     Grid *g = &f->camera.grid;
 
     for (int pass = 0; pass < 4; pass++) {
@@ -231,26 +262,72 @@ void refine(Frame *f, Point *streets) {
     rewind_work(mark);
 }
 
-void refine_skew(Frame *f, Point *delta) {
-    Grid *g = &f->camera.grid;
+static Point *broad_motion(const Frame *f, Image photo, double radius) {
     void *mark = checkpoint();
-    Image photo = render(f, 1, false), softness;
+    Image softness;
     Image target = optical_resolution(photo, f->reference, &softness);
     Costs c = measure(target, photo, false);
-    Matches broad = shifts(photo, target, &c, 6., false, NULL);
+    Matches broad = shifts(photo, target, &c, radius, false, NULL);
 
     free_costs(&c);
-    Point *across = smooth_motion(&broad, g, 85.);
+    Point *motion = smooth_motion(&broad, &f->camera.grid, 85.);
+
+    rewind_keeping(mark, motion);
+
+    return motion;
+}
+
+static Matches fine_offsets(const Frame *f, Image photo, bool combined) {
+    void *mark = checkpoint();
     Image high = render(f, .5, false);
     Image reference = f->detail.p ? f->detail : esri(f, .5);
     Costs fine = correlate(reference, high, 5, CONTOUR, false, 20);
-    Costs medium = correlate(reference, high, 5, MEDIUM, false, 20);
 
-    for (size_t i = 0; i < area(fine.w, fine.h) * BINS; i++)
-        fine.values[i] = .5f * (fine.values[i] + medium.values[i]);
+    if (combined) {
+        Costs medium = correlate(reference, high, 5, MEDIUM, false, 20);
 
-    free_costs(&medium);
+        for (size_t i = 0; i < area(fine.w, fine.h) * BINS; i++)
+            fine.values[i] = .5f * (fine.values[i] + medium.values[i]);
+
+        free_costs(&medium);
+    }
+
     Matches samples = shifts(photo, f->reference, &fine, 2.5, false, NULL);
+
+    rewind_keeping(mark, samples.a);
+
+    return samples;
+}
+
+void refine_roads(Frame *f, Point *delta) {
+    void *mark = checkpoint();
+    const Grid *g = &f->camera.grid;
+    Image photo = render(f, 1, false);
+    Point *broad = broad_motion(f, photo, 12.);
+    Matches samples = fine_offsets(f, photo, false);
+    Point *fine = smooth_motion(&samples, g, 52.);
+
+    // Compare the two image estimates in metres. Use a half step from
+    // their mean for small residuals, and the road fit where it resolves
+    // a larger shift. Disagreement between image scales limits both.
+    for (size_t i = 0; i < area(g->w, g->h); i++) {
+        Point a = mul(broad[i], 10.), b = mul(fine[i], 5.);
+        double weight = clamp(2. - length(sub(a, b)) / ROAD_SIGMA, 0., 1.);
+        double road = clamp(length(delta[i]) / ROAD_SIGMA - .5, 0., 1.);
+        Point image_step = mul(add(a, b), .25 * (1. - road));
+
+        delta[i] = mul(add(mul(delta[i], road), image_step), weight);
+    }
+
+    rewind_work(mark);
+}
+
+void refine_skew(Frame *f, Point *delta) {
+    Grid *g = &f->camera.grid;
+    void *mark = checkpoint();
+    Image photo = render(f, 1, false);
+    Point *across = broad_motion(f, photo, 6.);
+    Matches samples = fine_offsets(f, photo, true);
 
     for (int i = 0; i < samples.n; i++)
         samples.a[i].d = mul(samples.a[i].d, 5);

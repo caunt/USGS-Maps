@@ -1,4 +1,4 @@
-#include "vision.h"
+#include "road.h"
 #include <cpl_vsi.h>
 #include <criterion/criterion.h>
 #include <gdal.h>
@@ -126,4 +126,64 @@ Test(registration, detects_only_a_straight_unexposed_margin) {
 
     cr_assert_eq(blank_margin(preview, true), 0);
     discard(preview.p);
+}
+
+Test(registration, native_correction_requires_independent_directions) {
+    enum { N = 1440, COUNT = 64 };
+
+    GDALAllRegister();
+    Sheet sheet = {
+        .path = "/vsimem/roads.tif", .w = N, .h = N, .clip = {0, 0, N, N}, .transform = identity()};
+    GDALDatasetH ds = GDALCreate(GDALGetDriverByName("GTiff"), sheet.path, N, N, 1, GDT_Byte, NULL);
+
+    cr_assert_not_null(ds);
+    unsigned char row[N];
+
+    // Two perpendicular ridges, shifted two metres along each axis.
+    for (int y = 0; y < N; y++) {
+        for (int x = 0; x < N; x++)
+            row[x] = abs(x - 727) <= 2 || abs(y - 243) <= 2 ? 210 : 40;
+
+        cr_assert_eq(
+            GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Write, 0, y, N, 1, row, N, 1, GDT_Byte, 0, 0),
+            CE_None);
+    }
+
+    GDALClose(ds);
+    Frame f = {.camera = {.sheet = &sheet,
+                          .n = 1,
+                          .theta = .0001,
+                          .span = {36, 36},
+                          .bounds = {0, 0, N, N},
+                          .camera = identity(),
+                          .grid = new_grid(14, 14, pt(0, 0), GAP)}};
+    RoadData roads_here = {.n = COUNT, .section = temporary(COUNT, sizeof(Section))};
+
+    for (int i = 0; i < COUNT; i++) {
+        Section *s = roads_here.section + i;
+
+        s->key = 5 * (i + 1) + (i < COUNT / 2);
+        s->center = pt(72, 24);
+        s->normal = i < COUNT / 2 ? pt(1, 0) : pt(0, 1);
+
+        for (int j = 0; j < SLICES; j++)
+            s->path[j] = add(s->center, mul(pt(s->normal.y, s->normal.x), (j - 12) / 3.));
+    }
+
+    // Only the vertical road is available for fitting.
+    int node = 2 * f.camera.grid.w + 6;
+    Point *parallel = road_motion(&f, &roads_here, true);
+
+    cr_assert_eq(length(parallel[node]), 0.);
+
+    for (int i = COUNT / 2; i < COUNT; i++)
+        roads_here.section[i].key++;
+
+    Point *crossing = road_motion(&f, &roads_here, true);
+
+    cr_assert_lt(length(sub(crossing[node], pt(2, -2))), .5);
+    cr_assert_leq(length(crossing[node]), 3.);
+    rewind_work(NULL);
+    VSIUnlink(sheet.path);
+    GDALDestroyDriverManager();
 }

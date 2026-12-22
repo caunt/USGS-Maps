@@ -8,15 +8,12 @@ static Point bin(int i) {
 }
 
 typedef struct {
-    int x, y;
+    double peak, strength;
     float weight, score[LANE];
     Point normal;
 } Line;
 
-static Point camera_bias(Readings r, Line *lines, Point origin, double spacing) {
-    double *design = temporary(area(r.measured, 2), sizeof(double));
-    double *peak = temporary((size_t)r.measured, sizeof(double));
-    double *importance = temporary((size_t)r.measured, sizeof(double));
+static void measure_lines(Readings r, Line *lines, Point *centers, Point origin, double spacing) {
     int used = 0;
 
     for (int j = 0; j < r.n;) {
@@ -31,18 +28,15 @@ static Point camera_bias(Readings r, Line *lines, Point origin, double spacing) 
             eligible += r.obs[i].profile != NULL;
 
         for (int i = j; i < end; i++) {
-            Observation *o = r.obs + i;
+            const Observation *o = r.obs + i;
 
             if (!o->profile)
                 continue;
 
             Line *v = lines + used;
 
+            centers[used++] = mul(sub(o->way->center, origin), 1. / spacing);
             v->normal = o->way->normal;
-            Point p = mul(sub(o->way->center, origin), 1. / spacing);
-
-            v->x = (int)lrint(p.x);
-            v->y = (int)lrint(p.y);
             v->weight = (float)fmin(1, 2.25 / eligible);
             float raw[LANE];
             int best = 0;
@@ -53,15 +47,25 @@ static Point camera_bias(Readings r, Line *lines, Point origin, double spacing) 
                     best = k;
             }
 
-            filter_rows(raw, v->score, 1, LANE, 3.);
-            peak[used] = (best - 60) * .5;
-            importance[used] = v->weight * raw[best];
-            design[2 * used] = v->normal.x;
-            design[2 * used + 1] = v->normal.y;
-            used++;
+            filter_rows(raw, v->score, 1, LANE, ROAD_SIGMA / .5);
+            v->peak = (best - LANE / 2) * .5;
+            v->strength = v->weight * raw[best];
         }
 
         j = end;
+    }
+}
+
+static Point camera_bias(const Line *lines, int used) {
+    double *design = temporary(area(used, 2), sizeof(double));
+    double *peak = temporary((size_t)used, sizeof(double));
+    double *importance = temporary((size_t)used, sizeof(double));
+
+    for (int i = 0; i < used; i++) {
+        peak[i] = lines[i].peak;
+        importance[i] = lines[i].strength;
+        design[2 * i] = lines[i].normal.x;
+        design[2 * i + 1] = lines[i].normal.y;
     }
 
     double coeff[2] = {0};
@@ -129,17 +133,79 @@ static void likelihood(float *total, int w, int h, double sigma, Point common, P
     discard(scores);
 }
 
-Point *road_motion(const Frame *f, RoadData *data) {
-    Grid g = f->camera.grid;
-    Point *out = temporary(area(g.w, g.h), sizeof(Point));
-    void *mark = checkpoint();
-    Readings r = native_profiles(f, data, true);
+// Road profiles observe displacement only across the road. Solve for
+// both components using nearby profiles with different normal directions.
+static Point local_displacement(const Line *lines, const Point *centers, Indices group, Point center,
+                                double radius) {
+    const double widths[] = {8., 4., 2.};
+    Point move = {0};
+    double support = 0;
 
-    log_line("%s training road sections %d", f->film->id, r.measured);
-    double spacing = g.gap * 3;
-    Grid field = new_grid((g.w + 2) / 3 + 1, (g.h + 2) / 3 + 1, pt(0, 0), 3);
-    Line *lines = temporary((size_t)r.measured, sizeof(Line));
-    Point common = camera_bias(r, lines, f->origin, spacing);
+    for (int pass = 0; pass < 3; pass++) {
+        const double prior = .125;
+        double xx = prior, yy = prior, xy = 0, xb = 0, yb = 0;
+
+        for (int j = 0; j < group.n; j++) {
+            int i = group.ids[j];
+            Point normal = lines[i].normal;
+            double distance = len2(sub(centers[i], center)) / (radius * radius);
+            double error = (lines[i].peak - dot2(move, normal)) / widths[pass];
+            double w = lines[i].strength * exp(-.5 * distance) / (1 + error * error);
+
+            xx += w * normal.x * normal.x;
+            xy += w * normal.x * normal.y;
+            yy += w * normal.y * normal.y;
+            xb += w * normal.x * lines[i].peak;
+            yb += w * normal.y * lines[i].peak;
+        }
+
+        double det = xx * yy - xy * xy;
+
+        move = pt((xb * yy - yb * xy) / det, (yb * xx - xb * xy) / det);
+        support = .5 * (xx + yy - hypot(xx - yy, 2 * xy)) - prior;
+    }
+
+    // Use the weaker direction. A single straight road cannot move the image.
+    double gain = clamp((support - 3.) / 3., 0., 1.);
+    double scale = 1. + 6. * support / (support + 1.);
+
+    return mul(move, gain * fmin(1 / sqrt(1. + len2(move) / (scale * scale)),
+                                 2 * ROAD_SIGMA / fmax(1.e-9, length(move))));
+}
+
+static void refine_lines(Line *lines, int n, const Point *centers, Grid field, double spacing) {
+    for (int i = 0; i < n; i++) {
+        Line *v = lines + i;
+        int best = 0;
+
+        for (int k = 1; k < LANE; k++)
+            if (v->score[k] > v->score[best])
+                best = k;
+
+        const float *peak = v->score + best;
+        double offset = 0;
+
+        if (best > 0 && best < LANE - 1)
+            offset = .5 * (peak[1] - peak[-1]) / fmax(1e-7, 2. * peak[0] - peak[-1] - peak[1]);
+
+        v->peak = (best - LANE / 2 + offset) * .5;
+        v->strength = (double)peak[0] * peak[0] * sqrt(v->weight);
+    }
+
+    Tree *index = tree_build(centers, n);
+    double radius = 150. / spacing;
+
+    for (int i = 0; i < field.w * field.h; i++) {
+        Point p = pt(i % field.w, i / field.w);
+        Indices near = around(index, p, 3 * radius);
+
+        field.v[i] = local_displacement(lines, centers, near, p, radius);
+        discard(near.ids);
+    }
+}
+
+static void vote_lines(const Line *lines, int count, const Point *centers, Grid field, double spacing) {
+    Point common = camera_bias(lines, count);
     int halo = (int)ceil(4 * 500 / spacing) + 1;
 
     for (int y = 0; y < field.h; y += 160)
@@ -151,9 +217,9 @@ Point *road_motion(const Frame *f, RoadData *data) {
             float *votes = temporary(n * VOTES, sizeof(float));
             bool any = false;
 
-            for (int j = 0; j < r.measured; j++) {
-                Line *line = lines + j;
-                int i = line->x - left, k = line->y - top;
+            for (int j = 0; j < count; j++) {
+                const Line *line = lines + j;
+                int i = (int)lrint(centers[j].x) - left, k = (int)lrint(centers[j].y) - top;
                 if (i < 0 || k < 0 || i >= w || k >= h)
                     continue;
 
@@ -181,6 +247,27 @@ Point *road_motion(const Frame *f, RoadData *data) {
 
             rewind_work(block);
         }
+}
+
+Point *road_motion(const Frame *f, RoadData *data, bool fine) {
+    Grid g = f->camera.grid;
+    Point *out = temporary(area(g.w, g.h), sizeof(Point));
+    void *mark = checkpoint();
+    Readings r = native_profiles(f, data, true);
+
+    if (!fine)
+        log_line("%s training road sections %d", f->film->id, r.measured);
+
+    double spacing = g.gap * 3;
+    Grid field = new_grid((g.w + 2) / 3 + 1, (g.h + 2) / 3 + 1, pt(0, 0), 3);
+    Line *lines = temporary((size_t)r.measured, sizeof(Line));
+    Point *centers = temporary((size_t)r.measured, sizeof(Point));
+
+    measure_lines(r, lines, centers, f->origin, spacing);
+    if (fine)
+        refine_lines(lines, r.measured, centers, field, spacing);
+    else
+        vote_lines(lines, r.measured, centers, field, spacing);
 
     for (int j = 0; j < g.h; j++)
         for (int i = 0; i < g.w; i++)

@@ -186,7 +186,7 @@ void filter_rows(const float *src, float *out, int rows, int n, double sigma) {
 static void ribbons(float *raw, float *out) {
     float g[SLICES * LANE], low[SLICES * LANE];
 
-    filter_rows(raw, g, SLICES, LANE, 3);
+    filter_rows(raw, g, SLICES, LANE, ROAD_SIGMA / .5);
     filter_rows(g, low, SLICES, LANE, 10);
 
     for (int j = 0; j < SLICES; j++) {

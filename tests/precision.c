@@ -318,3 +318,34 @@ Test(camera, long_sweep_models_opposite_edge_tilts_without_moving_controls) {
 
     rewind_work(NULL);
 }
+
+Test(camera, fits_measured_aperture_on_the_same_lattice) {
+    Sheet sheet = {.clip = {0, 0, 1000, 400}, .transform = identity()};
+    Frame f = {.origin = {-144, -144},
+               .w = 1296,
+               .h = 720,
+               .camera = {.sheet = &sheet,
+                          .n = 1,
+                          .theta = .27,
+                          .span = {250, 100},
+                          .bounds = {0, 0, 1000, 400},
+                          .camera = identity()}};
+    Grid g = new_grid(f.w / GAP + 2, f.h / GAP + 2, f.origin, GAP);
+
+    f.camera.grid = g;
+    Point centered = aperture_origin(&f);
+
+    cr_assert_eq(centered.x, f.origin.x);
+    cr_assert_eq(centered.y, f.origin.y);
+
+    for (int i = 0; i < g.w * g.h; i++)
+        g.v[i] = pt(330, -240);
+
+    Point moved = aperture_origin(&f);
+
+    cr_assert_eq(moved.x, -432);
+    cr_assert_eq(moved.y, 144);
+    cr_assert_eq(f.origin.x, -144);
+    cr_assert_eq(f.origin.y, -144);
+    discard(g.v);
+}

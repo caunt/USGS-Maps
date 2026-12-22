@@ -417,6 +417,7 @@ void find_strip(Frame *f, Bounds box, double width) {
     Image target = strip_map(f, pad);
     int n = match_strip(c, box, width, factor, film, target, pad);
 
+    f->sparse = 2 * n < SECTIONS;
     log_line("%s panorama %d of %d sections", f->film->id, n, SECTIONS);
     rewind_work(mark);
 }

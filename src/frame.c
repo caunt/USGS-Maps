@@ -235,26 +235,67 @@ static void scan_areas(const Frame *f, Bounds box, Areas *areas) {
         reject("cannot divide exposure");
 }
 
-void model_bounds(Frame *f, Bounds box) {
-    Camera *c = &f->camera;
+// Map sensor edges back to the working plane. Invert the displacement
+// only after the first fit, while the camera has a single bounded grid.
+static Bounds projected_bounds(const Camera *c) {
     const double *b = c->bounds;
     double angle = c->theta, sign = c->flip ? -1. : 1.;
     Matrix inv = inverse(c->camera);
     Bounds extent = {INFINITY, INFINITY, -INFINITY, -INFINITY};
+    int samples = c->grid.v ? 32 : 1;
 
     for (int i = 0; i < c->n; i++)
         for (int j = 0; j < 4; j++) {
-            Point raw = film_corner(c->sheet + i, j);
-            double a = sign * (raw.x - (b[0] + b[2]) * .5) / (b[2] - b[0]) * 2 * angle;
-            double x = c->span.x * .5 * (1 + tan(a) / tan(angle));
-            double y = c->span.y * (.5 + sign * (raw.y - (b[1] + b[3]) * .5) / (b[3] - b[1]) *
-                                             cos(.7 * angle) / cos(a));
-            Point q = mul(project(inv, pt(x, y)), 4);
-            if (!isfinite(q.x) || !isfinite(q.y))
-                reject("cannot locate exposure");
+            Point start = film_corner(c->sheet + i, j), end = film_corner(c->sheet + i, (j + 1) % 4);
 
-            include(&extent, q);
+            for (int k = 0; k < samples; k++) {
+                Point raw = add(start, mul(sub(end, start), (double)k / samples));
+                double a = sign * (raw.x - (b[0] + b[2]) * .5) / (b[2] - b[0]) * 2 * angle;
+                double x = c->span.x * .5 * (1 + tan(a) / tan(angle));
+                double y = c->span.y * (.5 + sign * (raw.y - (b[1] + b[3]) * .5) / (b[3] - b[1]) *
+                                                 cos(.7 * angle) / cos(a));
+                Point q = mul(project(inv, pt(x, y)), 4);
+
+                if (!isfinite(q.x) || !isfinite(q.y))
+                    reject("cannot locate exposure");
+
+                if (c->grid.v) {
+                    Point target = sub(q, pt(.5, .5));
+
+                    for (int pass = 0; pass < 24; pass++) {
+                        Point next = sub(target, sample_grid(&c->grid, q));
+                        if (length(sub(next, q)) < 1.e-5)
+                            break;
+
+                        q = next;
+                    }
+
+                    if (length(sub(camera_point(c, q), target)) > .001)
+                        reject("cannot invert exposure edge");
+                }
+
+                include(&extent, q);
+            }
         }
+
+    return extent;
+}
+
+Point aperture_origin(const Frame *f) {
+    Bounds b = projected_bounds(&f->camera);
+    Point p = f->origin;
+
+    if (b.left < p.x || b.right > p.x + f->w)
+        p.x = nearbyint((b.left + b.right - f->w) / (2 * 144.)) * 144;
+
+    if (b.top < p.y || b.bottom > p.y + f->h)
+        p.y = nearbyint((b.top + b.bottom - f->h) / (2 * 144.)) * 144;
+
+    return p;
+}
+
+void model_bounds(Frame *f, Bounds box) {
+    Bounds extent = projected_bounds(&f->camera);
 
     f->origin = pt(floor((extent.left - 350) / 144) * 144, floor((extent.top - 350) / 144) * 144);
     double width = ceil((extent.right - f->origin.x + 350) / 24) * 24,

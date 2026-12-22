@@ -1,6 +1,9 @@
 #pragma once
 #include "maps.h"
 
+// Standard deviation of the native road filter in metres.
+#define ROAD_SIGMA 1.5
+
 enum { PATCH = 24, SIDE = 21, BINS = 441, CENTER = 220, GAP = 12 };
 
 typedef struct {
@@ -29,7 +32,7 @@ typedef struct {
     int w, h;
     Point origin;
     Bounds core, extent;
-    bool panorama;
+    bool panorama, sparse;
     Image reference, detail;
     Matches controls;
 } Frame;
@@ -128,6 +131,7 @@ bool needs_finer_reference(Image map);
 void fit_window(Frame *frame, bool first);
 void refine(Frame *frame, Point *streets);
 void refine_skew(Frame *frame, Point *delta);
+void refine_roads(Frame *frame, Point *delta);
 
 void match_template(Image a, Image b, Image result, int channels);
 Matches patches(Image target, Image source, int stride, double support);
@@ -143,7 +147,7 @@ Matches shifts(Image film, Image target, const Costs *costs, double sigma, bool 
 Image optical_resolution(Image film, Image reference, Image *softness);
 void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *result, RoadData *roads);
 RoadData *roads(const Frame *frame);
-Point *road_motion(const Frame *frame, RoadData *roads);
+Point *road_motion(const Frame *frame, RoadData *roads, bool fine);
 RoadTest *survey(const Frame *frame, RoadData *roads, const Matches *optical);
 bool check_streets(const RoadTest *test, Point center);
 void check_places(const Frame *frame, Map *map, const RoadTest *test, Scores *scores, int phase);
@@ -168,6 +172,7 @@ Image texture_band(Image source, int step, bool training);
 Matrix resize_map(int w, int h, int out_w, int out_h);
 void align_overview(Frame *f);
 void model_bounds(Frame *f, Bounds box);
+Point aperture_origin(const Frame *f);
 
 int match_strip(Camera *c, Bounds box, double width, int factor, Image film, Image target, Point pad);
 void find_strip(Frame *f, Bounds box, double full_width);

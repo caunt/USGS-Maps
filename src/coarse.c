@@ -5,6 +5,7 @@ typedef struct {
     int w, h, n, candidates;
     double coefficients[22];
     Image heights;
+    Matches overlap;
 } Sweep;
 
 static void terms(const Sweep *s, Point p, double *v) {
@@ -100,9 +101,13 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
         s->n = 11;
     }
 
-    double *basis = temporary(area(pairs.n, s->n), sizeof(double)),
-           *rhs = temporary(area(pairs.n, 2), sizeof(double));
-    double *weight = temporary((size_t)pairs.n, sizeof(double));
+    // Sample overlap controls at the same density as this level. They
+    // regularize the fit without contributing to landmark counts.
+    int every = (step / 2) * (step / 2);
+    int regularizers = (s->overlap.n + every - 1) / every, total = pairs.n + regularizers;
+    double *basis = temporary(area(total, s->n), sizeof(double)),
+           *rhs = temporary(area(total, 2), sizeof(double));
+    double *weight = temporary(total, sizeof(double));
 
     for (int i = 0; i < pairs.n; i++) {
         Match m = pairs.a[i];
@@ -110,6 +115,16 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
         terms(s, m.p, basis + i * s->n);
         rhs[i * 2] = m.d.x - m.p.x;
         rhs[i * 2 + 1] = m.d.y - m.p.y;
+    }
+
+    for (int r = 0; r < regularizers; r++) {
+        int i = pairs.n + r;
+        Match m = s->overlap.a[r * every];
+
+        terms(s, m.p, basis + i * s->n);
+        rhs[2 * i] = m.d.x - m.p.x;
+        rhs[2 * i + 1] = m.d.y - m.p.y;
+        weight[i] = 1;
     }
 
     const double widths[] = {3, 1.5, 1, .75};
@@ -123,7 +138,7 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
             weight[i] = 1 / (1 + len2(d) / (width * width));
         }
 
-        fit_linear(basis, rhs, weight, pairs.n, s->n, 2, s->coefficients);
+        fit_linear(basis, rhs, weight, total, s->n, 2, s->coefficients);
     }
 
     double left = INFINITY, right = -INFINITY;
@@ -182,7 +197,8 @@ void calibrate_sweep(Frame *f, Point *observed) {
 
     // On a long strip the columns can lean in opposite directions at the
     // two ends. Fit one perspective transform before estimating local motion.
-    if (width > f->w && fabs(gradient) * width / 4 > .198 && fabs(gradient) * c->span.y < .198) {
+    if (width > f->w && (f->sparse || fabs(gradient) * width / 4 > .198) &&
+        fabs(gradient) * c->span.y < .198) {
         double slope = (sy - gradient * sx) / w;
         Matrix t = {{1, 0, principal.x, 0, 1, principal.y, 0, 0, 1}};
         Matrix lens = {{1, slope, 0, 0, 1, 0, 0, -gradient, 1}};
@@ -218,6 +234,16 @@ void coarse(Frame *f, Image film, Image target, bool first) {
 
     if (f->panorama) {
         Sweep s = {.w = f->w, .h = f->h, .n = 8, .heights = elevation(f, GAP)};
+
+        if (f->sparse && !first) {
+            for (int i = 0; i < f->controls.n; i++) {
+                Match m = f->controls.a[i];
+                Point p = sub(m.p, f->origin);
+
+                if (p.x >= 0 && p.x < f->w && p.y >= 0 && p.y < f->h)
+                    add_match(&s.overlap, p, add(p, m.d));
+            }
+        }
 
         for (int step = 16; step >= 2; step /= 2) {
             Image a = texture_band(target, step, true), b = texture_band(film, step, true);

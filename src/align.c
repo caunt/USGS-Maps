@@ -89,7 +89,7 @@ Rect fit_bounds(int w, int h, int sx, int sy, int x, int y) {
 static Frame *fit_all(Frame *f, int *count, double *weights) {
     int sx = step_size(f->w), sy = step_size(f->h);
 
-    if (f->panorama && imax(f->w, f->h) < 11000 && area(f->w, f->h) <= 7200 * 7200) {
+    if (f->panorama && !f->sparse && imax(f->w, f->h) < 11000 && area(f->w, f->h) <= 7200 * 7200) {
         sx = f->w;
         sy = f->h;
     }
@@ -122,23 +122,36 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
         part->core =
             (Bounds){f->origin.x + x, f->origin.y + y, f->origin.x + right, f->origin.y + bottom};
         part->camera.grid = new_grid(part->w / GAP + 2, part->h / GAP + 2, part->origin, GAP);
-        part->controls = (Matches){0};
+        // The coarse fit can use earlier controls in the overlap as a
+        // geometric constraint. Each window must still find its own matches.
         log_line("%s window %d/%d", f->film->id, i + 1, n);
         fit_window(part, i == 0);
         if (!i) {
             f->camera.camera = part->camera.camera;
             f->camera.flip = part->camera.flip;
+            if (n == 1) {
+                f->origin = part->origin;
+                f->extent = part->extent;
+                f->camera.grid.origin = part->origin;
+                f->camera.base = part->camera.base;
+            }
         }
 
         if (f->camera.flip != part->camera.flip)
             reject("inconsistent camera orientation");
 
-        for (int j = 0; j < part->controls.n; j++)
-            add_match(&f->controls, part->controls.a[j].p, pt(0, 0));
+        for (int j = 0; j < part->controls.n; j++) {
+            Point p = part->controls.a[j].p;
+            Point displacement = f->sparse ? sample_grid(&part->camera.grid, p) : pt(0, 0);
+
+            add_match(&f->controls, p, displacement);
+        }
 
         discard(part->controls.a);
         part->controls = (Matches){0};
         combine(f, part, f->camera.grid.v, part->camera.grid.v, weights);
+        discard(part->camera.grid.v);
+        part->camera.grid.v = NULL;
         if (!part->detail.p && n > 8) {
             discard(part->reference.p);
             part->reference = (Image){0};
@@ -157,24 +170,28 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
     return parts;
 }
 
-static void apply(Frame *f, Frame *parts, int count, const double *weights, Point *streets) {
+static void apply(Frame *f, Frame *parts, int count, const double *weights, const Point *input,
+                  void (*correction)(Frame *, Point *)) {
     Grid *g = &f->camera.grid;
     size_t n = area(g->w, g->h);
     Point *delta = temporary(n, sizeof(Point));
 
     for (int j = 0; j < count; j++) {
         Frame *part = parts + j;
-        Grid grid = part->camera.grid;
-        Point *local = temporary(area(grid.w, grid.h), sizeof(Point));
+        Grid *grid = &part->camera.grid;
+        size_t size = area(grid->w, grid->h);
+        Point *local = temporary(size, sizeof(Point));
 
-        copy_region(f, part, g->v, grid.v);
-        if (streets) {
-            copy_region(f, part, streets, local);
-            refine(part, local);
-        } else
-            refine_skew(part, local);
+        grid->v = temporary(size, sizeof(Point));
+        copy_region(f, part, g->v, grid->v);
+        if (input)
+            copy_region(f, part, input, local);
+
+        correction(part, local);
 
         combine(f, part, delta, local, NULL);
+        discard(grid->v);
+        grid->v = NULL;
         discard(local);
     }
 
@@ -217,17 +234,27 @@ static void solve(void *arg) {
     int count = 0;
     Frame *parts = fit_all(&f, &count, weights);
     RoadData *lines = roads(&f);
-    Point *streets = road_motion(&f, lines);
+    Point *streets = road_motion(&f, lines, false);
 
-    apply(&f, parts, count, weights, streets);
-    if (f.panorama && f.camera.camera.v[1] != 0)
-        apply(&f, parts, count, weights, NULL);
-
+    apply(&f, parts, count, weights, streets, refine);
     discard(streets);
+    if (f.panorama && f.camera.camera.v[1] != 0)
+        apply(&f, parts, count, weights, NULL, refine_skew);
+
+    // A second measurement of the native road ridge requires at least
+    // one image sample per 1.5 m filter radius.
+    if (parts[0].detail.p && fmax(f.scale.x, f.scale.y) <= ROAD_SIGMA) {
+        Point *residuals = road_motion(&f, lines, true);
+
+        apply(&f, parts, count, weights, residuals, refine_roads);
+        discard(residuals);
+    }
+
     discard(weights);
 
     for (int i = 0; i < count; i++) {
-        copy_region(&f, parts + i, f.camera.grid.v, parts[i].camera.grid.v);
+        // Verify the same continuous camera used to draw the map.
+        parts[i].camera = f.camera;
         discard(parts[i].detail.p);
         parts[i].detail = (Image){0};
     }
