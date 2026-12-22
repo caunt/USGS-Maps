@@ -1,14 +1,14 @@
 CC ?= cc
 PKGS = gdal geos proj libcurl json-c sqlite3 libarchive libmicrohttpd openssl libpng libjpeg fftw3f lapacke
 CPPFLAGS = -D_GNU_SOURCE -Isrc $(shell pkg-config --cflags $(PKGS) | sed 's|-I/|-isystem /|g')
-CFLAGS = -std=c17 -O3 -g -ffp-contract=off -fno-math-errno -fno-strict-aliasing -pthread \
+CFLAGS = -std=c17 -O3 -fopenmp -g -ffp-contract=off -fno-math-errno -fno-strict-aliasing -pthread \
          -Wall -Wextra -Werror -Wshadow -Wformat=2 -Wstrict-prototypes -Wmissing-prototypes \
          -Wwrite-strings -Wundef -Wpointer-arith -Wvla -Wno-unused-parameter
 ifeq ($(shell uname -m),x86_64)
 CFLAGS += -march=x86-64-v3
 endif
 LDLIBS = $(shell pkg-config --libs $(PKGS)) -lvl -lm -pthread
-LDFLAGS = -Wl,-z,noexecstack,-z,relro,-z,now
+LDFLAGS = -fopenmp -Wl,-z,noexecstack,-z,relro,-z,now
 SOURCES := $(wildcard src/*.c)
 HEADERS := $(wildcard src/*.h)
 ASSETS := src/web/index.html src/web/leaflet/leaflet.css src/web/leaflet/leaflet.js src/web/leaflet/LICENSE

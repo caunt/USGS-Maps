@@ -92,7 +92,7 @@ typedef struct {
     int nfilms, nplaces, port, threads;
     char *username, *token;
     int64_t started, total_bytes;
-    atomic_int active, failed, published, transfers;
+    atomic_int active, fetching, failed, published, transfers;
     atomic_bool stop;
 } Application;
 
@@ -124,6 +124,14 @@ static inline double len2(Point a) {
 
 static inline double length(Point a) {
     return sqrt(len2(a));
+}
+
+// Divide the CPU among the films currently doing numerical work.
+static inline int parallelism(void) {
+    int computing = atomic_load(&app.active) - atomic_load(&app.fetching);
+    int threads = app.threads / (computing > 0 ? computing : 1);
+
+    return threads > 0 ? threads : 1;
 }
 
 static inline double clamp(double x, double min, double max) {

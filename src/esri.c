@@ -272,7 +272,9 @@ static void map_region(const Frame *f, Image dst, int left, int top, int w, int 
 
     pthread_t workers[7];
     int n = 0;
-    int wanted = imin(8, imax(2, 16 / imax(1, atomic_load(&app.active))));
+    int wanted = imin(8, imax(2, app.threads / imax(1, atomic_load(&app.active))));
+
+    atomic_fetch_add(&app.fetching, 1);
 
     for (int i = 1; i < imin(wanted, mosaic.count); i++)
         if (!pthread_create(&workers[n], NULL, fill, &mosaic))
@@ -283,6 +285,7 @@ static void map_region(const Frame *f, Image dst, int left, int top, int w, int 
     for (int j = 0; j < n; j++)
         pthread_join(workers[j], NULL);
 
+    atomic_fetch_sub(&app.fetching, 1);
     if (atomic_load(&app.stop) || atomic_load(&mosaic.failed))
         reject("incomplete Esri reference");
 

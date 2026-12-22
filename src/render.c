@@ -54,7 +54,11 @@ static void points_for_tile(const Frame *f, double pitch, int x, int y, int w, i
                             Point *coords) {
     Point start = xy_at(f, x, y, pitch);
 
+    int workers = parallelism();
+
     if (!training) {
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1)
+
         for (int j = 0; j < h; j++)
             camera_row(&f->camera, add(start, pt(0, pitch * j)), pitch, w, coords + j * w);
 
@@ -69,6 +73,8 @@ static void points_for_tile(const Frame *f, double pitch, int x, int y, int w, i
 
     for (int j = 0; j < g.h; j++)
         camera_row(&f->camera, add(p, pt(0, 3 * j)), 3, g.w, g.v + j * g.w);
+
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1)
 
     for (int j = 0; j < h; j++)
         for (int i = 0; i < w; i++)

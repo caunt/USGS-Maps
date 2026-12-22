@@ -1,5 +1,6 @@
 #include "road.h"
 #include <criterion/criterion.h>
+#include <stdlib.h>
 
 Test(camera, inverse_projection) {
     Matrix m = {{.98, .23, 510., -.11, 1.4, -343., .00002, .00001, 1}};
@@ -97,4 +98,34 @@ static void unsafe_mesh(void *unused) {
 
 Test(camera, rejects_excessive_stretch) {
     cr_assert_not(attempt(unsafe_mesh, NULL));
+}
+
+Test(correlation, parallel_batches_match_the_serial_output) {
+    enum { SIZE = 64, COUNT = 153 };
+
+    float photo[3 * SIZE * SIZE], map[3 * SIZE * SIZE];
+    int xy[2 * COUNT];
+    float *serial = allocate(COUNT * BINS, sizeof(float)),
+          *parallel = allocate(COUNT * BINS, sizeof(float));
+
+    for (int k = 0; k < 3 * SIZE * SIZE; k++) {
+        photo[k] = (float)sin(.71 * k);
+        map[k] = (float)cos(.83 * k);
+    }
+
+    for (int k = 0; k < COUNT; k++) {
+        xy[k * 2] = 10 + k % 23;
+        xy[k * 2 + 1] = 10 + k / 23;
+    }
+
+    app.threads = 4;
+    atomic_store(&app.active, 4);
+    cr_assert_eq(parallelism(), 1);
+    correlate20(serial, photo, map, SIZE, SIZE, xy, COUNT);
+    atomic_store(&app.fetching, 3);
+    cr_assert_eq(parallelism(), 4);
+    correlate20(parallel, photo, map, SIZE, SIZE, xy, COUNT);
+    cr_assert_arr_eq(serial, parallel, COUNT * BINS * sizeof(float));
+    free(serial);
+    free(parallel);
 }

@@ -42,11 +42,15 @@ void correlate20(float *restrict out, const float *restrict image, const float *
                  int w, const int *positions, int n) {
     size_t plane = (size_t)h * w;
 
+    int workers = imin(parallelism(), 1 + n / 64);
+
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1)
+
     for (int block = 0; block < n; block++) {
         int x = positions[2 * block], y = positions[2 * block + 1], k = (R - 1) / 2;
 
         if (x < k || y < k || x > w - N - k || y > h - N - k)
-            return;
+            continue;
 
         double avg[3] = {0}, energy = 0;
         float centered[3][N * N];
@@ -147,7 +151,7 @@ void correlate20(float *restrict out, const float *restrict image, const float *
 
                     double z = norm > 0 && energy > 0 ? dot / sqrt(norm * energy) : 0;
 
-                    *out++ = (float)fmax(-1, fmin(1, z));
+                    out[(size_t)block * R * R + (v + row) * R + u] = (float)fmax(-1, fmin(1, z));
                 }
             }
         }

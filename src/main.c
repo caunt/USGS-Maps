@@ -198,7 +198,7 @@ int main(int argc, char **argv) {
     cpu_set_t set;
     int cores = sched_getaffinity(0, sizeof set, &set) == 0 ? CPU_COUNT(&set) : 1;
 
-    app.threads = imax(1, cores * 3 / 4);
+    app.threads = imax(1, cores);
     stored = allocate((size_t)app.nfilms, sizeof *stored);
     missing = allocate((size_t)app.nfilms, sizeof *missing);
 

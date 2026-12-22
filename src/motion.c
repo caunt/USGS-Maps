@@ -94,8 +94,11 @@ static inline void accumulate(float *restrict dst, const float *restrict src, fl
 static float *pool(const Costs *c, const bool *use, const float *factors, const float *weights,
                    int radius, int half, int bins) {
     int w = c->w, h = c->h;
+    int workers = parallelism();
     size_t size = area(w, h) * bins;
     float *out = temporary(size, sizeof(float)), *tmp = temporary(size, sizeof(float));
+
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1 && bins > 1)
 
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
@@ -118,6 +121,8 @@ static float *pool(const Costs *c, const bool *use, const float *factors, const 
                                bins);
             }
         }
+
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1 && bins > 1)
 
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
