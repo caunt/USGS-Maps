@@ -47,6 +47,7 @@ void correlate20(float *restrict out, const float *restrict image, const float *
 
         if (x < k || y < k || x > w - N - k || y > h - N - k)
             return;
+
         double avg[3] = {0}, energy = 0;
         float centered[3][N * N];
         double integral[4][P][P] = {0};

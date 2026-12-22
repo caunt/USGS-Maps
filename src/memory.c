@@ -20,13 +20,16 @@ static _Thread_local bool working;
 void *temporary(size_t count, size_t width) {
     if (!width || count > (SIZE_MAX - sizeof(Block)) / width)
         reject("invalid array size");
+
     Block *p = calloc(1, sizeof *p + count * width);
 
     if (!p)
         reject("out of memory");
+
     p->previous = head;
     if (head)
         head->next = p;
+
     head = p;
 
     return p + 1;
@@ -35,14 +38,17 @@ void *temporary(size_t count, size_t width) {
 void discard(void *ptr) {
     if (!ptr)
         return;
+
     Block *p = (Block *)ptr - 1;
 
     if (p->next)
         p->next->previous = p->previous;
     else
         head = p->previous;
+
     if (p->previous)
         p->previous->next = p->next;
+
     free(p);
 }
 
@@ -73,12 +79,14 @@ _Noreturn void reject(const char *format, ...) {
     log_line("%s", why);
     if (!working)
         abort();
+
     longjmp(failure, 1);
 }
 
 bool attempt(void (*fn)(void *), void *context) {
     if (working)
         abort();
+
     working = true;
     volatile bool ok = false;
 
@@ -86,6 +94,7 @@ bool attempt(void (*fn)(void *), void *context) {
         fn(context);
         ok = true;
     }
+
     rewind_work(NULL);
     working = false;
 
@@ -96,13 +105,16 @@ void add_match(Matches *m, Point p, Point d) {
     if (m->n == m->cap) {
         if (m->cap > 100000000)
             reject("too many controls");
+
         m->cap = m->cap ? m->cap * 2 : 128;
         Match *fresh = temporary((size_t)m->cap, sizeof(Match));
 
         if (m->a)
             memcpy(fresh, m->a, sizeof(Match) * (size_t)m->n);
+
         discard(m->a);
         m->a = fresh;
     }
+
     m->a[m->n++] = (Match){p, d};
 }

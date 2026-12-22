@@ -35,6 +35,7 @@ static Point camera_bias(Readings r, Line *lines, Point origin, double spacing) 
 
             if (!o->profile)
                 continue;
+
             Line *v = lines + used;
 
             v->normal = o->way->normal;
@@ -103,6 +104,7 @@ static void likelihood(float *total, int w, int h, double sigma, Point common, P
 
         if (power)
             power[i] = top - mean / VOTES;
+
         Point p = bin(best), move = {0};
         double sum = 0;
 
@@ -111,6 +113,7 @@ static void likelihood(float *total, int w, int h, double sigma, Point common, P
 
             if (len2(sub(p, q)) >= 36)
                 continue;
+
             double weight = exp((result[j] - result[best]) / .38);
 
             move = add(move, mul(q, weight));
@@ -153,6 +156,7 @@ Point *road_motion(const Frame *f, RoadData *data) {
                 int i = line->x - left, k = line->y - top;
                 if (i < 0 || k < 0 || i >= w || k >= h)
                     continue;
+
                 any = true;
 
                 for (int b = 0; b < VOTES; b++) {
@@ -174,6 +178,7 @@ Point *road_motion(const Frame *f, RoadData *data) {
                         field.v[j * field.w + i] = add(mul(local[k], mix), mul(regional[k], 1 - mix));
                     }
             }
+
             rewind_work(block);
         }
 

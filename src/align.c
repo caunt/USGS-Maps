@@ -19,6 +19,7 @@ static int compare_start(const void *a, const void *b) {
 static int step_size(int n) {
     if (n <= 7200)
         return n;
+
     int parts = (n + 4895) / 4896;
 
     return ((n + parts * 144 - 1) / (parts * 144)) * 144;
@@ -34,10 +35,13 @@ static double blending(const Frame *whole, const Frame *part, Point p) {
 
     if (core.left > whole->origin.x)
         weight *= taper(p.x - core.left);
+
     if (core.top > whole->origin.y)
         weight *= taper(p.y - core.top);
+
     if (core.right < whole->origin.x + whole->w)
         weight *= taper(core.right - p.x);
+
     if (core.bottom < whole->origin.y + whole->h)
         weight *= taper(core.bottom - p.y);
 
@@ -74,6 +78,7 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
         sx = f->w;
         sy = f->h;
     }
+
     *count = ((f->w + sx - 1) / sx) * ((f->h + sy - 1) / sy);
     Frame *parts = temporary((size_t)*count, sizeof(Frame));
     Start *starts = temporary((size_t)*count, sizeof(Start));
@@ -90,6 +95,7 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
     for (int i = 0; i < n; i++) {
         if (atomic_load(&app.stop))
             reject("stopped");
+
         int x = starts[i].x, y = starts[i].y, right = imin(f->w, x + sx), bottom = imin(f->h, y + sy);
         int l = imax(0, x - 1152), t = imax(0, y - 1152);
         Frame *part = parts + i;
@@ -108,6 +114,7 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
             f->camera.camera = part->camera.camera;
             f->camera.flip = part->camera.flip;
         }
+
         if (f->camera.flip != part->camera.flip)
             reject("inconsistent camera orientation");
 
@@ -126,6 +133,7 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
     for (size_t i = 0; i < area(f->camera.grid.w, f->camera.grid.h); i++) {
         if (weights[i] <= 0)
             reject("missing projection coverage");
+
         f->camera.grid.v[i] = mul(f->camera.grid.v[i], 1 / weights[i]);
     }
 
@@ -150,6 +158,7 @@ static void apply(Frame *f, Frame *parts, int count, const double *weights, Poin
             refine(part, local);
         } else
             refine_skew(part, local);
+
         combine(f, part, delta, local, NULL);
         discard(local);
     }
@@ -194,6 +203,7 @@ static void solve(void *arg) {
     apply(&f, parts, count, weights, streets);
     if (f.panorama && f.camera.camera.v[1] != 0)
         apply(&f, parts, count, weights, NULL);
+
     discard(streets);
     discard(weights);
 

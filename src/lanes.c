@@ -8,11 +8,13 @@ static void classify(Reading *r) {
     for (int j = 0; j < WIDE_LANE; j++) {
         if (v[0][j] <= 1 || v[1][j] <= 1 || v[2][j] <= 1)
             return;
+
         profile[j] = (v[0][j] + v[1][j] + v[2][j]) / 3;
     }
 
     if (r->edge > 0 || r->strength <= 12)
         return;
+
     filter_rows(profile, g, 1, WIDE_LANE, 3);
     int start = 140 + (int)lrint(r->axis * 2);
 
@@ -66,6 +68,7 @@ static bool paired_peak(const Reading *samples, int index, const Tree *tree) {
 
     if (!(r->paired || r->median) || !isfinite(r->offset) || fabs(r->axis - r->offset) < 6)
         return false;
+
     void *point = checkpoint();
     Indices around_way = around(tree, r->way->center, 44.);
     double *other = temporary((size_t)around_way.n, sizeof(double)),
@@ -81,19 +84,23 @@ static bool paired_peak(const Reading *samples, int index, const Tree *tree) {
 
         if (!same_way(r, v))
             continue;
+
         available++;
         if (!(v->paired || v->median))
             continue;
+
         if (v->paired != r->paired) {
             good = false;
             break;
         }
+
         double width = r->paired ? v->relative : v->width;
 
         left = fmin(left, width);
         right = fmax(right, width);
         if (k != index)
             other[others++] = v->axis;
+
         low = fmin(low, v->axis);
         high = fmax(high, v->axis);
         contrast[same] = v->strength;
@@ -127,6 +134,7 @@ void choose_lane(Reading *samples, int n, Tree *tree) {
 
         if (!isfinite(r->offset) || (!r->single && !r->selected))
             continue;
+
         void *point = checkpoint();
         Indices neighbors = around(tree, r->way->center, 50);
         double *errors = temporary((size_t)neighbors.n, sizeof(double));
@@ -137,12 +145,15 @@ void choose_lane(Reading *samples, int n, Tree *tree) {
 
             if (!same_way(r, v))
                 continue;
+
             ways++;
             if (v->selected && length(sub(v->way->center, r->way->center)) <= 44.)
                 links++;
+
             if (!r->single || !v->single || fabs(v->axis - r->axis) >= 3.5 ||
                 fabs(v->relative - r->relative) >= 7)
                 continue;
+
             double d = fabs(v->axis - v->optical) - fabs(v->axis - v->relative - v->optical);
 
             errors[count++] = d;
@@ -161,6 +172,7 @@ void choose_lane(Reading *samples, int n, Tree *tree) {
             else if (change < -4 && negative >= .75 * count)
                 r->offset = r->axis;
         }
+
         rewind_work(point);
     }
 }

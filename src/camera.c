@@ -36,6 +36,7 @@ Point lonlat(Point p) {
 Point sample_grid(const Grid *g, Point p) {
     if (!g->v)
         return pt(0, 0);
+
     double x = clamp((p.x - g->origin.x) / g->gap, 0, g->w - 1.000001);
     double y = clamp((p.y - g->origin.y) / g->gap, 0, g->h - 1.000001);
     int i = (int)x, j = (int)y;
@@ -112,6 +113,7 @@ static double median(double *data, int n) {
 
     if (n % 2)
         return data[k];
+
     double prev = data[0];
 
     for (int i = 1; i < k; i++)
@@ -124,6 +126,7 @@ void smooth_points(Point *out, const double *samples, const intptr_t *ids, const
                    int k, double radius) {
     if (k < 1 || k > 48)
         return;
+
     const double widths[] = {3, 1, 0.45};
     double x[48], y[48], wx[48] = {0}, wy[48] = {0}, space[48];
 

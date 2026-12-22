@@ -40,6 +40,7 @@ static double spline_value(const double *s, double x, double y, Point *grad) {
     *grad = pt(0, 0);
     if (!(x >= 0 && y >= 0 && x <= 20 && y <= 20))
         return 0;
+
     int u = (int)x, v = (int)y;
     double a[4], b[4], da[4], db[4], val = 0;
 
@@ -51,8 +52,10 @@ static double spline_value(const double *s, double x, double y, Point *grad) {
             int col = abs(u + i - 1), row = abs(v + j - 1);
             if (col > 20)
                 col = 40 - col;
+
             if (row > 20)
                 row = 40 - row;
+
             double c = s[row * SIDE + col];
             val += c * a[i] * b[j];
             grad->x += c * da[i] * b[j];
@@ -105,6 +108,7 @@ static void optimize(Surface s, double p[4]) {
 
         if (!(slope < 0))
             break;
+
         double rate = fmin(1., 1. / sqrt(dot4(step, step))), trial = loss;
 
         for (int j = 0; j < 32; j++) {
@@ -114,6 +118,7 @@ static void optimize(Surface s, double p[4]) {
             trial = objective(s, next, grad);
             if (trial <= loss + .0001 * rate * slope)
                 break;
+
             rate *= .5;
         }
 
@@ -132,6 +137,7 @@ static void optimize(Surface s, double p[4]) {
 
         if (sy <= 1e-14)
             continue;
+
         double hy[4];
 
         for (int i = 0; i < 4; i++)
@@ -188,6 +194,7 @@ void relief(Frame *f, Matches matches, float *scores, Point *motion) {
     optimize(s, parameters);
     if (!(dot4(parameters, parameters) < 2.25))
         reject("inconsistent terrain parallax");
+
     log_line("%s terrain %.4f %.4f %.4f %.4f", f->film->id, parameters[0], parameters[1], parameters[2],
              parameters[3]);
 

@@ -66,6 +66,7 @@ static Ridge scaled(const Profile *p, double width, int polarity, bool wide) {
 
         if (x >= imax(7, side) && x < n - imax(7, side))
             out.score[k] = .2f * sum + .4f * stay;
+
         out.continuity[k] = stay;
     }
 
@@ -141,6 +142,7 @@ static Prediction predict(const Reading *readings, int i, const Ballot *ballot, 
                         total[channel][v] += ballot[idx].votes[channel][v] * (float)w;
             }
         }
+
         j = k;
     }
 
@@ -167,6 +169,7 @@ static Prediction predict(const Reading *readings, int i, const Ballot *ballot, 
                 estimate = add(estimate, mul(d, w));
                 mass += w;
             }
+
             if (fabs(nearbyint(dot2(s->normal, d) * 2 + 60) - b) > 15)
                 rival = fmax(rival, v[k]);
         }
@@ -183,6 +186,7 @@ static Prediction predict(const Reading *readings, int i, const Ballot *ballot, 
 static double extract(const Ridge *s, double prediction) {
     if (!isfinite(prediction))
         return NAN;
+
     int pos = -1;
     double best = -100;
 
@@ -191,6 +195,7 @@ static double extract(const Ridge *s, double prediction) {
 
         if (b <= .4f)
             continue;
+
         bool peak = true;
 
         for (int j = imax(0, i - 4); j <= imin(LANE - 1, i + 4); j++)
@@ -201,6 +206,7 @@ static double extract(const Ridge *s, double prediction) {
 
         if (!peak)
             continue;
+
         double d = ((i - 60) * .5 - prediction) / 4;
         double merit = b / (1 + d * d);
 
@@ -212,6 +218,7 @@ static double extract(const Ridge *s, double prediction) {
 
     if (pos < 1 || pos >= LANE - 1 || s->score[pos] <= .46f || s->continuity[pos] <= -.2f)
         return NAN;
+
     double a = s->score[pos - 1], b = s->score[pos], c = s->score[pos + 1];
     double x = clamp(.5 * (c - a) / fmax(.0001, 2 * b - a - c), -.8, .8);
     double value = .5 * (pos - 60 + x);
@@ -388,15 +395,18 @@ static double measure_lane(const Profile *p, Prediction v, double optical, Readi
 
                 if (done)
                     break;
+
                 line = scaled(p, widths_table[q], sign, true);
                 Estimates current = centers(&line, &v, optical);
 
                 if (q)
                     restore(answer, &last, &current);
+
                 last = current;
             }
         }
     }
+
     bool fixed = lane_stats(p, answer[0], reading);
 
     if (reading && isfinite(answer[0])) {
@@ -405,6 +415,7 @@ static double measure_lane(const Profile *p, Prediction v, double optical, Readi
         if (pos >= 0 && pos < LANE && fabs(p->line[pos]) > 1.5 && fabs(answer[0] - v.prediction[0]) < 2)
             fixed = true;
     }
+
     double visual = isfinite(answer[1]) ? answer[1] : answer[2];
 
     return fixed || !isfinite(visual) ? answer[0] : visual;

@@ -141,6 +141,7 @@ static int search_section(Matcher *m, Image ref, Image src, int x, int half, Vot
                     int w = (int)lrint(1.65 * half * sx), h = (int)lrint(1.6 * half * sy);
                     if (w > ref.w || h > ref.h || !w || !h)
                         continue;
+
                     Image pattern = image(w, h);
 
                     for (int v = 0; v < h; v++)
@@ -266,9 +267,11 @@ void find_strip(Frame *f, Bounds box, double width) {
                         Vote u = votes[i][a], v = votes[j][b];
                         if (u.sign != v.sign || across[i] == across[j])
                             continue;
+
                         Point slope = mul(sub(v.p, u.p), 1 / (across[j] - across[i]));
                         if (slope.x * u.sign <= .7 || slope.x * u.sign >= 1.35 || fabs(slope.y) > .3)
                             continue;
+
                         int picks[SECTIONS];
                         double score = 0;
 
@@ -282,6 +285,7 @@ void find_strip(Frame *f, Bounds box, double width) {
                                 double d = len2(sub(p.p, expected));
                                 if (p.sign != u.sign || d >= 81)
                                     continue;
+
                                 double value = p.score * p.score / (1 + d / 36);
                                 if (value > strength) {
                                     strength = value;
@@ -294,6 +298,7 @@ void find_strip(Frame *f, Bounds box, double width) {
 
                         if (score <= best)
                             continue;
+
                         best = score;
                         start = left;
                         sign = u.sign;
@@ -304,6 +309,7 @@ void find_strip(Frame *f, Bounds box, double width) {
                                 Vote win = votes[t][picks[t]];
                                 if (!n)
                                     first = xs[t];
+
                                 last = xs[t];
                                 double nominal = across[t] * DOWNSAMPLE;
                                 design[n * 2] = sign < 0 ? xspan - nominal : nominal;
@@ -320,6 +326,7 @@ void find_strip(Frame *f, Bounds box, double width) {
 
     if (n < 4 || last - first <= film.w * .44)
         reject("inconsistent panorama landmarks");
+
     double fit[4];
 
     fit_linear(design, right, NULL, n, 2, 2, fit);
@@ -327,6 +334,7 @@ void find_strip(Frame *f, Bounds box, double width) {
 
     if (!(fit[0] > .6 && fit[0] < 1.5 && ratio > .6 && ratio < 1.5))
         reject("invalid panorama scale");
+
     Matrix base = {{fit[0], 0, fit[2] / 4, fit[1], ratio, (fit[3] - ratio * yspan / 2) / 4, 0, 0, 1}};
 
     c->camera = inverse(base);

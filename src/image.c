@@ -22,6 +22,7 @@ float linear(Image a, double x, double y) {
 float sample(Image a, double x, double y) {
     if (!(x > -1 && x < a.w && y > -1 && y < a.h))
         return 0;
+
     int i = (int)floor(x), j = (int)floor(y);
     double u = x - i, v = y - j;
     double nw = 0, ne = 0, sw = 0, se = 0;
@@ -29,12 +30,15 @@ float sample(Image a, double x, double y) {
     if (j >= 0) {
         if (i >= 0)
             nw = *at(a, i, j);
+
         if (i + 1 < a.w)
             ne = *at(a, i + 1, j);
     }
+
     if (j + 1 < a.h) {
         if (i >= 0)
             sw = *at(a, i, j + 1);
+
         if (i + 1 < a.w)
             se = *at(a, i + 1, j + 1);
     }
@@ -111,6 +115,7 @@ Image reduce_image(Image src, int factor) {
 static int reflect(int x, int w) {
     if (w < 2)
         return 0;
+
     x = abs(x) % (2 * w - 2);
 
     return x < w ? x : 2 * w - 2 - x;
@@ -119,6 +124,7 @@ static int reflect(int x, int w) {
 void gaussian(Image src, Image out, double sigma, int size, bool zero) {
     if (src.w != out.w || src.h != out.h || !(sigma > 0))
         reject("bad blur dimensions");
+
     int r = size ? size / 2 : ((int)lrint(8 * sigma + 1) | 1) / 2;
 
     if (r <= 0) {
@@ -127,8 +133,10 @@ void gaussian(Image src, Image out, double sigma, int size, bool zero) {
 
         return;
     }
+
     if (r > 4096)
         reject("bad blur radius");
+
     float *kernel = temporary((size_t)r + 1, sizeof(float));
     double sum = 0;
 
@@ -247,6 +255,7 @@ void normal_filter(double *out, const double *src, int n, double sigma) {
 
             if (k < 0)
                 k += 2 * n;
+
             v += weights[abs(j)] * src[k < n ? k : 2 * n - 1 - k];
         }
 

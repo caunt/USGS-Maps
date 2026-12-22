@@ -44,6 +44,7 @@ static void *align_film(void *data) {
             log_line("Failed %s in %.1f s", film->id, elapsed);
         }
     }
+
     atomic_fetch_sub(&app.active, 1);
 
     return NULL;
@@ -56,9 +57,11 @@ static void *align_stored(void *unused) {
 
         if (film)
             log_line("Align %s", film->id);
+
         pthread_mutex_unlock(&selection);
         if (!film)
             break;
+
         align_film(film);
     }
 
@@ -82,6 +85,7 @@ static void *download_missing(void *unused) {
             log_line("Download failed %s", film->id);
             continue;
         }
+
         log_line("Align %s", film->id);
         if (pthread_create(&active[n], NULL, align_film, film) == 0)
             n++;
@@ -107,24 +111,30 @@ static bool options(int argc, char **argv) {
             puts("usgs-maps [--username NAME --token TOKEN] [--port PORT]");
             exit(EXIT_SUCCESS);
         }
+
         if (++i >= argc)
             return false;
+
         if (!strcmp(name, "--port")) {
             char *end;
             long port = strtol(argv[i], &end, 10);
 
             if (*end || port < 1 || port > 65535)
                 return false;
+
             app.port = (int)port;
         } else {
             char **credential = NULL;
 
             if (!strcmp(name, "--username"))
                 credential = &app.username;
+
             if (!strcmp(name, "--token"))
                 credential = &app.token;
+
             if (!credential || *credential || !argv[i][0])
                 return false;
+
             *credential = strdup(argv[i]);
             explicit_bzero(argv[i], strlen(argv[i]));
             if (!*credential)
@@ -142,8 +152,10 @@ int main(int argc, char **argv) {
 
         return EXIT_FAILURE;
     }
+
     if (!setlocale(LC_CTYPE, "C.UTF-8"))
         return EXIT_FAILURE;
+
     const char *dir[] = {"scratch", "store", "scans", "run", NULL};
 
     for (int i = 0; dir[i]; i++)
@@ -160,6 +172,7 @@ int main(int argc, char **argv) {
 
         return EXIT_FAILURE;
     }
+
     sigset_t signals;
 
     sigemptyset(&signals);
@@ -169,6 +182,7 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK)
         return EXIT_FAILURE;
+
     GDALAllRegister();
     GDALSetCacheMax64(384LL * 1024 * 1024);
     if (!load_catalog()) {
@@ -176,6 +190,7 @@ int main(int argc, char **argv) {
 
         return EXIT_FAILURE;
     }
+
     struct timespec now;
 
     clock_gettime(CLOCK_REALTIME, &now);
@@ -199,6 +214,7 @@ int main(int argc, char **argv) {
             snprintf(partial, sizeof partial, "scratch/%s.part", f->id);
             if (!stat(partial, &st) && st.st_size <= f->bytes)
                 atomic_store(&f->received, st.st_size);
+
             missing[nmissing++] = f;
         }
     }
@@ -210,6 +226,7 @@ int main(int argc, char **argv) {
 
         return EXIT_FAILURE;
     }
+
     log_line("Listening on %d, %d stored scans, %d downloads", app.port, nstored, nmissing);
     pthread_t *workers = allocate((size_t)app.threads + 1, sizeof *workers);
     int n = 0;
@@ -217,12 +234,14 @@ int main(int argc, char **argv) {
     if (nmissing) {
         if (pthread_create(&workers[n], NULL, download_missing, NULL))
             return EXIT_FAILURE;
+
         n++;
     }
 
     for (int i = 0; i < imin(nstored, app.threads); i++) {
         if (pthread_create(&workers[n], NULL, align_stored, NULL))
             return EXIT_FAILURE;
+
         n++;
     }
 
@@ -242,6 +261,7 @@ int main(int argc, char **argv) {
     clear_catalog();
     if (app.token)
         explicit_bzero(app.token, strlen(app.token));
+
     free(app.username);
     free(app.token);
     GDALDestroyDriverManager();

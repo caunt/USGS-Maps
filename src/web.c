@@ -39,6 +39,7 @@ Json *activity(void) {
             bytes += f->bytes;
         } else
             bytes += atomic_load(&f->received);
+
         speed += atomic_load(&f->rate);
         const Map *m = atomic_load(&f->map);
 
@@ -163,27 +164,34 @@ static Json *search(sqlite3 *db, const char *text) {
 
         if (read_count == (size_t)-1 || read_count == (size_t)-2 || !read_count)
             break;
+
         text += read_count;
         if (!iswalnum(c)) {
             if (length_out) {
                 n++;
                 length_out = 0;
             }
+
             continue;
         }
+
         if (length_out + MB_CUR_MAX >= sizeof words[0])
             break;
+
         size_t len = wcrtomb(words[n] + length_out, (wchar_t)towlower(c), &out);
 
         if (len == (size_t)-1)
             break;
+
         length_out += len;
     }
 
     if (length_out)
         n++;
+
     if (n == 0)
         return json_object_new_array();
+
     char first[520], also[520], more[3][520];
 
     snprintf(first, sizeof first, "%s%%", words[0]);
@@ -230,11 +238,13 @@ static Json *focus_bounds(GEOSContextHandle_t geo, const GEOSGeometry *poly, con
 
     if (!GEOSGeom_getExtent_r(geo, poly, &x0, &y0, &x1, &y1))
         return NULL;
+
     double bounds[4] = {x1, y1, x0, y0};
     const GEOSPreparedGeometry *shape = GEOSPrepare_r(geo, poly);
 
     if (!shape)
         return NULL;
+
     int hits = 0, inside = 0;
 
     for (int j = 0; j < 96; j++)
@@ -242,9 +252,11 @@ static Json *focus_bounds(GEOSContextHandle_t geo, const GEOSGeometry *poly, con
             double x = x0 + i * (x1 - x0) / 95, y = y0 + j * (y1 - y0) / 95;
             if (GEOSPreparedContainsXY_r(geo, shape, x, y) != 1)
                 continue;
+
             inside++;
             if (!in_photo(camera, pt(x, y)))
                 continue;
+
             hits++;
             bounds[0] = fmin(bounds[0], x);
             bounds[1] = fmin(bounds[1], y);
@@ -255,6 +267,7 @@ static Json *focus_bounds(GEOSContextHandle_t geo, const GEOSGeometry *poly, con
     GEOSPreparedGeom_destroy_r(geo, shape);
     if (hits < 4 || 2 * hits > inside)
         return NULL;
+
     Json *array = json_object_new_array();
 
     for (int i = 0; i < 4; i++)
@@ -288,6 +301,7 @@ static Json *timeline(int index, GEOSContextHandle_t geo, const GEOSGeometry *po
 
         if (!loc)
             continue;
+
         Json *row = json_object_new_object();
 
         STR(row, "id", f->id);
@@ -299,6 +313,7 @@ static Json *timeline(int index, GEOSContextHandle_t geo, const GEOSGeometry *po
         FIELD(row, "cover", json_object_new_double(loc->cover));
         if (polygon && loc->cover < .5)
             FIELD(row, "focusBounds", focus_bounds(geo, polygon, &m->camera));
+
         json_object_array_add(array, row);
     }
 
@@ -312,17 +327,20 @@ static Json *place_info(sqlite3 *db, const char *id) {
 
     if (index < 0)
         return NULL;
+
     sqlite3_stmt *s = NULL;
 
     if (sqlite3_prepare_v2(db, "SELECT " COLUMNS ",p.wkb,p.bbox FROM places p WHERE id=?", -1, &s,
                            NULL) != SQLITE_OK)
         return NULL;
+
     sqlite3_bind_text(s, 1, id, -1, SQLITE_STATIC);
     if (sqlite3_step(s) != SQLITE_ROW) {
         sqlite3_finalize(s);
 
         return NULL;
     }
+
     Json *result = record(s, 11);
     const char *box = (const char *)sqlite3_column_text(s, 12);
 
@@ -344,15 +362,18 @@ static Json *place_info(sqlite3 *db, const char *id) {
             FIELD(result, "shape", json_tokener_parse(shape));
             GEOSFree_r(geo, shape);
         }
+
         GEOSGeoJSONWriter_destroy_r(geo, writer);
         if (small)
             GEOSGeom_destroy_r(geo, small);
     }
+
     FIELD(result, "children",
           rows(db, "SELECT " COLUMNS " FROM places p WHERE parent=? ORDER BY en", &id, 1, INT_MAX));
     FIELD(result, "films", timeline(index, geo, poly));
     if (poly)
         GEOSGeom_destroy_r(geo, poly);
+
     GEOS_finish_r(geo);
 
     return result;
@@ -365,6 +386,7 @@ static const char *param(struct MHD_Connection *conn, const char *key) {
 static bool number(const char *text, int *value) {
     if (!text || !*text)
         return false;
+
     char *end = NULL;
 
     errno = 0;
@@ -372,6 +394,7 @@ static bool number(const char *text, int *value) {
 
     if (*end || errno || n < 0 || n > INT_MAX)
         return false;
+
     *value = (int)n;
 
     return true;
@@ -387,6 +410,7 @@ static enum MHD_Result reply(struct MHD_Connection *conn, unsigned int code, con
 
         return MHD_NO;
     }
+
     MHD_add_response_header(r, "Content-Type", mime);
     MHD_add_response_header(r, "Cache-Control", "no-store");
     MHD_add_response_header(r, "X-Content-Type-Options", "nosniff");
@@ -411,6 +435,7 @@ static enum MHD_Result tile_request(struct MHD_Connection *conn, const char *pat
 
     if (!delimiter || strcmp(delimiter, "/tile") || (size_t)(delimiter - path) >= sizeof id)
         return error_reply(conn, 404);
+
     memcpy(id, path, (size_t)(delimiter - path));
     id[delimiter - path] = 0;
     const char *place = param(conn, "place");
@@ -420,13 +445,16 @@ static enum MHD_Result tile_request(struct MHD_Connection *conn, const char *pat
     if (!number(param(conn, "z"), &z) || !number(param(conn, "x"), &x) ||
         !number(param(conn, "y"), &y) || z > 22 || x >= (1 << z) || y >= (1 << z))
         return error_reply(conn, 400);
+
     if (idx >= 0)
         for (int j = 0; j < app.nfilms; j++) {
             if (strcmp(app.film[j].id, id))
                 continue;
+
             const Map *m = atomic_load(&app.film[j].map);
             if (!coverage(m, idx))
                 break;
+
             size_t bytes = 0;
             unsigned char *png = map_tile(&m->camera, z, x, y, &bytes);
             if (!png)
@@ -451,17 +479,23 @@ static enum MHD_Result handle(void *cls, struct MHD_Connection *conn, const char
                               size_t *upload_size, void **context) {
     if (strcmp(method, "GET") && strcmp(method, "HEAD"))
         return error_reply(conn, 405);
+
     if (!strcmp(path, "/") || !strncmp(path, "/place/", 7) || !strncmp(path, "/region/", 8) ||
         !strncmp(path, "/oblast/", 8))
         STATIC_FILE(index_html, "text/html; charset=utf-8");
+
     if (!strcmp(path, "/leaflet.js"))
         STATIC_FILE(leaflet_leaflet_js, "text/javascript");
+
     if (!strcmp(path, "/leaflet.css"))
         STATIC_FILE(leaflet_leaflet_css, "text/css");
+
     if (!strcmp(path, "/leaflet.LICENSE"))
         STATIC_FILE(leaflet_LICENSE, "text/plain");
+
     if (!strncmp(path, "/api/image/", 11))
         return tile_request(conn, path + 11);
+
     Json *doc = NULL;
     if (!strcmp(path, "/api/activity"))
         doc = activity();
@@ -478,6 +512,7 @@ static enum MHD_Result handle(void *cls, struct MHD_Connection *conn, const char
         sqlite3 *db = database("data/places.sqlite", SQLITE_OPEN_READONLY);
         if (!db)
             return error_reply(conn, 503);
+
         if (!strcmp(path, "/api/directory")) {
             doc = json_object_new_object();
             FIELD(doc, "rows",
@@ -490,10 +525,13 @@ static enum MHD_Result handle(void *cls, struct MHD_Connection *conn, const char
             doc = place_info(db, path + 11);
         else if (!strncmp(path, "/api/region/", 12))
             doc = place_info(db, path + 12);
+
         sqlite3_close(db);
     }
+
     if (!doc)
         return error_reply(conn, 404);
+
     const char *text = json_object_to_json_string_ext(doc, JSON_C_TO_STRING_PLAIN);
     enum MHD_Result ok =
         reply(conn, 200, "application/json; charset=utf-8", text, strlen(text), MHD_RESPMEM_MUST_COPY);

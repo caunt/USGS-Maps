@@ -33,6 +33,7 @@ Image optical_resolution(Image film, Image target, Image *softness) {
         for (int x = 0; x < w; x++) {
             if (reserved(x, y))
                 continue;
+
             bool full = true;
 
             for (int j = 0; j < PATCH && full; j++)
@@ -73,6 +74,7 @@ Image optical_resolution(Image film, Image target, Image *softness) {
         discard(a.p);
         if (j)
             discard(previous.p);
+
         previous = blurred;
         a = b;
     }
@@ -153,11 +155,13 @@ static void balance(Costs cost, Image strength, bool streets) {
     for (int i = 0; i < cost.w * cost.h; i++) {
         if (cost.origins[i].x < 0)
             continue;
+
         const float *scores = cost.values + (size_t)i * BINS;
         int j = maximum(scores);
 
         if (scores[j] <= 0)
             continue;
+
         mask.p[i] = 1;
         if (streets) {
             double rival = -2;
@@ -214,10 +218,12 @@ static void evaluate(Frame *f, Image film, Image target, const Tree *controls, C
     for (size_t i = 0; i < n; i++) {
         if (c.origins[i].x < 0)
             continue;
+
         const float *s = c.values + i * BINS;
 
         if (s[maximum(s)] <= 0)
             continue;
+
         Point p = add(f->origin, add(c.origins[i], pt(11.5, 11.5)));
         Neighbour near;
 
@@ -229,6 +235,7 @@ static void evaluate(Frame *f, Image film, Image target, const Tree *controls, C
 
     if (count < 30)
         reject("too few independent image blocks");
+
     float *quality = quality_weights(film, target, &c, use);
     float *reliable = reliability(&c, use, quality);
     Shift *broad = estimate(&c, use, 12, reliable, powered, -1);
@@ -245,6 +252,7 @@ static void evaluate(Frame *f, Image film, Image target, const Tree *controls, C
                 broad[i].d = add(broad[i].d, mul(sub(fine, broad[i].d), confidence));
                 broad[i].ok = true;
             }
+
             resolved += broad[i].ok;
         }
 
@@ -261,6 +269,7 @@ static void evaluate(Frame *f, Image film, Image target, const Tree *controls, C
         discard(narrow);
         discard(support);
     }
+
     if (resolved < 30)
         reject("insufficient independent matches");
 
@@ -269,6 +278,7 @@ static void evaluate(Frame *f, Image film, Image target, const Tree *controls, C
             Point p = add(f->origin, add(c.origins[i], pt(11.5, 11.5)));
             if (!inside(f->core, p))
                 continue;
+
             if (street) {
                 if (broad[i].ok)
                     add_match(street, p, broad[i].d);
@@ -351,6 +361,7 @@ void image_checks(Frame *f, const Tree *controls, Evidence groups[3], Matches *s
                 float v = joint.values[k];
                 if (section == 2)
                     v = .75f * v + .25f * a.values[k];
+
                 sharp.values[k] = vote(v);
                 votes.values[k] = vote(v + .5f * soft.p[i] * (wide.values[k] - v));
             }
@@ -369,6 +380,7 @@ void image_checks(Frame *f, const Tree *controls, Evidence groups[3], Matches *s
                     sharp.values[i * BINS + j] *= weight;
             }
         }
+
         evaluate(f, film, target, controls, votes, &sharp, groups + section, NULL);
         discard(votes.values);
         discard(sharp.values);

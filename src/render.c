@@ -14,6 +14,7 @@ static Image read_window(const Sheet *s, double x, double y, double w, double h,
 
     if (!ds)
         reject("cannot open %s", s->name);
+
     GDALRasterBandH band = GDALGetRasterBand(ds, 1);
     GDALRasterIOExtraArg args;
 
@@ -34,6 +35,7 @@ static Image read_window(const Sheet *s, double x, double y, double w, double h,
     GDALClose(ds);
     if (!ok)
         reject("failed to read film pixels");
+
     if (wide)
         for (size_t i = 0; i < count_pixels(a); i++)
             a.p[i] /= 257.f;
@@ -58,6 +60,7 @@ static void points_for_tile(const Frame *f, double pitch, int x, int y, int w, i
 
         return;
     }
+
     // Sample a quarter of each mesh interval. Both validation passes use
     // the original full lattice, without this training interpolation.
     int stride = (int)lrint(3 / pitch);
@@ -94,6 +97,7 @@ Image render(const Frame *f, double pitch, bool training) {
         for (int x = 0; x < w; x += BLOCK) {
             if (atomic_load(&app.stop))
                 reject("stopped");
+
             int width = imin(w - x, BLOCK), height = imin(h - y, BLOCK);
             points_for_tile(f, pitch, x, y, width, height, training, points);
             int incomplete = width * height;
@@ -117,6 +121,7 @@ Image render(const Frame *f, double pitch, bool training) {
                         local[i].x = -2;
                         continue;
                     }
+
                     Point q = local[i] = pt((u.x + .5) * sx - .5, (u.y + .5) * sy - .5);
                     l = fmin(l, q.x);
                     r = fmax(r, q.x);
@@ -126,12 +131,14 @@ Image render(const Frame *f, double pitch, bool training) {
 
                 if (l > r || t > bottom)
                     continue;
+
                 Image patch;
                 int x0 = 0, y0 = 0;
                 bool entire = area(sw, sh) <= 64000000 && imax(sw, sh) < 32767;
                 if (entire) {
                     if (!full[piece].p)
                         full[piece] = read_window(s, 0, 0, s->w, s->h, sw, sh, sigma);
+
                     patch = full[piece];
                 } else {
                     int halo = 2 + (int)ceil(4 * sigma);
@@ -141,6 +148,7 @@ Image render(const Frame *f, double pitch, bool training) {
                         dy = imin(sh, (int)ceil(bottom) + halo + 1) - y0;
                     if (dx <= 0 || dy <= 0 || area(dx, dy) > 450000000)
                         reject("invalid film sampling window");
+
                     patch = read_window(s, x0 / sx, y0 / sy, dx / sx, dy / sy, dx, dy, sigma);
                 }
 
@@ -150,9 +158,11 @@ Image render(const Frame *f, double pitch, bool training) {
                         float *v = at(out, x + i, y + j);
                         if (*v != 0 || q.x == -2)
                             continue;
+
                         *v = sample(patch, q.x - x0, q.y - y0);
                         if (*v > 1)
                             have = true;
+
                         if (*v != 0)
                             incomplete--;
                     }
@@ -191,6 +201,7 @@ Image elevation(const Frame *f, int gap) {
 
     if (!dst)
         reject("cannot allocate terrain");
+
     GDALRasterBandH band = GDALGetRasterBand(dst, 1);
     bool ok = GDALSetProjection(dst, "EPSG:3857") == CE_None &&
               GDALSetGeoTransform(dst, transform) == CE_None && GDALFillRaster(band, NAN, 0) == CE_None;
@@ -203,12 +214,14 @@ Image elevation(const Frame *f, int gap) {
                      n, e);
             if (access(path, R_OK))
                 continue;
+
             GDALDatasetH src = GDALOpen(path, GA_ReadOnly);
 
             if (!src) {
                 ok = false;
                 break;
             }
+
             ok = GDALReprojectImage(src, NULL, dst, NULL, GRA_Bilinear, 0, .125, NULL, NULL, NULL) ==
                  CE_None;
             GDALClose(src);
@@ -217,6 +230,7 @@ Image elevation(const Frame *f, int gap) {
 
     if (ok)
         ok = GDALRasterIO(band, GF_Read, 0, 0, w, h, out.p, w, h, GDT_Float32, 0, 0) == CE_None;
+
     GDALClose(dst);
     if (!ok)
         reject("cannot reproject terrain");

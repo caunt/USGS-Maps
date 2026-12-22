@@ -143,6 +143,7 @@ static Matrix orientation(Image ref, Image photo, int pitch, double aspect) {
                 best = mat;
                 strength = merit;
             }
+
             discard(pattern.p);
         }
     }
@@ -150,6 +151,7 @@ static Matrix orientation(Image ref, Image photo, int pitch, double aspect) {
     close_matcher(fft);
     if (strength <= 0 || atomic_load(&app.stop))
         reject("cannot estimate camera orientation");
+
     Matrix model = compose(resize_map(photo.w, photo.h, w, m),
                            compose(inverse(best), resize_map(w, h, photo.w, photo.h)));
     int finest = imax(6, (60 + pitch - 1) / pitch);
@@ -176,6 +178,7 @@ static Matrix orientation(Image ref, Image photo, int pitch, double aspect) {
 
         if (n < 15 || n * 2 <= m0.n)
             reject("inconsistent camera orientation");
+
         model = compose(size, compose(fit, inverse(size)));
     }
 
@@ -209,6 +212,7 @@ Matches local_pose(Image ref, Image film, Matrix *pose) {
 
         if (n < 15)
             reject("insufficient frame landmarks");
+
         int count = 0;
 
         for (int j = 0; j < ties.n; j++)
@@ -219,6 +223,7 @@ Matches local_pose(Image ref, Image film, Matrix *pose) {
 
         return ties;
     }
+
     Image target = training(ref, 1, 6), source = training(film, 1, 6);
     Matches current = {0};
 
@@ -228,6 +233,7 @@ Matches local_pose(Image ref, Image film, Matrix *pose) {
 
         if (robust_fit(current, SIMILARITY, step * step * 6., 5000, pose, mask) < 15)
             reject("inconsistent image landmarks");
+
         int n = 0;
 
         for (int i = 0; i < current.n; i++)
@@ -262,6 +268,7 @@ static Matches terrain_ties(Image ref, Image film, int pitch, Matrix *pose) {
 
     if (n < 30)
         reject("insufficient terrain controls");
+
     current.n = n;
 
     return current;
@@ -346,6 +353,7 @@ static Grid terrain_camera(Frame *f, Matches pairs) {
 
     if (support < 30)
         reject("insufficient terrain agreement");
+
     Matrix back = inverse(f->camera.camera);
     Grid field = new_grid(z.w, z.h, f->origin, INTERVAL);
 
@@ -392,6 +400,7 @@ void align_overview(Frame *f) {
             controls.a[i].d = add(f->origin, sub(mul(add(b, pt(.5, .5)), pitch), pt(.5, .5)));
         }
     }
+
     Matrix axis = {{pitch * .25, 0, (f->origin.x + pitch * .5) / 4, 0, pitch * .25,
                     (f->origin.y + pitch * .5) / 4, 0, 0, 1}};
 
@@ -399,6 +408,7 @@ void align_overview(Frame *f) {
     model_bounds(f, film_extent(&f->camera));
     if (controls.n)
         f->camera.base = terrain_camera(f, controls);
+
     discard(film.p);
     discard(ref.p);
 }

@@ -58,6 +58,7 @@ static void level(Image src, Image out, double sigma, Descriptor mode, float gai
 
         box_filter(abs2, abs2, 11);
     }
+
     Image u = channel(out, 0), v = channel(out, 1), z = channel(out, 2);
     float strength = classic ? .24f : fine ? .42f : mode == CORNER ? .36f : .45f;
     float bias = classic ? 6.f : fine ? .4f : mode == CORNER ? 1.f : .5f;
@@ -128,6 +129,7 @@ static Image describe(Image source, Descriptor mode) {
             gaussian(channel(out, j), channel(out, j), mode == FINE ? .48 : .75, mode == FINE ? 3 : 5,
                      false);
     }
+
     rewind_work(mark);
 
     return out;
@@ -152,6 +154,7 @@ static unsigned char *search_support(Image target, Image film, int r) {
             sum += p[x];
             if (x > 2 * r)
                 sum -= p[x - 2 * r - 1];
+
             if (x >= 2 * r)
                 b[y * w + x - r] = sum == 2 * r + 1;
         }
@@ -165,6 +168,7 @@ static unsigned char *search_support(Image target, Image film, int r) {
             sum[x] += b[y * w + x];
             if (y > 2 * r)
                 sum[x] -= b[(y - 2 * r - 1) * w + x];
+
             if (y >= 2 * r)
                 a[(y - r) * w + x] = sum[x] == 2 * r + 1;
         }
@@ -196,13 +200,16 @@ static Point *patch_grid(Image target, Image film, int n, int reach, bool held) 
             *p = pt(-1, -1);
             if (held != reserved(x, y))
                 continue;
+
             int count = support(valid + y * n * w + x * n, w, n);
             if (count >= .99 * n * n) {
                 *p = pt(x * n, y * n);
                 continue;
             }
+
             if (!held || !count)
                 continue;
+
             // Reposition the template inside its two-pixel margin. Never reach
             // outside the reserved cell or shorten the displacement search.
             const int shifts_xy[8][2] = {{1, 0}, {0, 1}, {1, 1}, {2, 0}, {0, 2}, {2, 1}, {1, 2}, {2, 2}};
@@ -212,6 +219,7 @@ static Point *patch_grid(Image target, Image film, int n, int reach, bool held) 
                     v = y * n + (1 - 2 * (y % 2)) * shifts_xy[j][1];
                 if (u + n > w || v + n > h)
                     continue;
+
                 if (support(valid + v * w + u, w, n) >= .99 * n * n) {
                     *p = pt(u, v);
                     break;
@@ -237,6 +245,7 @@ Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held,
     if ((pitch != 10 && pitch != 5) || film.w != target.w || film.h != target.h ||
         (reach != 10 && reach != 20))
         reject("incompatible correlation grids");
+
     int n = 240 / pitch, side = reach * 2 + 1;
     int cols = film.w / n, rows = film.h / n, edge = reach + 20;
     // The finer sweep correction has a full search margin and fits the central 21 bins.
@@ -249,6 +258,7 @@ Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held,
         for (int i = 0; i < cols; i += BATCH) {
             if (atomic_load(&app.stop))
                 reject("stopped");
+
             int left = imax(0, i * n - edge), top = imax(0, j * n - edge);
             int w = imin(film.w, (i + BATCH) * n + edge) - left,
                 h = imin(film.h, (j + BATCH) * n + edge) - top;
@@ -260,9 +270,11 @@ Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held,
                     Point p = c.origins[idx];
                     if (p.x < 0)
                         continue;
+
                     int u = (int)p.x - left + 2, v = (int)p.y - top + 2;
                     if (u < reach || v < reach || u + n - 4 + reach > w || v + n - 4 + reach > h)
                         reject("invalid patch support");
+
                     xy[2 * hits] = u;
                     xy[2 * hits + 1] = v;
                     positions[hits++] = idx;
@@ -270,6 +282,7 @@ Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held,
 
             if (!hits)
                 continue;
+
             void *mark = checkpoint();
             Image a = describe(crop(target, left, top, w, h), mode);
             Image b = describe(crop(film, left, top, w, h), mode);

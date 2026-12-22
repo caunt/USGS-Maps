@@ -18,6 +18,7 @@ static bool durable(const char *path) {
 
     if (fd < 0)
         return false;
+
     bool ok = fsync(fd) == 0;
 
     close(fd);
@@ -32,6 +33,7 @@ static bool raster_digest(GDALDatasetH ds, char hex[65]) {
 
     if (!pitch)
         return false;
+
     int rows = imax(1, imin(2048, (int)((96 * 1024 * 1024) / pitch)));
     void *raw = allocate((size_t)rows, pitch);
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
@@ -65,6 +67,7 @@ static Json *convert(const char *input, const char *path, const char *name) {
 
     if (!src)
         return NULL;
+
     int w = GDALGetRasterXSize(src), h = GDALGetRasterYSize(src), n = GDALGetRasterCount(src);
     char hash[65], copy[65];
     Json *part = NULL;
@@ -72,6 +75,7 @@ static Json *convert(const char *input, const char *path, const char *name) {
     if ((n != 1 && n != 3 && n != 4) || w <= 0 || h <= 0 || area(w, h) > 40000000000ULL ||
         GDALGetMetadata(src, "SUBDATASETS"))
         goto cleanup;
+
     GDALDataType type = GDALGetRasterDataType(GDALGetRasterBand(src, 1));
 
     if (type != GDT_Byte && type != GDT_UInt16)
@@ -83,6 +87,7 @@ static Json *convert(const char *input, const char *path, const char *name) {
 
     if (!raster_digest(src, hash))
         goto cleanup;
+
     char **options = NULL;
     const char *const opts[] = {"TILED=YES",        "BLOCKXSIZE=512", "BLOCKYSIZE=512",
                                 "COMPRESS=ZSTD",    "ZSTD_LEVEL=6",   "PREDICTOR=2",
@@ -96,6 +101,7 @@ static Json *convert(const char *input, const char *path, const char *name) {
     CSLDestroy(options);
     if (!dst)
         goto cleanup;
+
     int factors[16], levels = 0;
 
     for (int f = 4; f <= 2048 && imax(w, h) / f >= 200; f *= 2)
@@ -106,9 +112,11 @@ static Json *convert(const char *input, const char *path, const char *name) {
 
     if (GDALClose(dst) != CE_None || !ok)
         goto cleanup;
+
     dst = GDALOpen(path, GA_ReadOnly);
     if (!dst)
         goto cleanup;
+
     ok = GDALGetRasterXSize(dst) == w && GDALGetRasterYSize(dst) == h && GDALGetRasterCount(dst) == n &&
          raster_digest(dst, copy) && !strcmp(hash, copy);
     GDALClose(dst);
@@ -116,6 +124,7 @@ static Json *convert(const char *input, const char *path, const char *name) {
 
     if (!ok || stat(path, &st) || !durable(path))
         goto cleanup;
+
     part = json_object_new_object();
     json_object_object_add(part, "name", json_object_new_string(name));
     json_object_object_add(part, "w", json_object_new_int(w));
@@ -153,6 +162,7 @@ static bool extract(const char *path, const char *dir, Json *parts, Json *aux) {
 
         return false;
     }
+
     int seen = 0, rc = 0;
     int64_t bytes = 0;
     struct archive_entry *entry = NULL;
@@ -160,6 +170,7 @@ static bool extract(const char *path, const char *dir, Json *parts, Json *aux) {
     while ((rc = archive_read_next_header(in, &entry)) == ARCHIVE_OK) {
         if (archive_entry_filetype(entry) == AE_IFDIR)
             continue;
+
         const char *name = archive_entry_pathname(entry);
         int64_t len = archive_entry_size(entry);
 
@@ -167,32 +178,38 @@ static bool extract(const char *path, const char *dir, Json *parts, Json *aux) {
             archive_entry_filetype(entry) != AE_IFREG || archive_entry_hardlink(entry) || len < 0 ||
             len > 105000000000LL - bytes)
             break;
+
         bytes += len;
         const char *suffix = strrchr(name, '.');
         bool tif = suffix && (!strcasecmp(suffix, ".tif") || !strcasecmp(suffix, ".tiff"));
 
         if (!tif && len > 100000000)
             break;
+
         char member[128], file[48], final[128];
 
         if (tif)
             copy_text(file, sizeof file, "source.tif");
         else
             snprintf(file, sizeof file, "aux%zu.bin", json_object_array_length(aux));
+
         snprintf(member, sizeof member, "%s/%s", dir, file);
         int fd = open(member, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
 
         if (fd < 0)
             break;
+
         struct stat st;
         bool saved =
             archive_read_data_into_fd(in, fd) == ARCHIVE_OK && !fstat(fd, &st) && st.st_size == len;
 
         if (!tif && fsync(fd))
             saved = false;
+
         close(fd);
         if (!saved || atomic_load(&app.stop))
             break;
+
         if (tif) {
             snprintf(final, sizeof final, "%s/%zu.tif", dir, json_object_array_length(parts));
             Json *obj = convert(member, final, name);
@@ -200,6 +217,7 @@ static bool extract(const char *path, const char *dir, Json *parts, Json *aux) {
             unlink(member);
             if (!obj)
                 break;
+
             json_object_array_add(parts, obj);
         } else {
             Json *obj = json_object_new_object();
@@ -223,6 +241,7 @@ static void remove_temp(const char *name) {
 
     if (!dir)
         return;
+
     struct dirent *file;
     int fd = dirfd(dir);
 
@@ -241,6 +260,7 @@ static bool unpack(const Film *film, const char *archive, const char *dest) {
     if (stat(archive, &st) || st.st_size != film->bytes || !file_hash(archive, EVP_sha256(), digest) ||
         !mkdtemp(dir))
         return false;
+
     Json *root = json_object_new_object(), *parts = json_object_new_array(),
          *aux = json_object_new_array();
 
@@ -256,6 +276,7 @@ static bool unpack(const Film *film, const char *archive, const char *dest) {
 
     if (in)
         fclose(in);
+
     bool ok = false;
 
     if (plain) {
@@ -271,11 +292,13 @@ static bool unpack(const Film *film, const char *archive, const char *dest) {
         }
     } else
         ok = extract(archive, dir, parts, aux);
+
     snprintf(name, sizeof name, "%s/index.json", dir);
     if (ok) {
         json_object_object_add(root, "verified", json_object_new_boolean(1));
         ok = json_object_to_file(name, root) == 0 && durable(name) && durable(dir) && !rename(dir, dest);
     }
+
     json_object_put(root);
     if (!ok)
         remove_temp(dir);
@@ -292,6 +315,7 @@ static int coordinate(Json *clip, size_t i) {
 bool prepare(Film *film, Camera *c) {
     if (!valid_id(film->id))
         return false;
+
     char dir[80], path[124], archive[96];
     struct stat st;
 
@@ -300,6 +324,7 @@ bool prepare(Film *film, Camera *c) {
     snprintf(archive, sizeof archive, "scans/%s.archive", film->id);
     if (stat(dir, &st) && !unpack(film, archive, dir))
         return false;
+
     Json *index = json_object_from_file(path);
     Json *list = get(index, "parts");
     bool ok = index && !strcmp(film->id, string_field(index, "id")) &&
@@ -324,6 +349,7 @@ bool prepare(Film *film, Camera *c) {
                 ok = false;
                 break;
             }
+
             sheet->transform = identity();
             Json *clip = get(p, "clip");
 
@@ -331,18 +357,22 @@ bool prepare(Film *film, Camera *c) {
                 sheet->clip =
                     (Rect){imax(0, coordinate(clip, 0)), imax(0, coordinate(clip, 1)),
                            imin(sheet->w, coordinate(clip, 2)), imin(sheet->h, coordinate(clip, 3))};
-            } else
+            } else {
                 sheet->clip = (Rect){0, 0, sheet->w, sheet->h};
+            }
+
             if (sheet->clip.left >= sheet->clip.right || sheet->clip.top >= sheet->clip.bottom) {
                 ok = false;
                 break;
             }
+
             Json *tags = get(p, "tags");
 
             sheet->dots_per_m = json_object_get_double(get(tags, "TIFFTAG_XRESOLUTION")) /
                                 (*string_field(tags, "TIFFTAG_RESOLUTIONUNIT") == '2' ? .0254 : .01);
         }
     }
+
     json_object_put(index);
 
     return ok;

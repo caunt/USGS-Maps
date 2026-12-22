@@ -42,10 +42,13 @@ static bool four_corners(const Film *film, Point corners[4]) {
 
     if (rect)
         GEOSGeom_destroy_r(geo, rect);
+
     if (poly)
         GEOSGeom_destroy_r(geo, poly);
+
     if (shape)
         GEOSGeom_destroy_r(geo, shape);
+
     GEOS_finish_r(geo);
 
     return ok;
@@ -73,6 +76,7 @@ static void initial_model(Frame *f, Bounds box) {
 
     if (!four_corners(f->film, corners))
         reject("invalid USGS footprint");
+
     double shortest = INFINITY, longest = 0;
 
     for (int i = 0; i < 4; i++) {
@@ -89,8 +93,10 @@ static void initial_model(Frame *f, Bounds box) {
 
     if (!(shortest > 1 && longest < 4000000))
         reject("invalid exposure dimensions");
+
     if (axis.x < 0)
         axis = mul(axis, -1);
+
     double scale = 1 / cosh(center.y / EARTH) / 40;
     Camera *c = &f->camera;
 
@@ -110,6 +116,7 @@ static void initial_model(Frame *f, Bounds box) {
                                                          : .0001;
     if (longest < shortest * 2 && box.right - box.left < 2 * (box.bottom - box.top))
         c->theta = .0001;
+
     c->camera = identity();
     f->panorama = c->theta > .01;
     f->plane = c->axis;
@@ -130,6 +137,7 @@ static void scan_areas(const Frame *f, Bounds box, Areas *areas) {
 
     if (w < 1 || h < 1 || area(w, h) > 150000)
         reject("invalid number of audit areas");
+
     areas->centers = temporary(area(w, h), sizeof(Point));
     GEOSContextHandle_t g = GEOS_init_r();
     GEOSGeometry *outline = NULL;
@@ -176,16 +184,20 @@ static void scan_areas(const Frame *f, Bounds box, Areas *areas) {
                     if (mid)
                         GEOSGeom_destroy_r(g, mid);
                 }
+
                 if (part)
                     GEOSGeom_destroy_r(g, part);
+
                 if (!ok || size <= 0)
                     continue;
             }
+
             areas->centers[areas->n++] = pt(p.x * f->scale.x, p.y * f->scale.y);
         }
 
     if (outline)
         GEOSGeom_destroy_r(g, outline);
+
     GEOS_finish_r(g);
     if (!ok || !areas->n)
         reject("cannot divide exposure");
@@ -208,6 +220,7 @@ void model_bounds(Frame *f, Bounds box) {
             Point q = mul(project(inv, pt(x, y)), 4);
             if (!isfinite(q.x) || !isfinite(q.y))
                 reject("cannot locate exposure");
+
             include(&extent, q);
         }
 
@@ -217,6 +230,7 @@ void model_bounds(Frame *f, Bounds box) {
 
     if (!(width > 0 && height > 0 && width * height < 80000000. * 144))
         reject("invalid exposure extent");
+
     f->w = (int)width;
     f->h = (int)height;
 }
@@ -241,8 +255,10 @@ void locate(Frame *f, Areas *areas) {
         for (int i = 0; i < areas->n; i++)
             areas->centers[i].x *= ratio;
     }
+
     model_bounds(f, box);
     if (!f->panorama && imin(f->w, f->h) > 7200)
         align_overview(f);
+
     log_line("%s footprint %dx%d with %d areas", f->film->id, f->w, f->h, areas->n);
 }

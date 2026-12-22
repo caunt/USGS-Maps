@@ -19,6 +19,7 @@ float patch_focus(Image im, int x, int y) {
 
                 energy += side * side;
             }
+
             if (j) {
                 double up = v - p[i - im.w];
 
@@ -101,9 +102,11 @@ static float *pool(const Costs *c, const bool *use, const float *factors, const 
             int i = y * w + x;
             if (!use[i] || (half >= 0 && ((x + y) & 1) != half))
                 continue;
+
             float value = factors ? factors[i] : 1;
             if (value == 0)
                 continue;
+
             if (bins == 1) {
                 for (int j = imax(0, x - radius); j <= imin(w - 1, x + radius); j++)
                     tmp[y * w + j] += weights[j - x + radius] * value;
@@ -229,6 +232,7 @@ Shift *estimate(const Costs *c, const bool *use, double sigma, const float *reli
 
         mass2 = pool(c, use, sq, weights, r, half, 1);
     }
+
     float *field = pool(c, use, reliable, weights, r, half, BINS);
 
     for (size_t i = 0; i < n; i++)
@@ -236,12 +240,14 @@ Shift *estimate(const Costs *c, const bool *use, double sigma, const float *reli
             double effective = support[i] * 4 * M_PI * sigma * sigma;
             if (mass2)
                 effective *= mass[i] * mass[i] / fmax(1e-9, support[i] * mass2[i]);
+
             float *v = field + i * BINS;
 
             for (int j = 0; j < BINS; j++) {
                 float a = v[j] / fmaxf(1e-5f, mass[i]);
                 if (powered)
                     a = copysignf(cbrtf(a * a), a);
+
                 v[j] = a;
             }
 
@@ -281,6 +287,7 @@ Matches shifts(Image film, Image target, const Costs *c, double sigma, bool adap
 
     if (m.n < 30)
         reject("too few independent landmarks");
+
     if (peaks) {
         *peaks = temporary(area(m.n, BINS), sizeof(float));
         size_t n = 0;
@@ -291,6 +298,7 @@ Matches shifts(Image film, Image target, const Costs *c, double sigma, bool adap
                 n++;
             }
     }
+
     discard(use);
     discard(quality);
     discard(weights);

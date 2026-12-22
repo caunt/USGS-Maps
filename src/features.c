@@ -13,6 +13,7 @@ static bool model_fit(Matches m, enum Model model, const bool *mask, Matrix *out
     for (int i = 0; i < m.n; i++) {
         if (mask && !mask[i])
             continue;
+
         double x = m.a[i].p.x, y = m.a[i].p.y, u = m.a[i].d.x, v = m.a[i].d.y;
         double row[2][8] = {{x, y, 1, 0, 0, 0, -u * x, -u * y}, {0, 0, 0, x, y, 1, -v * x, -v * y}};
 
@@ -89,6 +90,7 @@ int robust_fit(Matches m, enum Model kind, double tolerance, int iterations, Mat
 
     if (m.n < sample)
         return 0;
+
     int best = 0;
     double distance = tolerance * tolerance, best_cost = INFINITY;
     unsigned state = 1;
@@ -115,6 +117,7 @@ int robust_fit(Matches m, enum Model kind, double tolerance, int iterations, Mat
 
         if (!model_fit((Matches){.a = control, .n = sample}, kind, NULL, &candidate))
             continue;
+
         int count = 0;
         double cost = 0;
 
@@ -135,6 +138,7 @@ int robust_fit(Matches m, enum Model kind, double tolerance, int iterations, Mat
 
             if (best == m.n)
                 break;
+
             if (fraction > .01) {
                 double target = log(.001) / log1p(-pow(fraction, sample));
 
@@ -191,6 +195,7 @@ static Keypoints features(Image im, bool training) {
 
     if (!s)
         reject("feature allocation failed");
+
     vl_sift_set_peak_thresh(s, 1.5);
     int status = vl_sift_process_first_octave(s, avg.p);
 
@@ -201,6 +206,7 @@ static Keypoints features(Image im, bool training) {
         for (int i = 0; i < vl_sift_get_nkeypoints(s) && keys.n < limit; i++) {
             if (training && reserved((int)k[i].x / 24, (int)k[i].y / 24))
                 continue;
+
             double angles[4];
             int count = vl_sift_calc_keypoint_orientations(s, angles, k + i);
 
@@ -239,6 +245,7 @@ Matches landmarks(Image a, Image b, bool training) {
 
         vl_kdforest_delete(tree);
     }
+
     discard(x.descriptor);
     discard(x.position);
     discard(y.position);
@@ -261,6 +268,7 @@ static Point follow(Image a, Image b, Point p, Point expected) {
     if (x < 10 || y < 10 || x + 10 >= a.w || y + 10 >= a.h || u < 14 || v < 14 || u + 14 >= b.w ||
         v + 14 >= b.h)
         return pt(NAN, NAN);
+
     double scores[9][9];
     double best = -1;
     int bx = 0, by = 0;
@@ -291,6 +299,7 @@ static Point follow(Image a, Image b, Point p, Point expected) {
 
     if (best < .6 || !bx || !by || bx == 8 || by == 8)
         return pt(NAN, NAN);
+
     double dx = (scores[by][bx + 1] - scores[by][bx - 1]) /
                 (2 * fmax(1e-9, 2 * best - scores[by][bx + 1] - scores[by][bx - 1]));
     double dy = (scores[by + 1][bx] - scores[by - 1][bx]) /
@@ -309,6 +318,7 @@ static int seam(const Sheet *a, const Sheet *b, bool right, Matrix *matrix) {
 
     if (n < 15)
         return 0;
+
     Matrix large = resize_map(source.w, source.h, u.w, u.h),
            other = resize_map(dest.w, dest.h, v.w, v.h);
     int wa = imin(11000, a->w / 2), wb = imin(11000, b->w / 2);
@@ -319,6 +329,7 @@ static int seam(const Sheet *a, const Sheet *b, bool right, Matrix *matrix) {
         a_scale.v[2] += a->w - wa;
     else
         b_scale.v[2] += b->w - wb;
+
     Matches full = {0};
 
     for (int i = 0; i < links.n; i++)
@@ -327,6 +338,7 @@ static int seam(const Sheet *a, const Sheet *b, bool right, Matrix *matrix) {
             q = follow(source, dest, p, q);
             if (!isfinite(q.x))
                 continue;
+
             Point back = follow(dest, source, q, p);
             if (length(sub(p, back)) < .8)
                 add_match(&full, project(a_scale, p), project(b_scale, q));
@@ -335,6 +347,7 @@ static int seam(const Sheet *a, const Sheet *b, bool right, Matrix *matrix) {
     n = robust_fit(full, SIMILARITY, 6, 5000, &fit, mask);
     if (n < 30)
         return 0;
+
     double low = INFINITY, high = -INFINITY;
     double *errors = temporary((size_t)n, sizeof(double));
     int j = 0;
@@ -350,6 +363,7 @@ static int seam(const Sheet *a, const Sheet *b, bool right, Matrix *matrix) {
     if (high - low < a->h * .24 || percentile(errors, n, .9) > 3.5 || percentile(errors, n, .5) > 3 ||
         fabs(hypot(fit.v[0], fit.v[3]) - 1) > .035 || fabs(fit.v[1]) > .04)
         return 0;
+
     *matrix = fit;
 
     return n;
@@ -358,6 +372,7 @@ static int seam(const Sheet *a, const Sheet *b, bool right, Matrix *matrix) {
 void join_sheets(Camera *c) {
     if (c->n < 1)
         reject("no film sheets");
+
     int order[MAX_SHEETS];
 
     for (int i = 0; i < c->n; i++) {
@@ -387,11 +402,13 @@ void join_sheets(Camera *c) {
                 best = n;
                 selected = fit;
             }
+
             rewind_work(mark);
         }
 
         if (!best)
             reject("no verified overlap between sheets %d and %d", order[j - 1], order[j]);
+
         b->transform = compose(selected, a->transform);
     }
 }

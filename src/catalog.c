@@ -31,6 +31,7 @@ void *allocate(size_t count, size_t size) {
 bool copy_text(char *dst, size_t cap, const char *text) {
     if (!text || strlen(text) >= cap)
         return false;
+
     memcpy(dst, text, strlen(text) + 1);
 
     return true;
@@ -54,6 +55,7 @@ const char *string_field(Json *obj, const char *key) {
 bool valid_id(const char *value) {
     if (!value)
         return false;
+
     size_t count = strspn(value, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
 
     return count >= 5 && count < sizeof(app.film->id) && !value[count];
@@ -68,6 +70,7 @@ sqlite3 *database(const char *path, int flags) {
 
         return NULL;
     }
+
     sqlite3_busy_timeout(db, 30000);
 
     return db;
@@ -84,6 +87,7 @@ static bool read_films(void) {
 
     if (!db)
         return false;
+
     sqlite3_stmt *s = NULL;
     int status = sqlite3_prepare_v2(db,
                                     "SELECT id,day,dataset,label,mpp,product,bytes,coords,archived,"
@@ -94,6 +98,7 @@ static bool read_films(void) {
         while ((status = sqlite3_step(s)) == SQLITE_ROW) {
             if (!app.film)
                 app.film = allocate((size_t)sqlite3_column_int(s, 9), sizeof(Film));
+
             Film *f = app.film + app.nfilms++;
             f->bytes = sqlite3_column_int64(s, 6);
             if (!valid_id(column(s, 0)) || f->bytes <= 0 || f->bytes > INT64_MAX - app.total_bytes ||
@@ -103,10 +108,12 @@ static bool read_films(void) {
                 !copy_text(f->label, sizeof f->label, column(s, 3)) ||
                 !copy_text(f->product, sizeof f->product, column(s, 5)))
                 break;
+
             f->mpp = sqlite3_column_double(s, 4);
             f->coords = strdup(column(s, 7));
             if (!f->coords)
                 break;
+
             atomic_init(&f->archived, sqlite3_column_int(s, 8) != 0);
             atomic_init(&f->map, NULL);
             atomic_init(&f->rate, 0);
@@ -124,10 +131,12 @@ static bool read_films(void) {
 bool load_catalog(void) {
     if (!read_films())
         return false;
+
     sqlite3 *db = database("data/places.sqlite", SQLITE_OPEN_READONLY);
 
     if (!db)
         return false;
+
     sqlite3_stmt *s = NULL;
     int status = sqlite3_prepare_v2(
         db, "SELECT id,parent,lon,lat,en,area,count(*) OVER() FROM places ORDER BY id", -1, &s, NULL);
@@ -136,15 +145,18 @@ bool load_catalog(void) {
         while ((status = sqlite3_step(s)) == SQLITE_ROW) {
             if (!app.place)
                 app.place = allocate((size_t)sqlite3_column_int(s, 6), sizeof(Place));
+
             Place *p = app.place + app.nplaces++;
             if (!copy_text(p->id, sizeof p->id, column(s, 0)) ||
                 !copy_text(p->parent, sizeof p->parent, column(s, 1)))
                 break;
+
             p->lon = sqlite3_column_double(s, 2);
             p->lat = sqlite3_column_double(s, 3);
             p->en = strdup(column(s, 4));
             if (!p->en)
                 break;
+
             p->area = sqlite3_column_double(s, 5);
             atomic_init(&p->count, 0);
             atomic_init(&p->visits, 0);
@@ -165,6 +177,7 @@ int place_index(const char *code) {
 
         if (!cmp)
             return mid;
+
         if (cmp < 0)
             hi = mid;
         else
@@ -177,6 +190,7 @@ int place_index(const char *code) {
 const Location *coverage(const Map *m, int i) {
     if (!m)
         return NULL;
+
     int lo = 0, hi = m->nplaces;
 
     while (lo < hi) {
@@ -184,6 +198,7 @@ const Location *coverage(const Map *m, int i) {
 
         if (i == m->places[j].index)
             return m->places + j;
+
         if (i < m->places[j].index)
             hi = j;
         else
@@ -240,6 +255,7 @@ bool publish(Film *film, Map *m) {
 void release_map(Map *m) {
     if (!m)
         return;
+
     free(m->camera.base.v);
     free(m->camera.grid.v);
     free(m->camera.sheet);

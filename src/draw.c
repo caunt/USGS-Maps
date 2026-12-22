@@ -18,6 +18,7 @@ static void draw(const Sheet *s, const Point *grid, Pixel *pixels, float *priori
 
         if (!isfinite(p.x) || !isfinite(p.y))
             return;
+
         l = fmin(l, p.x - 4);
         t = fmin(t, p.y - 4);
         r = fmax(r, p.x + 4);
@@ -30,10 +31,12 @@ static void draw(const Sheet *s, const Point *grid, Pixel *pixels, float *priori
     b = fmin(s->clip.bottom, ceil(b));
     if (l >= r || t >= b)
         return;
+
     GDALDatasetH ds = GDALOpen(s->path, GA_ReadOnly);
 
     if (!ds)
         return;
+
     GDALRasterBandH band = GDALGetRasterBand(ds, 1);
     double scale = fmax(r - l, b - t) / TILE;
     int level = 1;
@@ -73,12 +76,14 @@ static void draw(const Sheet *s, const Point *grid, Pixel *pixels, float *priori
             double qy = nearbyint(((p.y - y0 + .5) * th / h - .5) * 32) / 32;
             if (qx < 0 || qy < 0 || qx >= tw - 1 || qy >= th - 1)
                 continue;
+
             double col = (qx + .5) * w / tw + x0 - .5, row = (qy + .5) * h / th + y0 - .5;
             double weight = fmin(col - s->clip.left, s->clip.right - col) / s->w;
             int dst = y * TILE + x;
             if (col < s->clip.left || col >= s->clip.right - 1 || row < s->clip.top ||
                 row >= s->clip.bottom - 1 || weight <= priority[dst])
                 continue;
+
             int offset = (int)qy * tw + (int)qx;
             const unsigned short *line = raw + offset;
             double dx = qx - floor(qx), dy = qy - floor(qy);
@@ -94,6 +99,7 @@ static void draw(const Sheet *s, const Point *grid, Pixel *pixels, float *priori
 unsigned char *map_tile(const Camera *camera, int zoom, int x, int y, size_t *length_out) {
     if (zoom < 0 || zoom > 22 || x < 0 || y < 0 || x >= (1 << zoom) || y >= (1 << zoom))
         return NULL;
+
     double size = 2 * WORLD / ((double)TILE * (1 << zoom));
     Point grid[SIDE * SIDE];
 
@@ -124,6 +130,7 @@ unsigned char *map_tile(const Camera *camera, int zoom, int x, int y, size_t *le
         free(out);
         out = NULL;
     }
+
     png_image_free(&image);
     free(pixels);
     *length_out = bytes;

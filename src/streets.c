@@ -38,6 +38,7 @@ static void sections(RoadData *data, Point *line, int count, int64_t key) {
 
             if (len * 10 <= span * .985)
                 continue;
+
             s.normal = pt(direction.y / len, -direction.x / len);
             if (data->n == data->capacity) {
                 data->capacity = data->capacity ? data->capacity * 2 : 2048;
@@ -45,12 +46,15 @@ static void sections(RoadData *data, Point *line, int count, int64_t key) {
 
                 if (data->n)
                     memcpy(fresh, data->section, (size_t)data->n * sizeof(Section));
+
                 discard(data->section);
                 data->section = fresh;
             }
+
             data->section[data->n++] = s;
         }
     }
+
     discard(dist);
 }
 
@@ -70,6 +74,7 @@ RoadData *roads(const Frame *f) {
 
     if (!db)
         reject("missing road reference");
+
     RoadData *data = temporary(1, sizeof(RoadData));
     GEOSContextHandle_t geo = GEOS_init_r();
     sqlite3_stmt *s = NULL;
@@ -104,10 +109,12 @@ RoadData *roads(const Frame *f) {
                 sections(data, points, (int)n, sqlite3_column_int64(s, 0));
                 discard(points);
             }
+
             if (line)
                 GEOSGeom_destroy_r(geo, line);
         }
     }
+
     sqlite3_finalize(s);
     sqlite3_close(db);
     GEOS_finish_r(geo);
@@ -137,6 +144,7 @@ void filter_rows(const float *src, float *out, int rows, int n, double sigma) {
 
     if (r > 256 || n > WIDE_LANE)
         reject("invalid profile filter");
+
     double weights[257], sum = 0;
 
     for (int i = 0; i <= r; i++) {
@@ -158,6 +166,7 @@ void filter_rows(const float *src, float *out, int rows, int n, double sigma) {
 
             if (z >= n)
                 z = 2 * n - 1 - z;
+
             padded[r - 1 - k] = src[j * n + z];
             padded[n + r + k] = src[j * n + n - 1 - z];
         }
@@ -250,6 +259,7 @@ static void read_group(const Frame *f, Readings *r, const Group *groups, int cou
 
     if (width <= 0 || height <= 0)
         reject("empty road sample");
+
     Image pixels = read_sheet(s, box, width, height);
 
     for (int j = 0; j < count; j++) {
@@ -271,6 +281,7 @@ static void read_group(const Frame *f, Readings *r, const Group *groups, int cou
                     raw[i * LANE + k + 60] = value;
                     valid += value > 1;
                 }
+
                 if (!training)
                     prof->rows[i < 8 ? 0 : i < 17 ? 1 : 2][k + 140] += value;
             }
@@ -316,22 +327,26 @@ Readings native_profiles(const Frame *f, RoadData *data, bool training) {
 
         if (obs.sheet < 0)
             continue;
+
         if (training ? fitting_road(way) : way->key % 5 == 0) {
             obs.profile = temporary(1, sizeof(Profile));
             groups[r.measured++] = (Group){
                 ((int64_t)obs.sheet << 40) + ((int64_t)(best.x / 4096) << 20) + (int64_t)(best.y / 8192),
                 r.n};
         }
+
         r.obs[r.n++] = obs;
     }
 
     if (r.n < 30 || r.measured < 30)
         reject("insufficient independent road sections");
+
     qsort(groups, (size_t)r.measured, sizeof(Group), group_order);
 
     for (int i = 0; i < r.measured;) {
         if (atomic_load(&app.stop))
             reject("stopped");
+
         int stop = i + 1;
 
         while (stop < r.measured && groups[i].block == groups[stop].block)

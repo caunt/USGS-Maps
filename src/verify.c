@@ -29,6 +29,7 @@ static int max_index(const double *a) {
 static bool local_peak(const Evidence *e, const Indices *group, Point *value) {
     if (group->n < 10)
         return false;
+
     Row *rows = temporary((size_t)group->n, sizeof(Row));
     double mean[BINS] = {0};
 
@@ -78,9 +79,11 @@ static bool local_peak(const Evidence *e, const Indices *group, Point *value) {
                 repeated = false;
         }
     }
+
     discard(rows);
     if (z < 2.58 && !repeated)
         return false;
+
     *value = pt(x - 10, y - 10);
     if (x > 0 && x < SIDE - 1 && y > 0 && y < SIDE - 1) {
         const double *m = mean + peak;
@@ -104,6 +107,7 @@ static bool image_support(const Evidence *e, const int *valid, Indices region, P
 
     if (n < 10)
         return false;
+
     double *errors = temporary((size_t)n, sizeof(double));
     double sx = 0, sy = 0, xx = 0, xy = 0, yy = 0, closest = INFINITY;
     unsigned quadrants = 0;
@@ -150,6 +154,7 @@ static void check_cells(const Frame *f, Areas areas, Evidence *e, const RoadTest
 
     if (n < 30)
         reject("insufficient verified landmarks");
+
     scores->image_count = n;
     quantiles(errors, n, scores->image);
     Tree *blocks = tree_build(e->p, e->count), *observations = tree_build(matches, n);
@@ -163,12 +168,14 @@ static void check_cells(const Frame *f, Areas areas, Evidence *e, const RoadTest
 
         if (!picture && !road)
             reject("%s area %d lacks independent support", f->film->id, k);
+
         Indices patches_here = around(blocks, center, 2100);
         Point motion = {0};
 
         if (local_peak(e, &patches_here, &motion)) {
             if (!nearby.n)
                 reject("%s area %d has no independent local support", f->film->id, k);
+
             double *local = temporary((size_t)nearby.n, sizeof(double));
 
             for (int j = 0; j < nearby.n; j++) {
@@ -179,6 +186,7 @@ static void check_cells(const Frame *f, Areas areas, Evidence *e, const RoadTest
 
             limits(local, nearby.n, "local image shift");
         }
+
         scores->cells++;
         rewind_work(point);
     }
@@ -223,6 +231,7 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
 
             if (reload)
                 part->reference = esri(part, 1.);
+
             image_checks(part, controls, evidence, &context);
             if (reload) {
                 discard(part->reference.p);
@@ -241,6 +250,7 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
             check_cells(f, areas, evidence + j, test, scores + j);
             if (scores[j].cells != areas.n)
                 reject("incomplete validation");
+
             log_line("%s pass %d check %d: %d areas, %d image checks, median %.3f m p80 %.3f m",
                      f->film->id, pass + 1, j + 1, areas.n, scores[j].image_count, scores[j].image[0],
                      scores[j].image[1]);

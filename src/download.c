@@ -24,10 +24,12 @@ static size_t receive(void *ptr, size_t size, size_t count, void *arg) {
 
     if (n > 4000000 - r->used)
         return 0;
+
     char *p = realloc(r->text, r->used + n + 1);
 
     if (!p)
         return 0;
+
     r->text = p;
     memcpy(p + r->used, ptr, n);
     r->used += n;
@@ -51,6 +53,7 @@ static Json *request(CURL *curl, const char *method, const char *key, Json *body
         snprintf(header, sizeof header, "X-Auth-Token: %s", key);
         headers = curl_slist_append(headers, header);
     }
+
     curl_easy_reset(curl);
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
@@ -76,15 +79,18 @@ static Json *request(CURL *curl, const char *method, const char *key, Json *body
             delay(1 << i);
             continue;
         }
+
         const char *error = string_field(doc, "errorCode");
         bool retry =
             strstr(error, "RATE") || strstr(error, "TEMPORAR") || strstr(error, "LIMIT_EXCEEDED");
 
         if (!*error)
             result = json_object_get(get(doc, "data"));
+
         json_object_put(doc);
         if (!retry)
             break;
+
         delay(10 + 5 * i);
     }
 
@@ -103,6 +109,7 @@ static Json *ticket(CURL *curl, const Film *f) {
 
     if (!auth)
         return NULL;
+
     const char *key = json_object_get_string(auth);
     char label[116];
 
@@ -122,10 +129,12 @@ static Json *ticket(CURL *curl, const Film *f) {
             json_object_object_add(body, "downloads", entries);
             json_object_object_add(body, "returnAvailable", json_object_new_boolean(1));
         }
+
         Json *info = request(curl, i ? "download-retrieve" : "download-request", key, body);
 
         if (!info)
             break;
+
         Json *list = get(info, i ? "available" : "availableDownloads");
 
         if (json_object_is_type(list, json_type_array)) {
@@ -138,12 +147,14 @@ static Json *ticket(CURL *curl, const Film *f) {
                 }
             }
         }
+
         bool done =
             json_object_get_int(get(info, "numInvalidScenes")) > 0 || (i > 3 && !get(info, "requested"));
 
         json_object_put(info);
         if (done)
             break;
+
         if (!product && i)
             delay(imin(5 + i, 25));
     }
@@ -194,16 +205,20 @@ static size_t write_chunk(void *buffer, size_t size, size_t count, void *closure
 
     if (t->status >= 300 && t->status < 400)
         return n;
+
     if (atomic_load(&app.stop) || t->html || (t->status != 200 && !(t->status == 206 && t->range)))
         return 0;
+
     if (!t->started) {
         t->position = t->status == 206 ? t->offset : 0;
         if (ftruncate(t->fd, t->position) || lseek(t->fd, t->position, SEEK_SET) < 0)
             return 0;
+
         t->tick = time(NULL);
         t->last = t->position;
         t->started = true;
     }
+
     if ((int64_t)n > t->film->bytes - t->position)
         return 0;
 
@@ -212,8 +227,10 @@ static size_t write_chunk(void *buffer, size_t size, size_t count, void *closure
 
         if (written < 0 && errno == EINTR)
             continue;
+
         if (written <= 0)
             return 0;
+
         offset += (size_t)written;
     }
 
@@ -249,6 +266,7 @@ bool file_hash(const char *path, const EVP_MD *hash, char hex[65]) {
 
     if (!f)
         return false;
+
     unsigned char *bytes = allocate(1024 * 1024, 1);
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
     bool ok = ctx && EVP_DigestInit_ex(ctx, hash, NULL) == 1;
@@ -258,6 +276,7 @@ bool file_hash(const char *path, const EVP_MD *hash, char hex[65]) {
 
         if (n)
             ok = EVP_DigestUpdate(ctx, bytes, n) == 1;
+
         if (n < 1024 * 1024)
             break;
     }
@@ -285,14 +304,17 @@ static bool fetch(Film *f, const char *dest) {
 
     if (t.fd < 0)
         return false;
+
     if (flock(t.fd, LOCK_EX | LOCK_NB)) {
         close(t.fd);
 
         return false;
     }
+
     t.offset = lseek(t.fd, 0, SEEK_END);
     if (t.offset < 0 || t.offset > f->bytes)
         t.offset = 0;
+
     atomic_store(&f->received, t.offset);
     CURL *curl = curl_easy_init();
     Json *offer = curl ? ticket(curl, f) : NULL;
@@ -317,10 +339,13 @@ static bool fetch(Film *f, const char *dest) {
             snprintf(range, sizeof range, "%lld-", (long long)t.offset);
             curl_easy_setopt(curl, CURLOPT_RANGE, range);
         }
+
         ok = curl_easy_perform(curl) == CURLE_OK && t.started && t.position == f->bytes;
     }
+
     if (ok)
         ok = fsync(t.fd) == 0;
+
     const char *sum = string_field(offer, "checksum");
 
     if (ok && (strlen(sum) == 32 || strlen(sum) == 64)) {
@@ -331,11 +356,14 @@ static bool fetch(Film *f, const char *dest) {
         if (!ok && ftruncate(t.fd, 0) == 0)
             atomic_store(&f->received, 0);
     }
+
     json_object_put(offer);
     if (curl)
         curl_easy_cleanup(curl);
+
     if (ok)
         ok = rename(part, dest) == 0;
+
     close(t.fd);
 
     return ok;
@@ -353,6 +381,7 @@ bool download(Film *f) {
 
             return false;
         }
+
         struct statvfs space;
 
         if (statvfs(".", &space) ||
@@ -361,6 +390,7 @@ bool download(Film *f) {
 
             return false;
         }
+
         bool ok = false;
 
         for (int i = 0; i < 3 && !ok && !atomic_load(&app.stop); i++)
@@ -369,10 +399,12 @@ bool download(Film *f) {
         if (!ok)
             return false;
     }
+
     sqlite3 *db = database("data/films.sqlite", SQLITE_OPEN_READWRITE);
 
     if (!db)
         return false;
+
     sqlite3_stmt *s = NULL;
     bool ok =
         sqlite3_prepare_v2(db, "UPDATE films SET archived=1 WHERE id=?", -1, &s, NULL) == SQLITE_OK &&

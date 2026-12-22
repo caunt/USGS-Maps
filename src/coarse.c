@@ -58,19 +58,22 @@ static Matches follow_strip(Sweep *s, Image target, Image film, int step) {
     for (int i = 0; i < pairs.n; i++) {
         Point p = project(scale, pairs.a[i].p), q = predict(s, project(scale, pairs.a[i].d));
 
-        if (!reserved((int)floor((p.x + .5) / 24), (int)floor((p.y + .5) / 24)))
+        if (!reserved((int)floor((p.x + .5) / 24), (int)floor((p.y + .5) / 24))) {
             pairs.a[used++] = (Match){p, q};
+        }
     }
 
     pairs.n = used;
     if (pairs.n < 20)
         reject("too few independent strip landmarks");
+
     if (step == 16) {
         bool *mask = temporary((size_t)pairs.n, sizeof(bool));
         Matrix fit = identity();
 
         if (robust_fit(pairs, AFFINE, 2 * step, 5000, &fit, mask) < 15)
             reject("inconsistent image landmarks");
+
         Point mid = pt(.5 * s->w, .5 * s->h);
         Point shift = sub(project(fit, mid), mid);
 
@@ -81,6 +84,7 @@ static Matches follow_strip(Sweep *s, Image target, Image film, int step) {
         s->coefficients[4] = fit.v[1] * mid.y;
         s->coefficients[5] = (fit.v[4] - 1) * mid.y;
     }
+
     if (step == 2) {
         Image z = s->heights;
         int n = z.w * z.h;
@@ -96,6 +100,7 @@ static Matches follow_strip(Sweep *s, Image target, Image film, int step) {
 
         s->n = 11;
     }
+
     double *basis = temporary(area(pairs.n, s->n), sizeof(double)),
            *rhs = temporary(area(pairs.n, 2), sizeof(double));
     double *weight = temporary((size_t)pairs.n, sizeof(double));
@@ -130,6 +135,7 @@ static Matches follow_strip(Sweep *s, Image target, Image film, int step) {
 
         if (length(sub(predict(s, m.p), m.d)) > imax(6, step * 2))
             continue;
+
         left = fmin(left, m.p.x);
         right = fmax(right, m.p.x);
         pairs.a[n++] = m;
@@ -137,6 +143,7 @@ static Matches follow_strip(Sweep *s, Image target, Image film, int step) {
 
     if (n < 15 || right - left <= s->w * .4)
         reject("inconsistent strip landmarks");
+
     log_line("Strip landmarks %d of %d", n, pairs.n);
     pairs.n = n;
 
@@ -162,6 +169,7 @@ static void calibration(Frame *f, Point *observed) {
 
     if (max_slope <= .198)
         return;
+
     double slope = percentile(drift, w, .5);
     Matrix tilt = {{1, slope, -slope * c->span.y * .5, 0, 1, 0, 0, 0, 1}};
     Matrix original = c->camera;
@@ -202,11 +210,13 @@ void coarse(Frame *f, Image film, Image target, bool first) {
         if (transform.v[0] < 0) {
             if (!first)
                 reject("inconsistent camera orientation");
+
             c->flip = !c->flip;
             Image turned = render(f, 1, true);
 
             ties = local_pose(target, turned, &transform);
         }
+
         if (transform.v[0] <= 0)
             reject("inconsistent camera orientation");
 

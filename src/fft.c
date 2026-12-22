@@ -32,6 +32,7 @@ static int fft_size(int n) {
 Matcher *new_matcher(int w, int h, int channels) {
     if (w <= 0 || h <= 0 || channels < 1 || channels > 3 || area(w, h) > 50000000)
         reject("invalid template search");
+
     Matcher *m = temporary(1, sizeof *m);
 
     m->w = w;
@@ -63,8 +64,10 @@ void close_matcher(Matcher *m) {
     pthread_mutex_lock(&plans);
     if (m->forward)
         fftwf_destroy_plan(m->forward);
+
     if (m->backward)
         fftwf_destroy_plan(m->backward);
+
     pthread_mutex_unlock(&plans);
     discard(m->sum);
     discard(m->signal);
@@ -118,6 +121,7 @@ void matcher_scores(Matcher *m, const float *source, int w, int h, int pitch, si
                     bool normalized) {
     if (w > m->w || h > m->h || w <= 0 || h <= 0)
         reject("template exceeds source image");
+
     double mean[3] = {0}, energy = 0, count = (double)w * h;
 
     memset(m->product, 0, m->bins * sizeof(fftwf_complex));
@@ -172,6 +176,7 @@ void matcher_scores(Matcher *m, const float *source, int w, int h, int pitch, si
 
                 corr = norm > 1e-12 && energy > 1e-12 ? clamp(corr / sqrt(norm * energy), -1, 1) : 0;
             }
+
             *out++ = (float)corr;
         }
 }
@@ -179,6 +184,7 @@ void matcher_scores(Matcher *m, const float *source, int w, int h, int pitch, si
 void match_template(Image target, Image source, Image result, int channels) {
     if (source.w - target.w + 1 != result.w || source.h - target.h + 1 != result.h)
         reject("template dimensions");
+
     Matcher *m = new_matcher(source.w, source.h, channels);
 
     matcher_set(m, source.p, source.w, count_pixels(source));
@@ -198,6 +204,7 @@ void correlation_fft(float *out, const float *film, const float *target, int w, 
             close_matcher(m);
             reject("search outside image");
         }
+
         matcher_set(m, film + (y - reach) * w + x - reach, w, area(w, h));
         matcher_scores(m, target + y * w + x, patch, patch, w, area(w, h), out + area(side, side) * i,
                        true);
@@ -209,6 +216,7 @@ void correlation_fft(float *out, const float *film, const float *target, int w, 
 Matches patches(Image target, Image source, int stride, double support) {
     if (target.w != source.w || target.h != source.h)
         reject("unequal search grids");
+
     Matches matches = {0};
     Matcher *m = new_matcher(72, 72, 1);
     float scores[33 * 33];
@@ -230,6 +238,7 @@ Matches patches(Image target, Image source, int stride, double support) {
 
             if (b < support * 72 * 72)
                 continue;
+
             matcher_set(m, at(source, x - 36, y - 36), source.w, count_pixels(source));
             matcher_scores(m, at(target, x - 20, y - 20), 40, 40, target.w, count_pixels(target), scores,
                            true);
@@ -242,12 +251,14 @@ Matches patches(Image target, Image source, int stride, double support) {
             int u = k % 33, v = k / 33;
             if (scores[k] < .18 || u == 0 || u == 32 || v == 0 || v == 32)
                 continue;
+
             double xx = 2. * scores[k] - scores[k - 1] - scores[k + 1],
                    yy = 2. * scores[k] - scores[k - 33] - scores[k + 33];
             double xy = (scores[k - 32] + scores[k + 32] - scores[k - 34] - scores[k + 34]) * .25;
             double det = xx * yy - xy * xy;
             if (det <= 1e-7)
                 continue;
+
             double dx = .5 * (scores[k + 1] - scores[k - 1]),
                    dy = .5 * (scores[k + 33] - scores[k - 33]);
             double subx = (yy * dx - xy * dy) / det, suby = (xx * dy - xy * dx) / det;

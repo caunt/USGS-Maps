@@ -39,11 +39,13 @@ typedef struct {
 static bool decode(const Bytes *b, unsigned char *gray) {
     if (b->used < 8)
         return false;
+
     if (!png_sig_cmp(b->data, 0, 8)) {
         png_image p = {.version = PNG_IMAGE_VERSION};
 
         if (!png_image_begin_read_from_memory(&p, b->data, b->used))
             return false;
+
         p.format = PNG_FORMAT_GRAY;
         bool ok =
             p.width == TILE_PX && p.height == TILE_PX && png_image_finish_read(&p, NULL, gray, 0, NULL);
@@ -52,6 +54,7 @@ static bool decode(const Bytes *b, unsigned char *gray) {
 
         return ok;
     }
+
     struct jpeg_decompress_struct src = {0};
     JpegError error = {0};
 
@@ -62,6 +65,7 @@ static bool decode(const Bytes *b, unsigned char *gray) {
 
         return false;
     }
+
     jpeg_create_decompress(&src);
     jpeg_mem_src(&src, b->data, b->used);
     jpeg_read_header(&src, TRUE);
@@ -70,6 +74,7 @@ static bool decode(const Bytes *b, unsigned char *gray) {
 
         return false;
     }
+
     src.out_color_space = JCS_GRAYSCALE;
     jpeg_start_decompress(&src);
 
@@ -91,6 +96,7 @@ static size_t receive(void *data, size_t size, size_t n, void *target) {
 
     if (count > 1024 * 1024 - b->used)
         return 0;
+
     memcpy(b->data + b->used, data, count);
     b->used += count;
 
@@ -147,8 +153,10 @@ static bool tile(CURL *curl, Bytes *data, int z, int x, int y, unsigned char *ds
 
             return true;
         }
+
         if (status == 404)
             break;
+
         sleep(1);
     }
 
@@ -183,6 +191,7 @@ static void *fill(void *arg) {
 
         return NULL;
     }
+
     Bytes b = {.data = allocate(1024 * 1024, 1)};
 
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 22L);
@@ -197,6 +206,7 @@ static void *fill(void *arg) {
 
         if (i >= m->count)
             break;
+
         int x = m->cells[i] % m->width, y = m->cells[i] / m->width;
         int pitch = m->width * TILE_PX;
         size_t offset = ((size_t)y * pitch + x) * TILE_PX;
@@ -230,6 +240,7 @@ static void map_region(const Frame *f, Image dst, int left, int top, int w, int 
 
     if (x0 < 0 || y0 < 0 || x1 > (1 << z) || y1 > (1 << z) || x1 <= x0 || y1 <= y0)
         reject("invalid map footprint");
+
     if (area(x1 - x0, y1 - y0) > 1600) {
         if (w >= h && w > 1) {
             map_region(f, dst, left, top, w / 2, h, pitch);
@@ -242,6 +253,7 @@ static void map_region(const Frame *f, Image dst, int left, int top, int w, int 
 
         return;
     }
+
     Mosaic mosaic = {.z = z, .x0 = x0, .y0 = y0, .width = x1 - x0};
 
     mosaic.cells = temporary(area(x1 - x0, y1 - y0), sizeof(int));
@@ -273,6 +285,7 @@ static void map_region(const Frame *f, Image dst, int left, int top, int w, int 
 
     if (atomic_load(&app.stop) || atomic_load(&mosaic.failed))
         reject("incomplete Esri reference");
+
     int stride = mosaic.width * TILE_PX;
 
     a = sub(a, pt(TILE_PX * x0, TILE_PX * y0));
@@ -287,6 +300,7 @@ static void map_region(const Frame *f, Image dst, int left, int top, int w, int 
 
             if (i < 0 || i + 1 >= stride || j < 0 || j + 1 >= (y1 - y0) * TILE_PX)
                 reject("outside reference mosaic");
+
             const unsigned char *row = mosaic.image + j * stride + i;
             int upper = row[0] * (32 - p) + row[1] * p,
                 lower = row[stride] * (32 - p) + row[stride + 1] * p;

@@ -11,6 +11,7 @@ static double optical_shift(const Tree *tree, const Matches *matches, const Sect
     for (int i = 0; i < n; i++) {
         if (q[i].distance < 25 || q[i].distance >= 240)
             continue;
+
         Point v = mul(matches->a[q[i].i].d, 10.);
 
         x[used] = v.x;
@@ -20,6 +21,7 @@ static double optical_shift(const Tree *tree, const Matches *matches, const Sect
 
     if (used < 10)
         return NAN;
+
     Point m = pt(percentile(x, used, .5), percentile(y, used, .5));
 
     for (int i = 0; i < used; i++)
@@ -37,6 +39,7 @@ static double companion(const Readings *raw, const Section *s, const Tree *index
 
         if (v->key == s->key || fabs(dot2(v->normal, s->normal)) <= .996)
             continue;
+
         Point d = sub(v->center, s->center);
         double across = dot2(d, s->normal) * 10;
 
@@ -78,8 +81,10 @@ RoadTest *survey(const Frame *f, RoadData *roads_data, const Matches *photograph
 
         if (!o->profile)
             continue;
+
         if (o->way->key % 5 != 0)
             reject("a training road entered the audit");
+
         Reading *r = samples + used;
 
         centers[used++] = o->way->center;
@@ -122,6 +127,7 @@ RoadTest *survey(const Frame *f, RoadData *roads_data, const Matches *photograph
 
     if (out->valid < 30)
         reject("too few native road observations");
+
     quantiles(values, out->valid, out->scores);
     out->image_index = tree_build(out->sensor, n);
     out->world_index = tree_build(out->world, n);
@@ -151,6 +157,7 @@ bool check_streets(const RoadTest *test, Point center) {
 
         if (!isfinite(test->error[i]))
             continue;
+
         Point p = test->normal[i];
 
         xx += p.x * p.x;
@@ -162,6 +169,7 @@ bool check_streets(const RoadTest *test, Point center) {
 
     if (n >= 10)
         limits(measurements, n, "road area");
+
     bool supported = n >= 10 && n * 5 >= block.n && .5 * (xx + yy - hypot(xx - yy, 2 * xy)) / n >= .09 &&
                      nearest_dist <= 1500;
 

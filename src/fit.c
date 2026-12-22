@@ -26,6 +26,7 @@ static Point *proximity(const Matches *m, const Grid *g, double *distances) {
             Neighbour nearest_point;
             if (!nearest(index, pt(x * g->gap, y * g->gap), 1, &nearest_point))
                 reject("no fine control");
+
             distances[y * g->w + x] = nearest_point.distance;
         }
 
@@ -101,6 +102,7 @@ void fit_window(Frame *f, bool first) {
 
         if (terrain)
             relief(f, ties, peak, delta);
+
         update_grid(g, delta);
         rewind_work(mark);
     }
@@ -116,6 +118,7 @@ static Point bound(Point d, double limit) {
 void refine(Frame *f, Point *streets) {
     if (!f->detail.p)
         return;
+
     void *mark = checkpoint();
     Grid *g = &f->camera.grid;
     size_t n = area(g->w, g->h);
@@ -164,6 +167,7 @@ void refine(Frame *f, Point *streets) {
             Shift s = moves[y * c.w + x];
             if (!s.ok)
                 continue;
+
             double separation = clamp(s.separation / s.peak, 0, 1);
             add_match(&samples, pt(x * 24 + 11.5, y * 24 + 11.5),
                       mul(s.d, separation / (1 + separation)));

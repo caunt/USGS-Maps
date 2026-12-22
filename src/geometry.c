@@ -44,6 +44,7 @@ void fit_linear(const double *terms, const double *rhs, const double *weight, in
                 int outputs, double *coeff) {
     if (n < inputs || inputs < 1 || outputs < 1)
         reject("insufficient observations for camera fit");
+
     double *a = temporary(area(n, inputs), sizeof(double)),
            *b = temporary(area(n, outputs), sizeof(double));
     double *s = temporary((size_t)inputs, sizeof(double));
@@ -62,6 +63,7 @@ void fit_linear(const double *terms, const double *rhs, const double *weight, in
 
     if (LAPACKE_dgelsd(LAPACK_ROW_MAJOR, n, inputs, outputs, a, inputs, b, outputs, s, -1, &rank) != 0)
         reject("singular calibration");
+
     memcpy(coeff, b, area(inputs, outputs) * sizeof(double));
     discard(a);
     discard(b);
@@ -83,6 +85,7 @@ static double coord(const Tree *t, int i, int axis) {
 static void build(Tree *t, int lo, int hi, int axis) {
     if (hi - lo <= 1)
         return;
+
     int mid = lo + (hi - lo) / 2, l = lo, r = hi - 1;
 
     while (l < r) {
@@ -119,6 +122,7 @@ static void build(Tree *t, int lo, int hi, int axis) {
 Tree *tree_build(const Point *p, int n) {
     if (n < 0)
         reject("negative point count");
+
     Tree *t = temporary(sizeof(Tree) + (size_t)n * sizeof(int), 1);
 
     t->p = p;
@@ -154,6 +158,7 @@ static void push_near(Search *s, int idx, double d) {
     } else {
         if (d >= a[0].distance)
             return;
+
         pos = 0;
 
         while (2 * pos + 1 < s->count) {
@@ -161,12 +166,15 @@ static void push_near(Search *s, int idx, double d) {
 
             if (j + 1 < s->count && a[j + 1].distance > a[j].distance)
                 j++;
+
             if (a[j].distance <= d)
                 break;
+
             a[pos] = a[j];
             pos = j;
         }
     }
+
     a[pos] = (Neighbour){idx, d};
     if (s->count == s->cap)
         s->radius = a[0].distance;
@@ -175,6 +183,7 @@ static void push_near(Search *s, int idx, double d) {
 static void search_tree(const Tree *t, int lo, int hi, int axis, Search *s) {
     if (hi <= lo)
         return;
+
     int mid = lo + (hi - lo) / 2, i = t->order[mid];
     Point diff = sub(s->query, t->p[i]);
     double d = len2(diff);
@@ -189,12 +198,15 @@ static void search_tree(const Tree *t, int lo, int hi, int axis, Search *s) {
 
                 if (s->found.ids)
                     memcpy(ids, s->found.ids, (size_t)s->found.n * sizeof(int));
+
                 discard(s->found.ids);
                 s->found.ids = ids;
             }
+
             s->found.ids[s->found.n++] = i;
         }
     }
+
     double delta = axis ? diff.y : diff.x;
 
     if (delta < 0) {
@@ -211,6 +223,7 @@ static void search_tree(const Tree *t, int lo, int hi, int axis, Search *s) {
 int nearest(const Tree *t, Point p, int n, Neighbour *out) {
     if (n <= 0)
         return 0;
+
     Search s = {.query = p, .near = out, .cap = n, .radius = INFINITY};
 
     search_tree(t, 0, t->n, 0, &s);
@@ -252,6 +265,7 @@ void check_shape(const Grid *g, bool local) {
                     Point a = mul(dx[i], 1 / g->gap), b = mul(dy[j], 1 / g->gap);
                     if (local && fmax(fmax(fabs(a.x), fabs(a.y)), fmax(fabs(b.x), fabs(b.y))) > .20001)
                         reject("excessive local stretch");
+
                     double det = (1 + a.x) * (1 + b.y) - a.y * b.x;
                     if (!(det > .5 && det < 1.65))
                         reject("fold or excessive change of scale");
@@ -293,6 +307,7 @@ void update_grid(Grid *g, const Point *d) {
             up[i] = add(d[i], sample_grid(g, add(p, d[i])));
             if (!isfinite(up[i].x) || !isfinite(up[i].y))
                 reject("invalid displacement");
+
             down[i] = mul(up[i], -1);
         }
 
@@ -310,6 +325,7 @@ void update_grid(Grid *g, const Point *d) {
 Point *smooth_motion(const Matches *matches, const Grid *grid, double radius) {
     if (matches->n < 30)
         reject("too few independent landmarks");
+
     size_t count = area(grid->w, grid->h);
     Point *out = temporary(count, sizeof(Point));
     void *before = checkpoint();
@@ -368,6 +384,7 @@ Point *smooth_motion(const Matches *matches, const Grid *grid, double radius) {
 
                 if (t >= n)
                     t = 2 * n - 1 - t;
+
                 s = add(s, mul(out[i + (t - u) * step], kernel[j + 4] / sum));
             }
 
