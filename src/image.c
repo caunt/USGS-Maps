@@ -124,6 +124,58 @@ static int reflect(int x, int w) {
     return x < w ? x : 2 * w - 2 - x;
 }
 
+// The last vector can overlap the previous one. Input and output rows
+// are always distinct, so each pixel uses exactly the same kernel taps.
+#ifdef __AVX2__
+typedef float Pixels __attribute__((vector_size(32), aligned(1), may_alias));
+#else
+typedef float Pixels __attribute__((vector_size(16), aligned(1), may_alias));
+#endif
+
+static inline Pixels get_pixels(const float *p) {
+    return *(const Pixels *)p;
+}
+
+static inline void blur_row(float *restrict dest, int w, const float *const *rows, const float *weights,
+                            int r) {
+    enum { LANES = sizeof(Pixels) / sizeof(float), COUNT = 8, WIDTH = LANES * COUNT };
+
+    if (w >= WIDTH) {
+        for (int i = 0; i < w; i += WIDTH) {
+            int x = imin(i, w - WIDTH);
+            Pixels sums[COUNT];
+#pragma GCC unroll 8
+
+            for (int p = 0; p < COUNT; p++)
+                sums[p] = get_pixels(rows[0] + x + LANES * p) * weights[0];
+
+            for (int j = 1; j <= r; j++) {
+                const float *a = rows[-j] + x, *b = rows[j] + x;
+#pragma GCC unroll 8
+
+                for (int p = 0; p < COUNT; p++)
+                    sums[p] += (get_pixels(a + p * LANES) + get_pixels(b + p * LANES)) * weights[j];
+            }
+
+#pragma GCC unroll 8
+
+            for (int p = 0; p < COUNT; p++)
+                *(Pixels *)(dest + x + p * LANES) = sums[p];
+        }
+
+        return;
+    }
+
+    for (int x = 0; x < w; x++) {
+        float v = rows[0][x] * weights[0];
+
+        for (int j = 1; j <= r; j++)
+            v += (rows[-j][x] + rows[j][x]) * weights[j];
+
+        dest[x] = v;
+    }
+}
+
 void gaussian(Image src, Image out, double sigma, int size, bool zero) {
     if (src.w != out.w || src.h != out.h || !(sigma > 0))
         reject("bad blur dimensions");
@@ -159,6 +211,7 @@ void gaussian(Image src, Image out, double sigma, int size, bool zero) {
     Image tmp = image(w, imin(h, 2 * r + 1));
     float *row = temporary((size_t)w + 2 * r, sizeof(float));
     float *empty = zero ? temporary((size_t)w, sizeof(float)) : NULL;
+    const float **lines = temporary((size_t)r * 2 + 1, sizeof(float *));
     int next = 0;
 
     for (int y = 0; y < h; y++) {
@@ -172,31 +225,20 @@ void gaussian(Image src, Image out, double sigma, int size, bool zero) {
                     row[w - 1 + r + k] = p[reflect(w - 1 + k, w)];
                 }
 
-            for (int x = 0; x < w; x++)
-                t[x] = p[x] * kernel[0];
+            for (int j = 0; j <= 2 * r; j++)
+                lines[j] = row + j;
 
-            for (int j = 1; j <= r; j++) {
-                const float *a = row + r - j, *b = row + r + j;
-
-                for (int x = 0; x < w; x++)
-                    t[x] += (a[x] + b[x]) * kernel[j];
-            }
+            blur_row(t, w, lines + r, kernel, r);
         }
 
-        float *t = at(out, 0, y), *p = at(tmp, 0, y % tmp.h);
+        for (int j = -r; j <= r; j++)
+            lines[j + r] =
+                zero && (y + j < 0 || y + j >= h) ? empty : at(tmp, 0, reflect(y + j, h) % tmp.h);
 
-        for (int x = 0; x < w; x++)
-            t[x] = p[x] * kernel[0];
-
-        for (int j = 1; j <= r; j++) {
-            const float *a = zero && y < j ? empty : at(tmp, 0, reflect(y - j, h) % tmp.h);
-            const float *b = zero && y + j >= h ? empty : at(tmp, 0, reflect(y + j, h) % tmp.h);
-
-            for (int x = 0; x < w; x++)
-                t[x] += (a[x] + b[x]) * kernel[j];
-        }
+        blur_row(at(out, 0, y), w, lines + r, kernel, r);
     }
 
+    discard(lines);
     discard(empty);
     discard(row);
     discard(tmp.p);

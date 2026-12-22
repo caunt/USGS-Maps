@@ -410,7 +410,8 @@ Test(image, streaming_filters_preserve_in_place_results_at_edges) {
     // Small images need reflected rows more than once. Larger ones wrap
     // the working rows before the complete image has been read.
     for (int h = 1; h <= 41; h += 4) {
-        Image original = image(29, h), out = image(29, h), copy = image(29, h);
+        int w = (h % 8 == 1) ? 29 : 141;
+        Image original = image(w, h), out = image(w, h), copy = image(w, h);
         size_t n = count_pixels(original);
 
         for (size_t i = 0; i < n; i++)

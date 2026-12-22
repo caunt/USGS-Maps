@@ -1,7 +1,7 @@
 #include "maps.h"
 #include <string.h>
-// Three displacement rows per iteration. The last vector overlaps the preceding
-// one so the kernel never reads beyond a 40-pixel search row.
+// Three displacement rows share each image load. The last vector overlaps
+// its predecessor so no load extends past the 40-pixel search row.
 #define N 20
 #define R 21
 #define WIN (N + R - 1)
@@ -10,25 +10,34 @@
 #if defined(__aarch64__)
 typedef float Lane __attribute__((vector_size(16)));
 
-static inline Lane dot(Lane sum, const float *p, float a) {
+static inline Lane read_lane(const float *p) {
     Lane x;
 
-    // Keep the load adjacent to its FMA so GCC does not spill the
-    // overlapping inputs of the unrolled loop to the stack.
-    __asm__("ldr %q1, %2\n\t"
-            "fmla %0.4s, %1.4s, %3.s[0]"
-            : "+w"(sum), "=&w"(x)
-            : "m"(*(const float(*)[4])p), "w"(a));
+    memcpy(&x, p, sizeof x);
+
+    return x;
+}
+
+static inline Lane dot(Lane sum, Lane x, float a) {
+    __asm__("fmla %0.4s, %1.4s, %2.s[0]" : "+w"(sum) : "w"(x), "w"(a));
 
     return sum;
 }
 #elif defined(__AVX2__) && defined(__FMA__)
 typedef float Lane __attribute__((vector_size(32)));
 
-static inline Lane dot(Lane sum, const float *p, float a) {
-    Lane k = (Lane){a, a, a, a, a, a, a, a};
+static inline Lane read_lane(const float *p) {
+    Lane x;
 
-    __asm__("vfmadd231ps %2, %1, %0" : "+x"(sum) : "x"(k), "m"(*(const float(*)[8])p));
+    __asm__("vmovups %1, %0" : "=x"(x) : "m"(*(const float(*)[8])p));
+
+    return x;
+}
+
+static inline Lane dot(Lane sum, Lane x, float a) {
+    Lane v = (Lane){a, a, a, a, a, a, a, a};
+
+    __asm__("vfmadd231ps %1, %2, %0" : "+x"(sum) : "x"(x), "x"(v));
 
     return sum;
 }
@@ -40,6 +49,30 @@ enum { LANES = sizeof(Lane) / sizeof(float), PACKS = (R + LANES - 1) / LANES };
 
 static inline int start(int i) {
     return i == PACKS - 1 ? R - LANES : i * LANES;
+}
+
+typedef struct {
+    Lane pack[PACKS];
+} SampleRow;
+
+static inline SampleRow load_row(const float *p) {
+    SampleRow result;
+
+#pragma GCC unroll 8
+
+    for (int i = 0; i < PACKS; i++)
+        result.pack[i] = read_lane(p + start(i));
+
+    return result;
+}
+
+static inline SampleRow update(SampleRow old, SampleRow line, float a) {
+#pragma GCC unroll 8
+
+    for (int i = 0; i < PACKS; i++)
+        old.pack[i] = dot(old.pack[i], line.pack[i], a);
+
+    return old;
 }
 
 void correlate20(float *restrict out, const float *restrict image, const float *restrict target, int h,
@@ -112,40 +145,34 @@ void correlate20(float *restrict out, const float *restrict image, const float *
                 integral[3][r + 1][s + 1] += integral[3][r][s + 1];
 
         for (int v = 0; v < R; v += 3) {
-            Lane accums[3][PACKS] = {0};
+            // Image row r contributes to template rows r, r-1 and r-2.
+            // Each sum still sees the template in its original order.
+            SampleRow first = {0}, middle = {0}, last = {0};
 
             for (int c = 0; c < 3; c++) {
-                const float *b = image + c * plane + (y - k + v) * w + x - k;
+                const float *base = image + c * plane + (y - k + v) * w + x - k;
 
-                for (int r = 0; r < N; r++) {
+                for (int r = 0; r < N + 2; r++)
                     for (int u = 0; u < N; u++) {
-                        const float a = centered[c][r * N + u];
-                        const float *q = b + r * w + u;
-#if defined(__clang__)
-#pragma clang loop unroll(full)
-#else
-#pragma GCC unroll 8
-#endif
+                        SampleRow line = load_row(base + r * w + u);
+                        if (r < N)
+                            first = update(first, line, centered[c][r * N + u]);
 
-                        for (int row = 0; row < 3; row++) {
-#if defined(__clang__)
-#pragma clang loop unroll(full)
-#else
-#pragma GCC unroll 8
-#endif
+                        if (r > 0 && r <= N)
+                            middle = update(middle, line, centered[c][(r - 1) * N + u]);
 
-                            for (int l = 0; l < PACKS; l++)
-                                accums[row][l] = dot(accums[row][l], q + row * w + start(l), a);
-                        }
+                        if (r > 1)
+                            last = update(last, line, centered[c][(r - 2) * N + u]);
                     }
-                }
             }
+
+            SampleRow accums[] = {first, middle, last};
 
             for (int row = 0; row < 3; row++) {
                 float acc[R];
 
                 for (int l = 0; l < PACKS; l++)
-                    memcpy(acc + start(l), &accums[row][l], sizeof(Lane));
+                    memcpy(acc + start(l), &accums[row].pack[l], sizeof(Lane));
 
                 for (int u = 0; u < R; u++) {
                     double norm = 0, dot = acc[u];
