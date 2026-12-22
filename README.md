@@ -1,0 +1,39 @@
+# USGS Maps
+
+One C executable aligns declassified satellite photographs with Esri World Imagery over Ukraine and serves a Leaflet map.
+
+On startup the map is empty. The app downloads missing scans, starts aligning the local archive from smallest to largest by source size, and adds each finished photograph to the map. A failed check stops that photograph. The remaining scans continue. Alignment results live only in memory.
+
+## Run
+
+Mount the archive root at `/data` and open [localhost:26603](http://localhost:26603).
+
+```sh
+docker run --rm -p 26603:26603 \
+  --mount type=bind,src="$ARCHIVE",dst=/data \
+  ghcr.io/caunt/usgs-maps:latest \
+  --username "$USGS_USERNAME" --token "$USGS_TOKEN"
+```
+
+The credentials are USGS M2M credentials. Omit both arguments if all scans are on disk. The app clears its argument strings after startup. Docker administrators can still read the container configuration.
+
+The image expects an existing archive. The following paths are relative to its root.
+
+| Path | Contents |
+| --- | --- |
+| `data/films.sqlite` | USGS catalog, product IDs, footprints and download status |
+| `data/places.sqlite` | Ukrainian settlements and boundaries in Web Mercator |
+| `data/lines.db` | Road geometry and spatial index |
+| `data/elevation/` | Copernicus DEM tiles |
+| `scans/`, `store/` | Downloads and losslessly tiled TIFF sheets |
+| `scratch/`, `run/` | Incomplete transfers and the process lock |
+
+## Build and test
+
+```sh
+docker build -t usgs-maps .
+```
+
+The build runs `make check` before producing the image. The tests use Criterion, AddressSanitizer and UndefinedBehaviorSanitizer. Run `make format` for formatting and `make lint` for the formatting check and static analysis. The build stage contains the full toolchain.
+
+The executable embeds the page and [Leaflet](src/web/leaflet/LICENSE). The correlation kernel uses AVX2 and FMA on x86-64 and NEON on ARM64. The published image targets x86-64-v3.

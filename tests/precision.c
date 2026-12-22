@@ -43,3 +43,40 @@ Test(accuracy, enforces_both_precision_limits) {
     cr_assert_not(attempt(check, median));
     cr_assert_not(attempt(check, upper));
 }
+
+static void shifted_image(void *unused) {
+    Image reference = image(720, 480), film = image(720, 480);
+    unsigned seed = 9;
+    for (size_t i = 0; i < count_pixels(reference); i++) {
+        seed = 1664525U * seed + 1013904223U;
+        reference.p[i] = 40.f + (float)(seed >> 24) * .7f;
+    }
+    for (int y = 1; y < film.h; y++)
+        for (int x = 0; x < film.w - 2; x++)
+            *at(film, x + 2, y - 1) = *at(reference, x, y);
+    Costs cost = measure(reference, film, false);
+    Matches m = shifts(film, reference, &cost, 4, false, NULL);
+    double *errors = temporary((size_t)m.n, sizeof(double));
+    for (int i = 0; i < m.n; i++) {
+        Match p = m.a[i];
+        cr_assert_not(reserved((int)p.p.x / 24, (int)p.p.y / 24));
+        errors[i] = length(sub(p.d, pt(2, -1)));
+    }
+    double q[3];
+    quantiles(errors, m.n, q);
+    cr_assert_lt(q[2], .15);
+}
+
+Test(registration, recovers_signed_translation_on_independent_blocks) {
+    cr_assert(attempt(shifted_image, NULL));
+}
+
+static void unsafe_mesh(void *unused) {
+    Grid g = new_grid(3, 3, pt(0, 0), 12);
+    g.v[4] = pt(3, 0);
+    check_shape(&g, true);
+}
+
+Test(camera, rejects_excessive_stretch) {
+    cr_assert_not(attempt(unsafe_mesh, NULL));
+}
