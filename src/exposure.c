@@ -1,68 +1,82 @@
 #include "vision.h"
 
-// A film gate produces an abrupt transition across most rows or columns.
-// Printed titles and isolated frame marks do not continue into the exposure.
-static int boundary(const double *line, int n, bool reversed) {
-    int r = imax(3, n / 200);
-    double *from_edge = temporary((size_t)n, sizeof(double));
+// A scanner border can contain white text, black emulsion or interference
+// rings. Use line medians to find a persistent step into the exposure.
+static double line_level(const int *hist, int pixels) {
+    int count = 0;
+
+    for (int value = 0; value < 256; value++) {
+        count += hist[value];
+        if (count * 2 >= pixels)
+            return value;
+    }
+
+    return 0;
+}
+
+static int boundary(const int *hist, int n, int pixels, bool reverse) {
+    const int r = imax(3, n / 200);
+    double *line = temporary((size_t)n, sizeof(double));
 
     for (int i = 0; i < n; i++)
-        from_edge[i] = line[reversed ? n - 1 - i : i];
+        line[i] = line_level(hist + (reverse ? n - i - 1 : i) * 256, pixels);
 
-    int at_edge = -1;
-    double rise = .45;
+    int edge = -1;
+    double largest = 12, background = 0;
 
     for (int j = r; j < n / 4; j++) {
-        double outside = 0, inside = 0;
+        double before = 0, after = 0;
 
-        for (int k = 0; k < r; k++) {
-            outside += from_edge[j - r + k];
-            inside += from_edge[j + k];
+        for (int t = 0; t < r; t++) {
+            before += line[j - 1 - t];
+            after += line[j + t];
         }
 
-        if (outside > .3 * r || inside < .55 * r || inside - outside <= rise * r)
+        before /= r;
+        after /= r;
+        if (after - before <= largest || after < 2 * before)
             continue;
 
-        double continuous = 0;
+        double next = 0;
 
-        for (int k = j + r; k < j + 5 * r; k++)
-            continuous += from_edge[k];
+        for (int t = r; t < 5 * r; t++)
+            next += line[j + t];
 
-        if (continuous < 4 * r * .55)
+        if (next / (4 * r) < before + .5 * (after - before))
             continue;
 
-        rise = (inside - outside) / r;
-        at_edge = j;
+        edge = j;
+        largest = after - before;
+        background = before;
     }
 
-    if (at_edge >= 0) {
-        // Include the first part of the transition, including any skew at the edge.
-        int start = at_edge;
+    if (edge >= 0) {
+        int start = edge;
 
-        while (start > 0 && start >= at_edge - 2 * r && from_edge[start - 1] > .05)
+        while (start > 0 && start > edge - 2 * r && line[start - 1] > background + .05 * largest)
             start--;
 
-        at_edge = imax(0, start - 1);
+        // Keep a margin for the skew of the frame relative to the scanner.
+        edge = imax(0, start - r);
     }
 
-    discard(from_edge);
+    discard(line);
 
-    return at_edge;
+    return edge;
 }
 
 Rect gate_bounds(Image im, int width, int height, Rect prior) {
-    double *cols = temporary((size_t)im.w, sizeof(double)),
-           *rows = temporary((size_t)im.h, sizeof(double));
+    int *cols = temporary(area(im.w, 256), sizeof(int)), *rows = temporary(area(im.h, 256), sizeof(int));
 
     for (int j = 0; j < im.h; j++)
-        for (int i = 0; i < im.w; i++)
-            if (*at(im, i, j) > 16) {
-                cols[i] += 1. / im.h;
-                rows[j] += 1. / im.w;
-            }
+        for (int i = 0; i < im.w; i++) {
+            int lum = (int)clamp(*at(im, i, j) + .5, 0, 255);
+            cols[i * 256 + lum]++;
+            rows[j * 256 + lum]++;
+        }
 
-    int left = boundary(cols, im.w, false), right = boundary(cols, im.w, true);
-    int top = boundary(rows, im.h, false), bottom = boundary(rows, im.h, true);
+    int left = boundary(cols, im.w, im.h, false), right = boundary(cols, im.w, im.h, true);
+    int top = boundary(rows, im.h, im.w, false), bottom = boundary(rows, im.h, im.w, true);
 
     discard(cols);
     discard(rows);

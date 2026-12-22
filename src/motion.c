@@ -281,6 +281,27 @@ Matches shifts(Image film, Image target, const Costs *c, double sigma, bool adap
             discard(extra);
         }
 
+    // A wide window may combine opposite local motions, especially at the
+    // ends of a large exposure. Resolve ambiguous peaks only when two
+    // narrower, independently supported estimates agree to subpixel accuracy.
+    if (sigma >= 12) {
+        Shift *mid = estimate(c, use, sigma * 2 / 3, weights, false, -1);
+        Shift *local = estimate(c, use, sigma / 2, weights, false, -1);
+
+        for (size_t i = 0; i < area(c->w, c->h); i++) {
+            if (chosen[i].ok || !mid[i].ok || !local[i].ok)
+                continue;
+
+            if (length(sub(mid[i].d, local[i].d)) <= .35) {
+                chosen[i] = mid[i];
+                chosen[i].d = mul(add(mid[i].d, local[i].d), .5);
+            }
+        }
+
+        discard(local);
+        discard(mid);
+    }
+
     Matches m = {0};
 
     for (int j = 0; j < c->h; j++)

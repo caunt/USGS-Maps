@@ -174,3 +174,21 @@ Test(camera, work_axes_preserve_every_projected_position) {
             cr_assert_lt(length(sub(negative(&before, p), negative(&f.camera, p))), 1e-7);
         }
 }
+
+Test(camera, elevated_black_level_does_not_hide_a_gate) {
+    Image a = image(500, 500);
+
+    for (int y = 0; y < a.h; y++)
+        for (int x = 0; x < a.w; x++) {
+            float base = (float)(25 + 5 * sin(.13 * x + .019 * y));
+            *at(a, x, y) = x < 36 || x >= 475 || y < 40 || y >= 449 ? base : base + 100;
+        }
+
+    Rect box = gate_bounds(a, a.w, a.h, (Rect){0, 0, a.w, a.h});
+
+    cr_assert(box.left > 20 && box.left <= 36);
+    cr_assert(box.right >= 475 && box.right < 490);
+    cr_assert(box.top <= 40 && box.top > 26);
+    cr_assert(box.bottom >= 449 && box.bottom < 465);
+    discard(a.p);
+}
