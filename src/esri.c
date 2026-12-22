@@ -16,9 +16,20 @@ typedef struct {
     unsigned char *gray;
 } Tile;
 
-static Tile cache[BUCKETS][WAYS];
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static uint64_t tick;
+typedef struct {
+    pthread_mutex_t lock;
+    Tile entries[WAYS];
+    uint64_t tick;
+} Bucket;
+
+static Bucket cache[BUCKETS];
+static pthread_once_t initialized = PTHREAD_ONCE_INIT;
+
+static void init_cache(void) {
+    for (int i = 0; i < BUCKETS; i++)
+        pthread_mutex_init(&cache[i].lock, NULL);
+}
+
 static pthread_mutex_t sentinel[] = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
                                      PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER};
 
@@ -141,21 +152,23 @@ static long fetch(CURL *curl, Bytes *data, const char *url, unsigned char *gray)
 static bool tile(CURL *curl, Bytes *data, int z, int x, int y, unsigned char *dst, int pitch) {
     uint64_t key = ((uint64_t)z << 40) | ((uint64_t)x << 20) | (uint64_t)y;
     uint64_t h = key * UINT64_C(11400714819323198485);
-    Tile *bucket = cache[(h ^ (h >> 19) ^ (h >> 35)) % BUCKETS];
+    Bucket *group = &cache[(h ^ (h >> 19) ^ (h >> 35)) % BUCKETS];
+    Tile *bucket = group->entries;
 
-    pthread_mutex_lock(&lock);
+    // Workers needing the same tile share one fetch. Other buckets proceed.
+    pthread_once(&initialized, init_cache);
+    pthread_mutex_lock(&group->lock);
 
     for (int k = 0; k < WAYS; k++) {
         if (bucket[k].gray && bucket[k].key == key) {
-            bucket[k].tick = ++tick;
+            bucket[k].tick = ++group->tick;
             blit(dst, pitch, bucket[k].gray);
-            pthread_mutex_unlock(&lock);
+            pthread_mutex_unlock(&group->lock);
 
             return true;
         }
     }
 
-    pthread_mutex_unlock(&lock);
     char url[192];
 
     snprintf(url, sizeof url, ESRI "%d/%d/%d?blankTile=false", z, y, x);
@@ -177,12 +190,12 @@ static bool tile(CURL *curl, Bytes *data, int z, int x, int y, unsigned char *ds
     if (status != 200) {
         log_line("Unavailable reference tile %d/%d/%d", z, y, x);
         free(gray);
+        pthread_mutex_unlock(&group->lock);
 
         return false;
     }
 
     blit(dst, pitch, gray);
-    pthread_mutex_lock(&lock);
     int which = 0;
 
     for (int k = 1; k < WAYS; k++)
@@ -190,8 +203,8 @@ static bool tile(CURL *curl, Bytes *data, int z, int x, int y, unsigned char *ds
             which = k;
 
     free(bucket[which].gray);
-    bucket[which] = (Tile){.key = key, .tick = ++tick, .gray = gray};
-    pthread_mutex_unlock(&lock);
+    bucket[which] = (Tile){.key = key, .tick = ++group->tick, .gray = gray};
+    pthread_mutex_unlock(&group->lock);
 
     return true;
 }
@@ -199,8 +212,8 @@ static bool tile(CURL *curl, Bytes *data, int z, int x, int y, unsigned char *ds
 void clear_tiles(void) {
     for (int i = 0; i < BUCKETS; i++)
         for (int k = 0; k < WAYS; k++) {
-            free(cache[i][k].gray);
-            cache[i][k] = (Tile){0};
+            free(cache[i].entries[k].gray);
+            cache[i].entries[k] = (Tile){0};
         }
 }
 

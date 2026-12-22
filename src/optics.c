@@ -186,6 +186,9 @@ static void balance(Costs cost, Image strength, bool streets) {
     smooth_coverage(weight, sum, 3.4);
 
     for (int i = 0; i < cost.w * cost.h; i++) {
+        if (cost.origins[i].x < 0)
+            continue;
+
         float value = weight.p[i] * mask.p[i] / fmaxf(sum.p[i], streets ? .0001f : .000001f);
         float *s = cost.values + (size_t)i * BINS;
 
@@ -304,12 +307,8 @@ static void evaluate(Frame *f, Image film, Image target, const Tree *controls, C
     discard(right);
 }
 
-static Costs copy_costs(Costs c) {
-    size_t n = area(c.w, c.h) * BINS;
-    float *v = temporary(n, sizeof(float));
-
-    memcpy(v, c.values, n * sizeof(float));
-    c.values = v;
+static Costs score_buffer(Costs c) {
+    c.values = temporary(area(c.w, c.h) * BINS, sizeof(float));
 
     return c;
 }
@@ -327,49 +326,56 @@ void image_checks(Frame *f, const Tree *controls, Evidence groups[3], Matches *s
         strength.p[i] = sqrtf(strength.p[i] * corners.p[i]);
 
     discard(corners.p);
-    Costs a, base = measure(target, film, true, &a);
-    Costs street = copy_costs(base);
+    DetailScores detail;
+    Costs base = measure(target, film, true, &detail);
+    size_t blocks = area(base.w, base.h);
+    Costs joint = base;
 
-    balance(street, strength, true);
-    evaluate(f, film, target, controls, street, NULL, NULL, streets);
-    discard(street.values);
-    Costs b = correlate(film, target, 10, PRECISE, true, 10);
-    size_t blocks = area(a.w, a.h);
+    joint.values = detail.corners;
 
-    for (size_t i = 0; i < blocks; i++)
+    for (size_t i = 0; i < blocks; i++) {
+        if (joint.origins[i].x < 0)
+            continue;
+
         for (int j = 0; j < BINS; j++) {
             size_t k = i * BINS + j;
-            a.values[k] = .5f * (a.values[k] + b.values[i * BINS + (BINS - 1 - j)]);
+
+            joint.values[k] = .5f * joint.values[k] + .25f * (base.values[k] + detail.symmetric[k]);
         }
+    }
 
-    free_costs(&b);
-    Costs joint = correlate(target, film, 10, CORNER, true, 10);
-
-    for (size_t i = 0; i < blocks * BINS; i++)
-        joint.values[i] = .5f * joint.values[i] + .25f * (base.values[i] + a.values[i]);
-
-    free_costs(&base);
-    Costs wide = correlate(target, film, 10, BROAD, true, 10);
+    balance(base, strength, true);
+    evaluate(f, film, target, controls, base, NULL, NULL, streets);
+    discard(base.values);
+    Costs wide = rescore(joint, target, film, BROAD);
 
     for (int section = 0; section < 3; section++) {
-        Costs votes = copy_costs(joint), sharp = copy_costs(joint);
+        Costs votes = score_buffer(joint), sharp = score_buffer(joint);
 
-        for (size_t i = 0; i < blocks; i++)
+        for (size_t i = 0; i < blocks; i++) {
+            if (joint.origins[i].x < 0)
+                continue;
+
             for (int j = 0; j < BINS; j++) {
                 size_t k = i * BINS + j;
                 float v = joint.values[k];
+
                 if (section == 2)
-                    v = .75f * v + .25f * a.values[k];
+                    v = .75f * v + .25f * detail.symmetric[k];
 
                 sharp.values[k] = vote(v);
                 votes.values[k] = vote(v + .5f * soft.p[i] * (wide.values[k] - v));
             }
+        }
 
         if (!section) {
             balance(votes, strength, false);
 
             // Use the same spatial weights when checking the narrower peak.
             for (size_t i = 0; i < blocks; i++) {
+                if (joint.origins[i].x < 0)
+                    continue;
+
                 float *src = joint.values + i * BINS;
                 int k = maximum(src);
                 float raw = vote(src[k] + .5f * soft.p[i] * (wide.values[i * BINS + k] - src[k]));
@@ -385,7 +391,7 @@ void image_checks(Frame *f, const Tree *controls, Evidence groups[3], Matches *s
         discard(sharp.values);
     }
 
-    free_costs(&a);
+    discard(detail.symmetric);
     free_costs(&joint);
     free_costs(&wide);
     discard(strength.p);

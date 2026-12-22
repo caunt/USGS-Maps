@@ -1,4 +1,5 @@
 #include "vision.h"
+#include <gdal.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -217,6 +218,7 @@ static Grid keep_grid(Grid g) {
 typedef struct {
     Film *film;
     Map *map;
+    GDALDatasetH images[MAX_SHEETS];
 } Run;
 
 static void solve(void *arg) {
@@ -226,6 +228,14 @@ static void solve(void *arg) {
         reject("cannot open verified scan");
 
     Frame f = {.film = run->film, .camera = run->map->camera};
+
+    // Keep the TIFF block cache alive across all reads of this film.
+    for (int i = 0; i < f.camera.n; i++) {
+        run->images[i] = GDALOpenShared(f.camera.sheet[i].path, GA_ReadOnly);
+        if (!run->images[i])
+            reject("cannot open film sheet");
+    }
+
     Areas areas = {0};
 
     locate(&f, &areas);
@@ -268,9 +278,14 @@ static void solve(void *arg) {
 
 Map *realign(Film *film) {
     Map *map = allocate(1, sizeof *map);
-    Run run = {film, map};
+    Run run = {.film = film, .map = map};
+    bool ok = attempt(solve, &run);
 
-    if (!attempt(solve, &run)) {
+    for (int i = 0; i < map->camera.n; i++)
+        if (run.images[i])
+            GDALClose(run.images[i]);
+
+    if (!ok) {
         release_map(map);
 
         return NULL;

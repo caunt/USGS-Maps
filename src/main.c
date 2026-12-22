@@ -1,5 +1,4 @@
 #include "maps.h"
-#include <cpl_vsi.h>
 #include <curl/curl.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -230,11 +229,7 @@ int main(int argc, char **argv) {
     }
 
     log_line("Listening on %d, %d stored scans, %d downloads", app.port, nstored, nmissing);
-    // Keep CPUs busy during map reads. Allow a second film per CPU when
-    // there is room for its full-resolution images and correlation grids.
-    GIntBig memory = CPLGetUsablePhysicalRAM();
-    int slots = memory > 0 ? imin(2 * app.threads, imax(1, (int)(memory / (4LL << 30)))) : app.threads;
-    int readers = imin(nstored, slots);
+    int readers = imin(nstored, app.threads);
     pthread_t *workers = allocate((size_t)readers + 1, sizeof *workers);
     int n = 0;
 

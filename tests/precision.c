@@ -1,6 +1,7 @@
 #include "road.h"
 #include <criterion/criterion.h>
 #include <stdlib.h>
+#include <string.h>
 
 Test(camera, inverse_projection) {
     Matrix m = {{.98, .23, 510., -.11, 1.4, -343., .00002, .00001, 1}};
@@ -84,12 +85,20 @@ static void shifted_image(void *unused) {
     quantiles(errors, m.n, q);
     cr_assert_lt(q[2], .15);
 
-    Costs detail, held = measure(reference, film, true, &detail);
-    Costs expected = correlate(reference, film, 10, PRECISE, true, 10);
+    DetailScores detail;
+    Costs held = measure(reference, film, true, &detail);
+    Costs a = correlate(reference, film, 10, PRECISE, true, 10);
+    Costs b = correlate(film, reference, 10, PRECISE, true, 10);
+    Costs corners = correlate(reference, film, 10, CORNER, true, 10);
     size_t n = area(held.w, held.h);
 
-    cr_assert_arr_eq(detail.origins, expected.origins, n * sizeof(Point));
-    cr_assert_arr_eq(detail.values, expected.values, n * BINS * sizeof(float));
+    for (size_t i = 0; i < n; i++)
+        for (int j = 0; j < BINS; j++)
+            a.values[i * BINS + j] = .5f * (a.values[i * BINS + j] + b.values[i * BINS + BINS - 1 - j]);
+
+    cr_assert_arr_eq(held.origins, a.origins, n * sizeof(Point));
+    cr_assert_arr_eq(detail.symmetric, a.values, n * BINS * sizeof(float));
+    cr_assert_arr_eq(detail.corners, corners.values, n * BINS * sizeof(float));
 }
 
 Test(registration, recovers_signed_translation_on_independent_blocks) {
@@ -395,4 +404,31 @@ Test(terrain, assigns_boundary_points_to_the_correct_copernicus_tile) {
     cr_assert_eq(b.x, 30);
     cr_assert_eq(b.y, 47);
     cr_assert_eq(c.x, 31);
+}
+
+Test(image, streaming_filters_preserve_in_place_results_at_edges) {
+    // Small images need reflected rows more than once. Larger ones wrap
+    // the working rows before the complete image has been read.
+    for (int h = 1; h <= 41; h += 4) {
+        Image original = image(29, h), out = image(29, h), copy = image(29, h);
+        size_t n = count_pixels(original);
+
+        for (size_t i = 0; i < n; i++)
+            original.p[i] = (float)((i * i + 17 * i) % 251);
+
+        for (int mode = 0; mode < 3; mode++) {
+            memcpy(copy.p, original.p, n * sizeof(float));
+            if (mode == 0) {
+                box_filter(original, out, 13);
+                box_filter(copy, copy, 13);
+            } else {
+                gaussian(original, out, 1.6, 0, mode == 2);
+                gaussian(copy, copy, 1.6, 0, mode == 2);
+            }
+
+            cr_assert_arr_eq(out.p, copy.p, n * sizeof(float));
+        }
+
+        rewind_work(NULL);
+    }
 }

@@ -58,7 +58,15 @@ void correlate20(float *restrict out, const float *restrict image, const float *
 
         double avg[3] = {0}, energy = 0;
         float centered[3][N * N];
-        double integral[4][P][P] = {0};
+        // Entries inside the border are all written by the first pass.
+        double integral[4][P][P];
+
+        for (int c = 0; c < 4; c++) {
+            memset(integral[c][0], 0, sizeof integral[c][0]);
+
+            for (int j = 1; j < P; j++)
+                integral[c][j][0] = 0;
+        }
 
         for (int c = 0; c < 3; c++) {
             const float *a = target + c * plane + y * w + x;
@@ -94,7 +102,7 @@ void correlate20(float *restrict out, const float *restrict image, const float *
                     sum += z;
                     sq += z * z;
                     integral[c][r + 1][s + 1] = sum + integral[c][r][s + 1];
-                    integral[3][r + 1][s + 1] += sq;
+                    integral[3][r + 1][s + 1] = c ? integral[3][r + 1][s + 1] + sq : sq;
                 }
             }
         }
@@ -155,7 +163,7 @@ void correlate20(float *restrict out, const float *restrict image, const float *
 
                     double z = norm > 0 && energy > 0 ? dot / sqrt(norm * energy) : 0;
 
-                    out[(size_t)block * R * R + (v + row) * R + u] = (float)fmax(-1, fmin(1, z));
+                    out[(size_t)block * R * R + (v + row) * R + u] = (float)clamp(z, -1., 1.);
                 }
             }
         }

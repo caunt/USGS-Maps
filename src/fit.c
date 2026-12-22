@@ -3,7 +3,7 @@
 
 static Costs fine_match(Image target, Image photo) {
     Costs a = correlate(target, photo, 10, BASIC, false, 10);
-    Costs b = correlate(target, photo, 10, FINE, false, 10);
+    Costs b = rescore(a, target, photo, FINE);
 
     for (size_t k = 0; k < area(a.w, a.h) * BINS; k++)
         a.values[k] = .35f * a.values[k] + .65f * b.values[k];
@@ -283,7 +283,7 @@ static Matches fine_offsets(const Frame *f, Image photo, bool combined) {
     Costs fine = correlate(reference, high, 5, CONTOUR, false, 20);
 
     if (combined) {
-        Costs medium = correlate(reference, high, 5, MEDIUM, false, 20);
+        Costs medium = rescore(fine, reference, high, MEDIUM);
 
         for (size_t i = 0; i < area(fine.w, fine.h) * BINS; i++)
             fine.values[i] = .5f * (fine.values[i] + medium.values[i]);

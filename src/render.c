@@ -10,7 +10,7 @@
 static Image read_window(const Sheet *s, double x, double y, double w, double h, int out_w, int out_h,
                          double sigma) {
     Image a = image(out_w, out_h);
-    GDALDatasetH ds = GDALOpen(s->path, GA_ReadOnly);
+    GDALDatasetH ds = GDALOpenShared(s->path, GA_ReadOnly);
 
     if (!ds)
         reject("cannot open %s", s->name);

@@ -33,20 +33,6 @@ Point lonlat(Point p) {
     return pt(p.x * 180. / WORLD, atan(sinh(p.y / EARTH)) * (180. / M_PI));
 }
 
-Point sample_grid(const Grid *g, Point p) {
-    if (!g->v)
-        return pt(0, 0);
-
-    double x = clamp((p.x - g->origin.x) / g->gap, 0, g->w - 1.000001);
-    double y = clamp((p.y - g->origin.y) / g->gap, 0, g->h - 1.000001);
-    int i = (int)x, j = (int)y;
-    double u = x - i, v = y - j;
-    const Point *a = g->v + (size_t)j * g->w + i, *b = a + g->w;
-    Point t = add(mul(a[0], (1 - u) * (1 - v)), mul(a[1], u * (1 - v)));
-
-    return add(add(t, mul(b[0], (1 - u) * v)), mul(b[1], u * v));
-}
-
 Point camera_point(const Camera *c, Point p) {
     p = add(p, sample_grid(&c->grid, p));
 

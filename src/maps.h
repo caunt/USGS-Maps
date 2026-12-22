@@ -136,6 +136,9 @@ static inline int parallelism(void) {
 }
 
 static inline double clamp(double x, double min, double max) {
+    if (x >= min && x <= max)
+        return x;
+
     return fmin(max, fmax(min, x));
 }
 
@@ -162,11 +165,24 @@ static inline Point project(Matrix a, Point p) {
     return pt((m[0] * p.x + m[1] * p.y + m[2]) * r, (m[3] * p.x + m[4] * p.y + m[5]) * r);
 }
 
+static inline Point sample_grid(const Grid *g, Point p) {
+    if (!g->v)
+        return pt(0, 0);
+
+    double x = clamp((p.x - g->origin.x) / g->gap, 0, g->w - 1.000001);
+    double y = clamp((p.y - g->origin.y) / g->gap, 0, g->h - 1.000001);
+    int i = (int)x, j = (int)y;
+    double u = x - i, v = y - j;
+    const Point *a = g->v + (size_t)j * g->w + i, *b = a + g->w;
+    Point t = add(mul(a[0], (1 - u) * (1 - v)), mul(a[1], u * (1 - v)));
+
+    return add(add(t, mul(b[0], (1 - u) * v)), mul(b[1], u * v));
+}
+
 Matrix compose(Matrix a, Matrix b);
 Matrix inverse(Matrix a);
 Point mercator(Point lonlat);
 Point lonlat(Point world);
-Point sample_grid(const Grid *g, Point p);
 Point negative(const Camera *c, Point world);
 Point scan_point(const Camera *c, Point xy);
 Point camera_point(const Camera *c, Point xy);

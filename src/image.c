@@ -113,6 +113,9 @@ Image reduce_image(Image src, int factor) {
 }
 
 static int reflect(int x, int w) {
+    if (x >= 0 && x < w)
+        return x;
+
     if (w < 2)
         return 0;
 
@@ -151,47 +154,50 @@ void gaussian(Image src, Image out, double sigma, int size, bool zero) {
         kernel[i] = (float)(kernel[i] / sum);
 
     int w = src.w, h = src.h;
-    Image tmp = image(w, h);
+    // Once a row leaves the vertical filter it can be overwritten, even
+    // when the input and output are the same image.
+    Image tmp = image(w, imin(h, 2 * r + 1));
     float *row = temporary((size_t)w + 2 * r, sizeof(float));
+    float *empty = zero ? temporary((size_t)w, sizeof(float)) : NULL;
+    int next = 0;
 
     for (int y = 0; y < h; y++) {
-        float *t = at(tmp, 0, y), *p = at(src, 0, y);
+        for (; next < h && next <= y + r; next++) {
+            float *t = at(tmp, 0, next % tmp.h), *p = at(src, 0, next);
 
-        memcpy(row + r, p, (size_t)w * sizeof(float));
-        if (!zero)
-            for (int k = 1; k <= r; k++) {
-                row[r - k] = p[reflect(-k, w)];
-                row[w - 1 + r + k] = p[reflect(w - 1 + k, w)];
+            memcpy(row + r, p, (size_t)w * sizeof(float));
+            if (!zero)
+                for (int k = 1; k <= r; k++) {
+                    row[r - k] = p[reflect(-k, w)];
+                    row[w - 1 + r + k] = p[reflect(w - 1 + k, w)];
+                }
+
+            for (int x = 0; x < w; x++)
+                t[x] = p[x] * kernel[0];
+
+            for (int j = 1; j <= r; j++) {
+                const float *a = row + r - j, *b = row + r + j;
+
+                for (int x = 0; x < w; x++)
+                    t[x] += (a[x] + b[x]) * kernel[j];
             }
+        }
+
+        float *t = at(out, 0, y), *p = at(tmp, 0, y % tmp.h);
 
         for (int x = 0; x < w; x++)
             t[x] = p[x] * kernel[0];
 
         for (int j = 1; j <= r; j++) {
-            float *a = row + r - j, *b = row + r + j;
+            const float *a = zero && y < j ? empty : at(tmp, 0, reflect(y - j, h) % tmp.h);
+            const float *b = zero && y + j >= h ? empty : at(tmp, 0, reflect(y + j, h) % tmp.h);
 
             for (int x = 0; x < w; x++)
                 t[x] += (a[x] + b[x]) * kernel[j];
         }
     }
 
-    memset(row, 0, (size_t)w * sizeof(float));
-
-    for (int y = 0; y < h; y++) {
-        float *t = at(out, 0, y), *p = at(tmp, 0, y);
-
-        for (int x = 0; x < w; x++)
-            t[x] = p[x] * kernel[0];
-
-        for (int j = 1; j <= r; j++) {
-            float *a = (zero && y < j) ? row : at(tmp, 0, reflect(y - j, h));
-            float *b = (zero && y + j >= h) ? row : at(tmp, 0, reflect(y + j, h));
-
-            for (int x = 0; x < w; x++)
-                t[x] += (a[x] + b[x]) * kernel[j];
-        }
-    }
-
+    discard(empty);
     discard(row);
     discard(tmp.p);
     discard(kernel);
@@ -199,33 +205,36 @@ void gaussian(Image src, Image out, double sigma, int size, bool zero) {
 
 void box_filter(Image src, Image dst, int size) {
     int w = src.w, h = src.h, r = size / 2;
-    Image tmp = image(w, h);
-
-    for (int y = 0; y < h; y++) {
-        float *p = at(src, 0, y), *q = at(tmp, 0, y);
-        double sum = 0;
-
-        for (int j = -r; j <= r; j++)
-            sum += p[reflect(j, w)];
-
-        for (int x = 0; x < w; x++) {
-            q[x] = (float)sum;
-            sum += (double)p[reflect(x + r + 1, w)] - p[reflect(x - r, w)];
-        }
-    }
-
+    Image tmp = image(w, imin(h, 2 * r + 2));
     double *totals = temporary((size_t)w, sizeof(double));
-
-    for (int j = -r; j <= r; j++) {
-        float *p = at(tmp, 0, reflect(j, h));
-
-        for (int x = 0; x < w; x++)
-            totals[x] += p[x];
-    }
+    int next = 0;
 
     for (int y = 0; y < h; y++) {
-        float *a = at(tmp, 0, reflect(y - r, h)), *b = at(tmp, 0, reflect(y + r + 1, h)),
-              *q = at(dst, 0, y);
+        for (; next < h && next <= y + r + 1; next++) {
+            const float *p = at(src, 0, next);
+            float *q = at(tmp, 0, next % tmp.h);
+            double sum = 0;
+
+            for (int j = -r; j <= r; j++)
+                sum += p[reflect(j, w)];
+
+            for (int x = 0; x < w; x++) {
+                q[x] = (float)sum;
+                sum += (double)p[reflect(x + r + 1, w)] - p[reflect(x - r, w)];
+            }
+        }
+
+        if (!y)
+            for (int j = -r; j <= r; j++) {
+                const float *p = at(tmp, 0, reflect(j, h) % tmp.h);
+
+                for (int x = 0; x < w; x++)
+                    totals[x] += p[x];
+            }
+
+        const float *a = at(tmp, 0, reflect(y - r, h) % tmp.h),
+                    *b = at(tmp, 0, reflect(y + r + 1, h) % tmp.h);
+        float *q = at(dst, 0, y);
 
         for (int x = 0; x < w; x++) {
             q[x] = (float)(totals[x] / (size * size));

@@ -76,6 +76,28 @@ static void level(Image src, Image out, double sigma, Descriptor mode, float gai
     rewind_work(mark);
 }
 
+static void emphasize(Image source, Image out, Descriptor mode) {
+    Image edge = channels(source.w, source.h);
+
+    level(source, edge, mode == CORNER ? .8 : .9, mode, 1);
+
+    for (int j = 0; j < 3; j++)
+        gaussian(channel(edge, j), channel(edge, j), mode == CORNER ? 2.1 : 2.4, 0, false);
+
+    size_t n = count_pixels(out);
+
+    for (size_t j = 0; j < n; j++) {
+        float strength = hypotf(edge.p[j], edge.p[j + n]);
+        float scale = mode == CORNER ? sqrtf(fmaxf(0, edge.p[j + 2 * n] - strength)) + .02f
+                                     : .3f + strength / (edge.p[j + 2 * n] + .02f);
+
+        for (int k = 0; k < 3; k++)
+            out.p[j + k * n] *= scale;
+    }
+
+    discard(edge.p);
+}
+
 static Image describe(Image source, Descriptor mode) {
     int w = source.w, h = source.h;
     Image out = channels(w, h);
@@ -96,25 +118,8 @@ static Image describe(Image source, Descriptor mode) {
                 a.p[j] -= coarse.p[j];
         }
 
-        if (mode != PRECISE) {
-            Image edge = channels(w, h);
-
-            level(source, edge, mode == CORNER ? .8 : .9, mode, 1);
-
-            for (int j = 0; j < 3; j++)
-                gaussian(channel(edge, j), channel(edge, j), mode == CORNER ? 2.1 : 2.4, 0, false);
-
-            size_t n = count_pixels(out);
-
-            for (size_t j = 0; j < n; j++) {
-                float strength = hypotf(edge.p[j], edge.p[j + n]);
-                float scale = mode == CORNER ? sqrtf(fmaxf(0, edge.p[j + 2 * n] - strength)) + .02f
-                                             : .3f + strength / (edge.p[j + 2 * n] + .02f);
-
-                for (int k = 0; k < 3; k++)
-                    out.p[j + k * n] *= scale;
-            }
-        }
+        if (mode != PRECISE)
+            emphasize(source, out, mode);
     } else {
         double sigma = mode == BASIC    ? 1.1
                        : mode == FINE   ? .68
@@ -247,11 +252,33 @@ Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held,
         reject("incompatible correlation grids");
 
     int n = 240 / pitch;
-    int cols = film.w / n, rows = film.h / n, edge = reach + 20;
-    // Keep the full support margin. Only the central 21 shifts per axis
-    // contribute to the fitted peak.
-    Costs c = {cols, rows, temporary(area(cols, rows) * BINS, sizeof(float)),
-               patch_grid(target, film, n, reach, held)};
+    Costs grid = {.w = film.w / n,
+                  .h = film.h / n,
+                  .patch = n,
+                  .reach = reach,
+                  .origins = patch_grid(target, film, n, reach, held)};
+
+    return rescore(grid, target, film, mode);
+}
+
+// Different descriptors on the same image pair have identical patch support,
+// including when the order of the two images is reversed.
+static Costs score_grid(Costs c, Image target, Image film, Descriptor mode, DetailScores *details) {
+    int n = c.patch, reach = c.reach, edge = reach + 20, cols = c.w, rows = c.h;
+    size_t total = area(cols, rows);
+
+    if (c.values) {
+        Point *copy = temporary(total, sizeof(Point));
+
+        memcpy(copy, c.origins, total * sizeof(Point));
+        c.origins = copy;
+    }
+
+    c.values = temporary(total * BINS, sizeof(float));
+    if (details) {
+        details->symmetric = temporary(total * BINS, sizeof(float));
+        details->corners = temporary(total * BINS, sizeof(float));
+    }
 
     enum { BATCH = 36 };
 
@@ -285,8 +312,8 @@ Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held,
                 continue;
 
             void *mark = checkpoint();
-            Image a = describe(crop(target, left, top, w, h), mode);
-            Image b = describe(crop(film, left, top, w, h), mode);
+            Image map = crop(target, left, top, w, h), scan = crop(film, left, top, w, h);
+            Image a = describe(map, mode), b = describe(scan, mode);
             float *values = temporary((size_t)BINS * hits, sizeof(float));
             if (n == 24 && reach == 10)
                 correlate20(values, b.p, a.p, h, w, xy, hits);
@@ -297,10 +324,36 @@ Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held,
                 memcpy(c.values + (size_t)positions[k] * BINS, values + (size_t)k * BINS,
                        BINS * sizeof(float));
 
+            if (details) {
+                // Score both directions and the corners before releasing the
+                // gradients. Each score uses the same reserved pixels.
+                correlate20(values, a.p, b.p, h, w, xy, hits);
+
+                for (int k = 0; k < hits; k++) {
+                    size_t base = (size_t)positions[k] * BINS;
+
+                    for (int u = 0; u < BINS; u++)
+                        details->symmetric[base + u] =
+                            .5f * (c.values[base + u] + values[k * BINS + BINS - 1 - u]);
+                }
+
+                emphasize(map, a, CORNER);
+                emphasize(scan, b, CORNER);
+                correlate20(values, b.p, a.p, h, w, xy, hits);
+
+                for (int k = 0; k < hits; k++)
+                    memcpy(details->corners + (size_t)positions[k] * BINS, values + (size_t)k * BINS,
+                           BINS * sizeof(float));
+            }
+
             rewind_work(mark);
         }
 
     return c;
+}
+
+Costs rescore(Costs grid, Image target, Image film, Descriptor mode) {
+    return score_grid(grid, target, film, mode, NULL);
 }
 
 void free_costs(Costs *c) {
@@ -309,24 +362,21 @@ void free_costs(Costs *c) {
     *c = (Costs){0};
 }
 
-Costs measure(Image target, Image film, bool held, Costs *precise) {
+Costs measure(Image target, Image film, bool held, DetailScores *details) {
     Costs a = correlate(target, film, 10, NARROW, held, 10);
-    Costs b = correlate(target, film, 10, WIDE, held, 10);
+    Costs b = rescore(a, target, film, WIDE);
     size_t n = area(a.w, a.h) * BINS;
 
     for (size_t i = 0; i < n; i++)
         a.values[i] = .25f * (a.values[i] + b.values[i]);
 
     free_costs(&b);
-    Costs d = correlate(target, film, 10, PRECISE, held, 10);
+    Costs d = score_grid(a, target, film, PRECISE, details);
 
     for (size_t i = 0; i < n; i++)
         a.values[i] += .5f * d.values[i];
 
-    if (precise)
-        *precise = d;
-    else
-        free_costs(&d);
+    free_costs(&d);
 
     return a;
 }
