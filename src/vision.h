@@ -124,6 +124,7 @@ Image elevation(const Frame *frame, int gap);
 Image read_sheet(const Sheet *s, Rect box, int w, int h);
 void join_sheets(Camera *camera);
 void locate(Frame *frame, Areas *areas);
+bool needs_finer_reference(Image map);
 void fit_window(Frame *frame, bool first);
 void refine(Frame *frame, Point *streets);
 void refine_skew(Frame *frame, Point *delta);

@@ -49,7 +49,9 @@ static Matches contours(const Frame *f, Image photo, Image *film, Image *target)
 static void refine_detail(Frame *f) {
     Grid *g = &f->camera.grid;
 
-    f->detail = esri(f, .5);
+    if (!f->detail.p)
+        f->detail = esri(f, .5);
+
     void *mark = checkpoint();
     Image photo = render(f, .5, true), film, target;
     Matches fine = contours(f, photo, &film, &target);
@@ -79,8 +81,56 @@ static void refine_detail(Frame *f) {
     rewind_work(mark);
 }
 
+// A complete search patch with its displacement halo fits in a pair
+// of 24-pixel blocks. Look for a 2.4 km neighbourhood with no complete
+// patch before fitting any camera parameters.
+bool needs_finer_reference(Image map) {
+    enum { SPAN = 2 * PATCH, SIDE_BLOCKS = 5 };
+
+    if (imin(map.w, map.h) < SPAN * SIDE_BLOCKS)
+        return false;
+
+    Image clear = image(map.w / SPAN, map.h / SPAN);
+
+    for (int j = 0; j < clear.h; j++)
+        for (int i = 0; i < clear.w; i++) {
+            int clipped = 0;
+
+            for (int v = 0; v < SPAN; v++) {
+                const float *row = at(map, i * SPAN, j * SPAN + v);
+
+                for (int u = 0; u < SPAN; u++)
+                    clipped += row[u] <= 1;
+            }
+
+            *at(clear, i, j) = clipped ? 0.f : 1.f;
+        }
+
+    box_filter(clear, clear, SIDE_BLOCKS);
+    bool gap = false;
+
+    for (int j = SIDE_BLOCKS / 2; j < clear.h - SIDE_BLOCKS / 2; j++)
+        for (int i = SIDE_BLOCKS / 2; i < clear.w - SIDE_BLOCKS / 2; i++)
+            if (*at(clear, i, j) == 0)
+                gap = true;
+
+    discard(clear.p);
+
+    return gap;
+}
+
 void fit_window(Frame *f, bool first) {
+    bool detailed = f->panorama && fmax(f->scale.x, f->scale.y) < 5;
+
     f->reference = esri(f, 1);
+    if (detailed && needs_finer_reference(f->reference)) {
+        // Use a single reference for the whole window. Downsample actual
+        // fine imagery without changing the pixel support or accuracy tests.
+        f->detail = esri(f, .5);
+        discard(f->reference.p);
+        f->reference = reduce_image(f->detail, 2);
+    }
+
     Image initial = render(f, 1, true);
 
     coarse(f, initial, f->reference, first);
@@ -107,7 +157,7 @@ void fit_window(Frame *f, bool first) {
         rewind_work(mark);
     }
 
-    if (f->panorama && fmax(f->scale.x, f->scale.y) < 5)
+    if (detailed)
         refine_detail(f);
 }
 

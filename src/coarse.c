@@ -2,7 +2,7 @@
 #include <string.h>
 
 typedef struct {
-    int w, h, n;
+    int w, h, n, candidates;
     double coefficients[22];
     Image heights;
 } Sweep;
@@ -41,8 +41,7 @@ static Point predict(const Sweep *s, Point p) {
     return add(p, move);
 }
 
-static Matches follow_strip(Sweep *s, Image target, Image film, int step) {
-    Image a = texture_band(target, step, true), b = texture_band(film, step, true);
+static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) {
     Matrix scale = resize_map(s->w, s->h, a.w, a.h), shrink = inverse(scale);
     Image aligned = image(a.w, a.h);
 
@@ -67,7 +66,7 @@ static Matches follow_strip(Sweep *s, Image target, Image film, int step) {
     if (pairs.n < 20)
         reject("too few independent strip landmarks");
 
-    if (step == 16) {
+    if (initial) {
         bool *mask = temporary((size_t)pairs.n, sizeof(bool));
         Matrix fit = identity();
 
@@ -145,6 +144,7 @@ static Matches follow_strip(Sweep *s, Image target, Image film, int step) {
         reject("inconsistent strip landmarks");
 
     log_line("Strip landmarks %d of %d", n, pairs.n);
+    s->candidates = pairs.n;
     pairs.n = n;
 
     return pairs;
@@ -194,8 +194,15 @@ void coarse(Frame *f, Image film, Image target, bool first) {
     if (f->panorama) {
         Sweep s = {.w = f->w, .h = f->h, .n = 8, .heights = elevation(f, GAP)};
 
-        for (int step = 16; step >= 2; step /= 2)
-            ties = follow_strip(&s, target, film, step);
+        for (int step = 16; step >= 2; step /= 2) {
+            Image a = texture_band(target, step, true), b = texture_band(film, step, true);
+
+            ties = follow_strip(&s, a, b, step, step == 16);
+            // If most patches disagreed, recenter at the fitted camera pose
+            // before reducing the search radius.
+            if (step == 16 && 2 * ties.n < s.candidates)
+                ties = follow_strip(&s, a, b, step, false);
+        }
 
         for (int y = 0; y < g.h; y++)
             for (int x = 0; x < g.w; x++)

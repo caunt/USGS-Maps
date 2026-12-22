@@ -262,3 +262,23 @@ Test(registration, retained_controls_belong_to_the_current_attempt) {
     cr_assert_str_eq(failure_reason(), "later check failed");
     cr_assert_null(checkpoint());
 }
+
+Test(registration, recognizes_missing_patch_support_before_fitting) {
+    Image map = image(384, 384);
+
+    for (size_t i = 0; i < count_pixels(map); i++)
+        map.p[i] = 84.f;
+
+    cr_assert_not(needs_finer_reference(map));
+    // An isolated dark patch still has plenty of nearby detail.
+    *at(map, 32, 32) = 0.f;
+    cr_assert_not(needs_finer_reference(map));
+
+    for (int j = 0; j < 5; j++)
+        for (int i = 0; i < 5; i++)
+            *at(map, 18 + i * 48, 18 + j * 48) = 1.f;
+
+    cr_assert(needs_finer_reference(map));
+    cr_assert_eq(*at(map, 18, 18), 1.f);
+    discard(map.p);
+}
