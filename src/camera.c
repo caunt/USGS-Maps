@@ -124,11 +124,12 @@ static double median(double *data, int n) {
 
 void smooth_points(Point *out, const double *samples, const intptr_t *ids, const double *d, size_t n,
                    int k, double radius) {
-    if (k < 1 || k > 48)
+    if (k < 1 || k > NEAREST_CONTROLS)
         return;
 
     const double widths[] = {3, 1, 0.45};
-    double x[48], y[48], wx[48] = {0}, wy[48] = {0}, space[48];
+    double x[NEAREST_CONTROLS], y[NEAREST_CONTROLS], wx[NEAREST_CONTROLS] = {0},
+                                                     wy[NEAREST_CONTROLS] = {0}, space[NEAREST_CONTROLS];
 
     for (size_t node = 0; node < n; node++, ids += k, d += k) {
         for (int i = 0; i < k; i++) {

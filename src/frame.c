@@ -284,5 +284,6 @@ void locate(Frame *f, Areas *areas) {
     if (!f->panorama && imin(f->w, f->h) > 7200)
         align_overview(f);
 
+    f->extent = (Bounds){f->origin.x, f->origin.y, f->origin.x + f->w, f->origin.y + f->h};
     log_line("%s footprint %dx%d with %d areas", f->film->id, f->w, f->h, areas->n);
 }

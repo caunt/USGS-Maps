@@ -16,6 +16,11 @@ struct Block {
 static _Thread_local Block *head;
 static _Thread_local jmp_buf failure;
 static _Thread_local bool working;
+static _Thread_local char reason[256];
+
+const char *failure_reason(void) {
+    return reason;
+}
 
 void *temporary(size_t count, size_t width) {
     if (!width || count > (SIZE_MAX - sizeof(Block)) / width)
@@ -72,13 +77,12 @@ _Noreturn void reject(const char *format, ...) {
     va_list args;
 
     va_start(args, format);
-    char why[256];
-
-    vsnprintf(why, sizeof why, format, args);
+    vsnprintf(reason, sizeof reason, format, args);
     va_end(args);
-    log_line("%s", why);
-    if (!working)
+    if (!working) {
+        log_line("%s", reason);
         abort();
+    }
 
     longjmp(failure, 1);
 }
@@ -88,6 +92,7 @@ bool attempt(void (*fn)(void *), void *context) {
         abort();
 
     working = true;
+    reason[0] = 0;
     volatile bool ok = false;
 
     if (setjmp(failure) == 0) {

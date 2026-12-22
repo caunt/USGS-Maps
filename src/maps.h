@@ -12,6 +12,7 @@
 #define WORLD (M_PI * EARTH)
 #define TILE 512
 #define MAX_SHEETS 120
+#define NEAREST_CONTROLS 48
 #define ESRI "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/"
 typedef struct json_object Json;
 
@@ -200,3 +201,5 @@ unsigned char *map_tile(const Camera *camera, int zoom, int x, int y, size_t *le
 Json *activity(void);
 
 bool file_hash(const char *path, const EVP_MD *hash, char hex[65]);
+
+const char *failure_reason(void);

@@ -312,7 +312,7 @@ Matches shifts(Image film, Image target, const Costs *c, double sigma, bool adap
         }
 
     if (m.n < 30)
-        reject("too few independent landmarks");
+        reject("too few independent landmarks (%d controls at %.1f)", m.n, sigma);
 
     if (peaks) {
         *peaks = temporary(area(m.n, BINS), sizeof(float));

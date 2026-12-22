@@ -214,7 +214,7 @@ static Matches match_band(Image a, Image b, int width, int height, Matrix model,
     return pairs;
 }
 
-Matches local_pose(Image ref, Image film, Matrix *pose) {
+Matches local_pose(const Frame *f, Image ref, Image film, Matrix *pose) {
     *pose = identity();
     if (imin(ref.w, ref.h) < 1800) {
         Matches ties = landmarks(ref, film, true);
@@ -235,17 +235,40 @@ Matches local_pose(Image ref, Image film, Matrix *pose) {
         return ties;
     }
 
-    Image target = training(ref, 1, 6), source = training(film, 1, 6);
+    // Landmarks near an exposure boundary may all lie on the same line.
+    // Include adjacent terrain in the camera measurement, at the 60 m
+    // sampling pitch. The finer measurements still cover the original core.
+    Frame view = *f;
+    const double margin = 2 * 72 * 4 * 6;
+
+    view.origin =
+        pt(fmax(f->extent.left, f->origin.x - margin), fmax(f->extent.top, f->origin.y - margin));
+    view.w = (int)(fmin(f->extent.right, f->origin.x + f->w + margin) - view.origin.x);
+    view.h = (int)(fmin(f->extent.bottom, f->origin.y + f->h + margin) - view.origin.y);
+    Image target, source;
+
+    if (view.w > f->w || view.h > f->h) {
+        Image photo = render(&view, 6, false), map = esri(&view, 6);
+
+        target = training(map, 6, 1);
+        source = training(photo, 6, 1);
+        discard(map.p);
+        discard(photo.p);
+    } else {
+        target = training(ref, 1, 6);
+        source = training(film, 1, 6);
+    }
+
     Matches current = {0};
 
     for (int step = 4; step >= 1; step--) {
         int samples = imin(10, imax(2, (imin(target.w, target.h) / step - 72) / 32));
 
-        current = match_band(band(target, step), band(source, step), ref.w, ref.h, *pose, samples);
+        current = match_band(band(target, step), band(source, step), view.w, view.h, *pose, samples);
         bool *mask = temporary((size_t)current.n, sizeof(bool));
 
         if (robust_fit(current, SIMILARITY, step * step * 6., 5000, pose, mask) < 15)
-            reject("inconsistent image landmarks");
+            reject("inconsistent image landmarks (scale %d, %d candidates)", step, current.n);
 
         int n = 0;
 
@@ -254,6 +277,16 @@ Matches local_pose(Image ref, Image film, Matrix *pose) {
                 current.a[n++] = current.a[i];
 
         current.n = n;
+    }
+
+    Point shift = sub(view.origin, f->origin);
+    Matrix move = {{1, 0, shift.x, 0, 1, shift.y, 0, 0, 1}};
+
+    *pose = compose(move, compose(*pose, inverse(move)));
+
+    for (int i = 0; i < current.n; i++) {
+        current.a[i].p = add(current.a[i].p, shift);
+        current.a[i].d = add(current.a[i].d, shift);
     }
 
     return current;

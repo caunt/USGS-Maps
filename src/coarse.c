@@ -206,7 +206,7 @@ void coarse(Frame *f, Image film, Image target, bool first) {
     } else {
         Matrix transform = identity();
 
-        ties = local_pose(target, film, &transform);
+        ties = local_pose(f, target, film, &transform);
         if (transform.v[0] < 0) {
             if (!first)
                 reject("inconsistent camera orientation");
@@ -214,7 +214,7 @@ void coarse(Frame *f, Image film, Image target, bool first) {
             c->flip = !c->flip;
             Image turned = render(f, 1, true);
 
-            ties = local_pose(target, turned, &transform);
+            ties = local_pose(f, target, turned, &transform);
         }
 
         if (transform.v[0] <= 0)

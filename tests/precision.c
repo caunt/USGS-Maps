@@ -192,3 +192,25 @@ Test(camera, elevated_black_level_does_not_hide_a_gate) {
     cr_assert(box.bottom >= 449 && box.bottom < 465);
     discard(a.p);
 }
+
+Test(camera, border_windows_keep_all_pixels_and_the_sampling_lattice) {
+    const int sizes[][2] = {{55896, 4752}, {60000, 4752}, {26160, 4464}, {7008, 7008}, {7200, 7200}};
+
+    for (size_t j = 0; j < sizeof sizes / sizeof sizes[0]; j++) {
+        int size = sizes[j][0], step = sizes[j][1];
+
+        for (int pos = 0; pos < size; pos += step) {
+            Rect window = fit_bounds(size, size, step, step, pos, pos);
+
+            cr_assert_eq(window.left % 144, 0);
+            cr_assert_eq(window.top % 144, 0);
+            cr_assert_geq(window.left, 0);
+            cr_assert_leq(window.right, size);
+            cr_assert_leq(window.left, imax(0, pos - 1152));
+            cr_assert_geq(window.right, imin(size, pos + step + 1152));
+            cr_assert_leq(window.right - window.left, 7200);
+            cr_assert_eq(window.left, window.top);
+            cr_assert_eq(window.right, window.bottom);
+        }
+    }
+}

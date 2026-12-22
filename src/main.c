@@ -41,7 +41,8 @@ static void *align_film(void *data) {
         release_map(m);
         if (!atomic_load(&app.stop)) {
             atomic_fetch_add(&app.failed, 1);
-            log_line("Failed %s in %.1f s", film->id, elapsed);
+            log_line("Failed %s in %.1f s | %s", film->id, elapsed,
+                     *failure_reason() ? failure_reason() : "incomplete publication checks");
         }
     }
 

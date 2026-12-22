@@ -71,6 +71,21 @@ static void copy_region(const Frame *f, const Frame *part, const Point *src, Poi
         memcpy(dst + y * g.w, src + (y0 + y) * f->camera.grid.w + x0, (size_t)g.w * sizeof(Point));
 }
 
+// When a margin would land outside the work image, put the spare
+// aperture on the opposite side. Origins stay on the 144-pixel lattice.
+static int start_at(int size, int step, int core) {
+    int space = imax(0, size - step - 2 * 1152);
+    int last = ((space + 143) / 144) * 144;
+
+    return imin(imax(0, core - 1152), last);
+}
+
+Rect fit_bounds(int w, int h, int sx, int sy, int x, int y) {
+    int left = start_at(w, sx, x), top = start_at(h, sy, y);
+
+    return (Rect){left, top, imin(w, left + sx + 2304), imin(h, top + sy + 2304)};
+}
+
 static Frame *fit_all(Frame *f, int *count, double *weights) {
     int sx = step_size(f->w), sy = step_size(f->h);
 
@@ -97,13 +112,13 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
             reject("stopped");
 
         int x = starts[i].x, y = starts[i].y, right = imin(f->w, x + sx), bottom = imin(f->h, y + sy);
-        int l = imax(0, x - 1152), t = imax(0, y - 1152);
+        Rect aperture = fit_bounds(f->w, f->h, sx, sy, x, y);
         Frame *part = parts + i;
 
         *part = *f;
-        part->origin = add(f->origin, pt(l, t));
-        part->w = imin(f->w, right + 1152) - l;
-        part->h = imin(f->h, bottom + 1152) - t;
+        part->origin = add(f->origin, pt(aperture.left, aperture.top));
+        part->w = aperture.right - aperture.left;
+        part->h = aperture.bottom - aperture.top;
         part->core =
             (Bounds){f->origin.x + x, f->origin.y + y, f->origin.x + right, f->origin.y + bottom};
         part->camera.grid = new_grid(part->w / GAP + 2, part->h / GAP + 2, part->origin, GAP);
@@ -189,6 +204,10 @@ typedef struct {
 
 static void solve(void *arg) {
     Run *run = arg;
+
+    if (!prepare(run->film, &run->map->camera))
+        reject("cannot open verified scan");
+
     Frame f = {.film = run->film, .camera = run->map->camera};
     Areas areas = {0};
 
@@ -224,7 +243,7 @@ Map *realign(Film *film) {
     Map *map = allocate(1, sizeof *map);
     Run run = {film, map};
 
-    if (!prepare(film, &map->camera) || !attempt(solve, &run)) {
+    if (!attempt(solve, &run)) {
         release_map(map);
 
         return NULL;

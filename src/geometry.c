@@ -338,8 +338,8 @@ Point *smooth_motion(const Matches *matches, const Grid *grid, double radius) {
 
     enum { BATCH = 512 };
 
-    Neighbour nb[48];
-    int k = imin(48, matches->n);
+    Neighbour nb[NEAREST_CONTROLS];
+    int k = imin(NEAREST_CONTROLS, matches->n);
     intptr_t *ids = temporary(area(BATCH, k), sizeof(intptr_t));
     double *d = temporary(area(BATCH, k), sizeof(double));
 
