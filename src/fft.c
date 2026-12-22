@@ -268,7 +268,8 @@ Matches patches(Image target, Image source, int stride, double support) {
 
     close_matcher(m);
     if (matches.n < 20)
-        reject("too few independent image landmarks");
+        reject("too few independent image landmarks (%d, %dx%d, step %d)", matches.n, target.w, target.h,
+               stride);
 
     return matches;
 }

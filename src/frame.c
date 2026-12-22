@@ -71,6 +71,19 @@ Bounds film_extent(const Camera *c) {
     return b;
 }
 
+void frame_axes(Frame *f) {
+    const Camera *c = &f->camera;
+
+    f->plane = c->axis;
+
+    for (int i = 0; i < 6; i++)
+        f->plane.v[i] *= 4;
+
+    f->plane.v[2] -= .5;
+    f->plane.v[5] -= .5;
+    f->ground = inverse(f->plane);
+}
+
 static void initial_model(Frame *f, Bounds box) {
     Point corners[4], center = {0}, axis = {0};
 
@@ -119,14 +132,7 @@ static void initial_model(Frame *f, Bounds box) {
 
     c->camera = identity();
     f->panorama = c->theta > .01;
-    f->plane = c->axis;
-
-    for (int i = 0; i < 6; i++)
-        f->plane.v[i] *= 4;
-
-    f->plane.v[2] -= .5;
-    f->plane.v[5] -= .5;
-    f->ground = inverse(f->plane);
+    frame_axes(f);
     f->scale = pt(40 * c->span.x / (box.right - box.left), 40 * c->span.y / (box.bottom - box.top));
 }
 
@@ -242,6 +248,24 @@ void locate(Frame *f, Areas *areas) {
     Bounds box = film_extent(c);
 
     initial_model(f, box);
+    if (!f->panorama) {
+        for (int i = 0; i < c->n; i++) {
+            Sheet *s = c->sheet + i;
+
+            if (imin(s->w, s->h) < 512)
+                continue;
+
+            Rect whole = {0, 0, s->w, s->h};
+            Image im = read_sheet(s, whole, s->w / 4, s->h / 4);
+
+            s->clip = gate_bounds(im, s->w, s->h, s->clip);
+            discard(im.p);
+        }
+
+        box = film_extent(c);
+        initial_model(f, box);
+    }
+
     scan_areas(f, box, areas);
     if (f->panorama) {
         double focal = !strcmp(f->film->dataset, "corona2") ? .61 : 1.52;

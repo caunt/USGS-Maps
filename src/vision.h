@@ -189,3 +189,6 @@ Matches local_pose(Image target, Image film, Matrix *pose);
 void image_checks(Frame *f, const Tree *controls, Evidence groups[3], Matches *streets);
 
 double residual(const Frame *f, Point p, Point q);
+Rect gate_bounds(Image im, int w, int h, Rect prior);
+void orient_axes(Frame *f, Matches *ties);
+void frame_axes(Frame *f);

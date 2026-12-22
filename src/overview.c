@@ -78,6 +78,17 @@ static Image band(Image a, int step) {
         valid.p[i] = a.p[i] > 1 ? 1.f : 0.f;
 
     Image weight = reduce_image(valid, step), signal = reduce_image(a, step);
+    // Match the spatial bandwidth of the scanned negative. Blur the
+    // training signal and its support together so holes have no contrast.
+    Image den = image(signal.w, signal.h);
+
+    gaussian(signal, signal, 1.1, 0, false);
+    gaussian(weight, den, 1.1, 0, false);
+
+    for (size_t k = 0; k < count_pixels(signal); k++)
+        signal.p[k] *= weight.p[k] / fmaxf(.001f, den.p[k]);
+
+    discard(den.p);
     Image result = normalized(signal, weight, 3, 5);
 
     discard(weight.p);
@@ -228,7 +239,9 @@ Matches local_pose(Image ref, Image film, Matrix *pose) {
     Matches current = {0};
 
     for (int step = 4; step >= 1; step--) {
-        current = match_band(band(target, step), band(source, step), ref.w, ref.h, *pose, 10);
+        int samples = imin(10, imax(2, (imin(target.w, target.h) / step - 72) / 32));
+
+        current = match_band(band(target, step), band(source, step), ref.w, ref.h, *pose, samples);
         bool *mask = temporary((size_t)current.n, sizeof(bool));
 
         if (robust_fit(current, SIMILARITY, step * step * 6., 5000, pose, mask) < 15)
@@ -405,6 +418,7 @@ void align_overview(Frame *f) {
                     (f->origin.y + pitch * .5) / 4, 0, 0, 1}};
 
     f->camera.camera = compose(axis, compose(pose, inverse(axis)));
+    orient_axes(f, &controls);
     model_bounds(f, film_extent(&f->camera));
     if (controls.n)
         f->camera.base = terrain_camera(f, controls);

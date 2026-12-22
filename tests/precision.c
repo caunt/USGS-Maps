@@ -129,3 +129,48 @@ Test(correlation, parallel_batches_match_the_serial_output) {
     free(serial);
     free(parallel);
 }
+
+Test(camera, finds_the_exposure_beyond_detached_scanner_text) {
+    Image im = image(980, 940);
+    Rect film = {44, 51, 949, 846};
+
+    for (int y = 0; y < im.h; y++) {
+        for (int x = 0; x < im.w; x++) {
+            bool photo = x >= film.left && x < film.right && y >= film.top && y < film.bottom;
+            bool logo = y > 879 && y < 930 && x < 274 && (x / 11) % 2;
+
+            *at(im, x, y) = photo ? 84.f : logo ? 255.f : 0.f;
+        }
+    }
+
+    Rect cropped = gate_bounds(im, im.w, im.h, (Rect){0, 0, im.w, im.h});
+
+    cr_assert_leq(cropped.left, film.left);
+    cr_assert_leq(cropped.top, film.top);
+    cr_assert_geq(cropped.right, film.right);
+    cr_assert_geq(cropped.bottom, film.bottom);
+    cr_assert_lt(cropped.bottom, 879);
+    discard(im.p);
+}
+
+Test(camera, work_axes_preserve_every_projected_position) {
+    Frame f = {0};
+
+    f.camera.span = pt(1500, 1330);
+    f.camera.theta = .0001;
+    f.camera.axis = identity();
+    f.camera.bounds[2] = 13477;
+    f.camera.bounds[3] = 16800;
+    f.camera.camera = (Matrix){{.15, -1.1, 1380, .91, .08, 28, .000009, -.00001, 1}};
+    frame_axes(&f);
+    Camera before = f.camera;
+    Matches controls = {0};
+
+    orient_axes(&f, &controls);
+
+    for (int j = 0; j <= 20; j++)
+        for (int i = 0; i <= 20; i++) {
+            Point p = pt(i * 75., j * 66.5);
+            cr_assert_lt(length(sub(negative(&before, p), negative(&f.camera, p))), 1e-7);
+        }
+}
