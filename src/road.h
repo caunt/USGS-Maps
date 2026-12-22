@@ -33,6 +33,7 @@ typedef struct {
 } Readings;
 
 Readings native_profiles(const Frame *f, RoadData *data, bool training);
+RoadTest *survey(const Frame *frame, Readings raw, const Matches *optical);
 void filter_rows(const float *src, float *out, int rows, int n, double sigma);
 
 typedef struct {

@@ -224,30 +224,10 @@ double residual(const Frame *f, Point p, Point q) {
            cosh(project(f->ground, p).y / EARTH);
 }
 
-static void evaluate(Frame *f, const bool *eligible, const float *quality, Costs c, Costs *sharp,
-                     Evidence *out, Matches *street) {
-    bool powered = out != NULL;
+static Shift *resolve(const bool *use, int count, const float *quality, Costs c, const Costs *sharp,
+                      bool powered) {
+    void *mark = checkpoint();
     size_t n = area(c.w, c.h);
-    bool *use = temporary(n, sizeof(bool));
-    int count = 0;
-
-    for (size_t i = 0; i < n; i++) {
-        if (!eligible[i])
-            continue;
-
-        const float *s = c.values + i * BINS;
-
-        for (int j = 0; j < BINS; j++)
-            if (s[j] > 0) {
-                use[i] = true;
-                count++;
-                break;
-            }
-    }
-
-    if (count < 30)
-        reject("too few independent image blocks");
-
     float *reliable = reliability(&c, use, quality);
     Shift *broad = estimate(&c, use, 12, reliable, powered, -1, NULL);
     Shift *left = estimate(&c, use, 3.4, NULL, powered, 0, NULL),
@@ -276,42 +256,83 @@ static void evaluate(Frame *f, const bool *eligible, const float *quality, Costs
                 broad[i] = narrow[i];
                 resolved++;
             }
-
-        discard(narrow);
-        discard(support);
     }
 
     if (resolved < 30)
         reject("insufficient independent matches");
 
-    for (size_t i = 0; i < n; i++)
-        if (use[i]) {
-            Point p = add(f->origin, add(c.origins[i], pt(11.5, 11.5)));
-            if (!inside(f->core, p))
-                continue;
+    rewind_keeping(mark, broad);
 
-            if (street) {
-                if (broad[i].ok)
-                    add_match(street, p, broad[i].d);
-            } else {
-                int k = out->count++;
-                out->p[k] = sensor(f, p);
-                out->xy[k] = p;
-                out->good[k] = broad[i].ok;
-                memcpy(out->score + (size_t)k * BINS, c.values + i * BINS, BINS * sizeof(float));
-                if (broad[i].ok) {
-                    Point observed = add(p, broad[i].d);
-                    out->observed[k] = sensor(f, observed);
-                    out->err[k] = residual(f, p, observed);
-                }
+    return broad;
+}
+
+static void evaluate(const Frame *f, const bool *eligible, const float *quality, Costs c,
+                     const Costs *sharp, Evidence *out, Matches streets[2]) {
+    size_t n = area(c.w, c.h);
+    bool *use = temporary(n, sizeof(bool));
+    int count = 0;
+
+    for (size_t i = 0; i < n; i++) {
+        if (!eligible[i])
+            continue;
+
+        const float *s = c.values + i * BINS;
+
+        for (int j = 0; j < BINS; j++)
+            if (s[j] > 0) {
+                use[i] = true;
+                count++;
+                break;
             }
+    }
+
+    if (count < 30)
+        reject("too few independent image blocks");
+
+    Shift *moves[2];
+
+    for (int pass = 0; pass < 2; pass++)
+        moves[pass] = resolve(use, count, quality, c, sharp, out != NULL);
+
+    for (size_t i = 0; i < n; i++) {
+        if (!use[i])
+            continue;
+
+        Point p = add(f->origin, add(c.origins[i], pt(11.5, 11.5)));
+
+        if (!inside(f->core, p))
+            continue;
+
+        int k = 0;
+
+        if (out) {
+            k = out->count++;
+            out->p[k] = sensor(f, p);
+            out->xy[k] = p;
+            memcpy(out->score + (size_t)k * BINS, c.values + i * BINS, BINS * sizeof(float));
         }
 
+        for (int pass = 0; pass < 2; pass++) {
+            Shift move = moves[pass][i];
+
+            if (!move.ok)
+                continue;
+
+            if (out) {
+                Observations *data = &out->pass[pass];
+                Point observed = add(p, move.d);
+
+                data->good[k] = true;
+                data->observed[k] = sensor(f, observed);
+                data->err[k] = residual(f, p, observed);
+            } else
+                add_match(&streets[pass], p, move.d);
+        }
+    }
+
     discard(use);
-    discard(reliable);
-    discard(broad);
-    discard(left);
-    discard(right);
+    discard(moves[0]);
+    discard(moves[1]);
 }
 
 static Costs score_buffer(Costs c) {
@@ -324,7 +345,23 @@ static float vote(float value) {
     return value * sqrtf(fabsf(value));
 }
 
-void image_checks(Frame *f, const Tree *controls, Evidence groups[3], Matches *streets) {
+Evidence new_evidence(size_t capacity) {
+    Evidence e = {.p = scratch_array(capacity, sizeof(Point)),
+                  .xy = scratch_array(capacity, sizeof(Point)),
+                  .score = scratch_array(capacity, BINS * sizeof(float))};
+
+    for (int pass = 0; pass < 2; pass++) {
+        Observations *data = &e.pass[pass];
+
+        data->observed = scratch_array(capacity, sizeof(Point));
+        data->err = scratch_array(capacity, sizeof(double));
+        data->good = temporary(capacity, sizeof(bool));
+    }
+
+    return e;
+}
+
+void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matches streets[2]) {
     Image film = render(f, 1, false), soft;
     Image target = optical_resolution(film, f->reference, &soft);
     Image strength = structure(film), corners = structure(target);

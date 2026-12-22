@@ -46,11 +46,16 @@ typedef struct {
 } Costs;
 
 typedef struct {
-    int count;
-    Point *p, *observed, *xy;
+    Point *observed;
     double *err;
-    float *score;
     bool *good;
+} Observations;
+
+typedef struct {
+    int count;
+    Point *p, *xy;
+    float *score;
+    Observations pass[2];
 } Evidence;
 
 typedef struct {
@@ -166,7 +171,6 @@ Image optical_resolution(Image film, Image reference, Image *softness);
 void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *result, RoadData *roads);
 RoadData *roads(const Frame *frame);
 Point *road_motion(const Frame *frame, RoadData *roads, bool fine);
-RoadTest *survey(const Frame *frame, RoadData *roads, const Matches *optical);
 bool check_streets(const RoadTest *test, Point center);
 void check_places(const Frame *frame, Map *map, const RoadTest *test, Scores *scores, int phase);
 void road_scores(RoadTest *test, Scores *s);
@@ -223,7 +227,8 @@ void coarse(Frame *f, Image film, Image target, bool first);
 void relief(Frame *f, Matches matches, float *scores, Point *motion);
 Matches local_pose(const Frame *f, Image target, Image film, Matrix *pose);
 
-void image_checks(Frame *f, const Tree *controls, Evidence groups[3], Matches *streets);
+Evidence new_evidence(size_t capacity);
+void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matches streets[2]);
 
 double residual(const Frame *f, Point p, Point q);
 int blank_margin(Image im, bool right);

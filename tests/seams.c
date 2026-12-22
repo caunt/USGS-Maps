@@ -188,6 +188,89 @@ Test(registration, native_correction_requires_independent_directions) {
     GDALDestroyDriverManager();
 }
 
+static void check_twice(void *arg) {
+    Frame *frame = arg;
+    Point control = {-500, -500};
+    Tree *controls = tree_build(&control, 1);
+    Matches streets[2] = {0};
+    Evidence groups[3];
+
+    frame->reference = render(frame, 1, false);
+
+    for (int j = 0; j < 3; j++)
+        groups[j] = new_evidence(area(frame->w / PATCH, frame->h / PATCH));
+
+    image_checks(frame, controls, groups, streets);
+    cr_assert_neq(streets[0].a, streets[1].a);
+
+    for (int pass = 0; pass < 2; pass++)
+        cr_assert_geq(streets[pass].n, 30);
+
+    for (int j = 0; j < 3; j++) {
+        Evidence *e = &groups[j];
+
+        cr_assert_neq(e->pass[0].good, e->pass[1].good);
+        cr_assert_neq(e->pass[0].observed, e->pass[1].observed);
+        cr_assert_neq(e->pass[0].err, e->pass[1].err);
+
+        for (int pass = 0; pass < 2; pass++) {
+            int matches = 0;
+
+            for (int i = 0; i < e->count; i++) {
+                cr_assert(reserved((int)e->xy[i].x / PATCH, (int)e->xy[i].y / PATCH));
+                if (e->pass[pass].good[i]) {
+                    cr_assert_lt(e->pass[pass].err[i], 1.);
+                    matches++;
+                }
+            }
+
+            cr_assert_geq(matches, 30);
+        }
+    }
+}
+
+Test(registration, both_passes_measure_the_held_out_blocks) {
+    enum { W = 576, H = 432 };
+
+    GDALAllRegister();
+    Sheet sheet = {
+        .path = "/vsimem/checks.tif", .w = W, .h = H, .clip = {0, 0, W, H}, .transform = identity()};
+    GDALDatasetH ds = GDALCreate(GDALGetDriverByName("GTiff"), sheet.path, W, H, 1, GDT_Byte, NULL);
+
+    cr_assert_not_null(ds);
+    unsigned state = 7;
+
+    for (int y = 0; y < H; y++) {
+        unsigned char row[W];
+
+        for (int x = 0; x < W; x++) {
+            state = 1664525U * state + 1013904223U;
+            row[x] = (unsigned char)(32 + (state >> 25));
+        }
+
+        cr_assert_eq(
+            GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Write, 0, y, W, 1, row, W, 1, GDT_Byte, 0, 0),
+            CE_None);
+    }
+
+    GDALClose(ds);
+    Frame frame = {.w = W,
+                   .h = H,
+                   .core = {0, 0, W, H},
+                   .scale = {10, 10},
+                   .ground = identity(),
+                   .camera = {.sheet = &sheet,
+                              .n = 1,
+                              .theta = .0001,
+                              .span = {W / 4, H / 4},
+                              .bounds = {-.5, -.5, W - .5, H - .5},
+                              .camera = identity()}};
+
+    cr_assert(attempt(check_twice, &frame), "%s", failure_reason());
+    VSIUnlink(sheet.path);
+    GDALDestroyDriverManager();
+}
+
 Test(registration, repeated_windows_preserve_fractional_crops_and_camera_updates) {
     // The fine scale is wider than a single film read. Shifting the camera
     // moves its crop without changing the original sheet or its resolution.

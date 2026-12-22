@@ -102,7 +102,7 @@ static bool local_peak(const Evidence *e, const Indices *group, Point *value) {
     return true;
 }
 
-static bool image_support(const Evidence *e, const int *valid, Indices region, Point center) {
+static bool image_support(const Observations *e, const int *valid, Indices region, Point center) {
     int n = region.n;
 
     if (n < 10)
@@ -137,8 +137,9 @@ static bool image_support(const Evidence *e, const int *valid, Indices region, P
     return spread && __builtin_popcount(quadrants) >= 3;
 }
 
-static void check_cells(const Frame *f, Areas areas, Evidence *e, const RoadTest *roads_data,
-                        Scores *scores) {
+static void check_cells(const Frame *f, Areas areas, const Evidence *e, int pass,
+                        const RoadTest *roads_data, Scores *scores) {
+    const Observations *data = &e->pass[pass];
     void *mark = checkpoint();
     Point *matches = temporary((size_t)e->count, sizeof(Point));
     int *index = temporary((size_t)e->count, sizeof(int));
@@ -146,10 +147,10 @@ static void check_cells(const Frame *f, Areas areas, Evidence *e, const RoadTest
     int n = 0;
 
     for (int i = 0; i < e->count; i++)
-        if (e->good[i]) {
+        if (data->good[i]) {
             index[n] = i;
-            matches[n] = e->observed[i];
-            errors[n++] = e->err[i];
+            matches[n] = data->observed[i];
+            errors[n++] = data->err[i];
         }
 
     if (n < 30)
@@ -163,7 +164,7 @@ static void check_cells(const Frame *f, Areas areas, Evidence *e, const RoadTest
         void *point = checkpoint();
         Point center = areas.centers[k];
         Indices nearby = around(observations, center, 2100);
-        bool picture = image_support(e, index, nearby, center);
+        bool picture = image_support(data, index, nearby, center);
         bool road = check_streets(roads_data, center);
 
         if (!picture && !road)
@@ -208,38 +209,32 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
         p[i] = f->controls.a[i].p;
 
     Tree *controls = tree_build(p, f->controls.n);
+    void *start = checkpoint();
+
+    // Both passes use the final camera and the same held-out pixels. Prepare
+    // the scores once per window, then estimate and check each pass separately.
+    Matches context[2] = {0};
+    Evidence evidence[3];
+
+    for (int j = 0; j < 3; j++)
+        evidence[j] = new_evidence(capacity);
+
+    for (int i = 0; i < count; i++) {
+        Frame *part = windows + i;
+
+        if (!part->reference.p)
+            part->reference = esri(part, 1.);
+
+        image_checks(part, controls, evidence, context);
+        discard(part->reference.p);
+        part->reference = (Image){0};
+    }
+
+    Readings profiles = native_profiles(f, lines, false);
 
     for (int pass = 0; pass < 2; pass++) {
         void *phase = checkpoint();
-        Matches context = {0};
-        Evidence evidence[3] = {0};
-
-        for (int j = 0; j < 3; j++) {
-            Evidence *e = evidence + j;
-
-            e->p = temporary(capacity, sizeof(Point));
-            e->xy = temporary(capacity, sizeof(Point));
-            e->observed = temporary(capacity, sizeof(Point));
-            e->err = temporary(capacity, sizeof(double));
-            e->score = temporary(capacity, BINS * sizeof(float));
-            e->good = temporary(capacity, sizeof(bool));
-        }
-
-        for (int i = 0; i < count; i++) {
-            Frame *part = windows + i;
-            bool reload = !part->reference.p;
-
-            if (reload)
-                part->reference = esri(part, 1.);
-
-            image_checks(part, controls, evidence, &context);
-            if (reload) {
-                discard(part->reference.p);
-                part->reference = (Image){0};
-            }
-        }
-
-        RoadTest *test = survey(f, lines, &context);
+        RoadTest *test = survey(f, profiles, &context[pass]);
         Scores *scores = result->checks + pass * 3;
 
         check_places(f, result, test, scores, pass);
@@ -247,7 +242,7 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
         for (int j = 0; j < 3; j++) {
             road_scores(test, scores + j);
             scores[j].supported = scores->supported;
-            check_cells(f, areas, evidence + j, test, scores + j);
+            check_cells(f, areas, evidence + j, pass, test, scores + j);
             if (scores[j].cells != areas.n)
                 reject("incomplete validation");
 
@@ -258,4 +253,6 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
 
         rewind_work(phase);
     }
+
+    rewind_work(start);
 }

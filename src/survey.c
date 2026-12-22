@@ -63,8 +63,7 @@ static Tree *match_tree(const Matches *m) {
     return tree_build(list, m->n);
 }
 
-RoadTest *survey(const Frame *f, RoadData *roads_data, const Matches *photography) {
-    Readings raw = native_profiles(f, roads_data, false);
+RoadTest *survey(const Frame *f, Readings raw, const Matches *photography) {
     int n = raw.measured;
     Reading *samples = temporary((size_t)n, sizeof(Reading));
     Point *all = temporary((size_t)raw.n, sizeof(Point)), *centers = temporary((size_t)n, sizeof(Point));
