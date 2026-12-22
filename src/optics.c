@@ -241,9 +241,9 @@ static void evaluate(Frame *f, Image film, Image target, const Tree *controls, C
 
     float *quality = quality_weights(film, target, &c, use);
     float *reliable = reliability(&c, use, quality);
-    Shift *broad = estimate(&c, use, 12, reliable, powered, -1);
-    Shift *left = estimate(&c, use, 3.4, NULL, powered, 0),
-          *right = estimate(&c, use, 3.4, NULL, powered, 1);
+    Shift *broad = estimate(&c, use, 12, reliable, powered, -1, NULL);
+    Shift *left = estimate(&c, use, 3.4, NULL, powered, 0, NULL),
+          *right = estimate(&c, use, 3.4, NULL, powered, 1, NULL);
     int resolved = 0;
 
     for (size_t i = 0; i < n; i++)
@@ -261,7 +261,7 @@ static void evaluate(Frame *f, Image film, Image target, const Tree *controls, C
 
     if (sharp && resolved < count) {
         float *support = reliability(sharp, use, quality);
-        Shift *narrow = estimate(sharp, use, 12, support, true, -1);
+        Shift *narrow = estimate(sharp, use, 12, support, true, -1, broad);
 
         for (size_t i = 0; i < n; i++)
             if (use[i] && !broad[i].ok && narrow[i].ok && length(sub(narrow[i].d, broad[i].d)) <= .35) {

@@ -91,12 +91,12 @@ static inline void accumulate(float *restrict dst, const float *restrict src, fl
 
 // Convolve all displacements with one spatial kernel. A row is scattered
 // once, then only real observations are gathered in the vertical pass.
-static float *pool(const Costs *c, const bool *use, const float *factors, const float *weights,
-                   int radius, int half, int bins) {
+static float *pool_rows(const Costs *c, const bool *use, const float *factors, const float *weights,
+                        int radius, int half, int bins) {
     int w = c->w, h = c->h;
     int workers = parallelism();
     size_t size = area(w, h) * bins;
-    float *out = temporary(size, sizeof(float)), *tmp = temporary(size, sizeof(float));
+    float *tmp = temporary(size, sizeof(float));
 
 #pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1 && bins > 1)
 
@@ -122,37 +122,47 @@ static float *pool(const Costs *c, const bool *use, const float *factors, const 
             }
         }
 
-#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1 && bins > 1)
+    return tmp;
+}
 
-    // Keep neighbouring vertical searches in the same cache lines.
-    for (int x = 0; x < w; x++)
-        for (int y = 0; y < h; y++) {
-            int i = y * w + x;
-            if (!use[i])
-                continue;
+// Each score vector is consumed immediately, before moving to the next patch.
+static inline void pool_column(const Costs *c, const float *tmp, const float *weights, int radius, int x,
+                               int y, int bins, float *restrict d) {
+    int w = c->w, h = c->h;
+    int j = imax(0, y - radius), end = imin(h, y + radius + 1);
+    size_t step = (size_t)w * bins;
 
-            int j = imax(0, y - radius), end = imin(h, y + radius + 1);
-            float *restrict d = out + (size_t)i * bins;
-            size_t step = (size_t)w * bins;
+    // Accumulate four terms per store, with the same rounding order.
+    for (; j + 3 < end; j += 4) {
+        const float *restrict a = tmp + ((size_t)j * w + x) * bins;
+        const float *r = weights + (j - y + radius);
 
-            // Accumulate four terms per store, with the same rounding order.
-            for (; j + 3 < end; j += 4) {
-                const float *restrict a = tmp + ((size_t)j * w + x) * bins;
-                const float *r = weights + (j - y + radius);
+        for (int b = 0; b < bins; b++) {
+            float v = d[b] + a[b] * r[0];
 
-                for (int b = 0; b < bins; b++) {
-                    float v = d[b] + a[b] * r[0];
-                    v += a[step + b] * r[1];
-                    v += a[2 * step + b] * r[2];
-                    d[b] = v + a[3 * step + b] * r[3];
-                }
-            }
+            v += a[step + b] * r[1];
+            v += a[2 * step + b] * r[2];
+            d[b] = v + a[3 * step + b] * r[3];
+        }
+    }
 
-            for (; j < end; j++)
-                accumulate(d, tmp + ((size_t)j * w + x) * bins, weights[j - y + radius], bins);
+    for (; j < end; j++)
+        accumulate(d, tmp + ((size_t)j * w + x) * bins, weights[j - y + radius], bins);
+}
+
+static float *pool_mass(const Costs *c, const bool *use, const float *factors, const float *weights,
+                        int radius, int half) {
+    float *out = temporary(area(c->w, c->h), sizeof(float));
+    float *rows = pool_rows(c, use, factors, weights, radius, half, 1);
+
+    for (int x = 0; x < c->w; x++)
+        for (int y = 0; y < c->h; y++) {
+            int i = y * c->w + x;
+            if (use[i])
+                pool_column(c, rows, weights, radius, x, y, 1, out + i);
         }
 
-    discard(tmp);
+    discard(rows);
 
     return out;
 }
@@ -166,12 +176,21 @@ float *reliability(const Costs *c, const bool *use, const float *quality) {
         double sigma = scales[pass];
         int r = (int)(sigma * 2.5 + .5);
         float *weights = kernel(sigma, r);
-        float *field = pool(c, use, NULL, weights, r, -1, BINS);
+        float *field = pool_rows(c, use, NULL, weights, r, -1, BINS);
         float center = weights[r] * weights[r];
 
-        for (size_t i = 0; i < n; i++)
-            if (use[i]) {
-                const float *a = c->values + i * BINS, *b = field + i * BINS;
+        int workers = parallelism();
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1)
+
+        for (int col = 0; col < c->w; col++)
+            for (int row = 0; row < c->h; row++) {
+                size_t i = (size_t)row * c->w + col;
+                if (!use[i])
+                    continue;
+
+                const float *a = c->values + i * BINS;
+                float b[BINS] = {0};
+                pool_column(c, field, weights, r, col, row, BINS, b);
                 double mx = 0, my = 0, xx = 0, yy = 0, xy = 0;
 
                 for (int j = 0; j < BINS; j++) {
@@ -236,37 +255,47 @@ Shift locate_peak(const float *v, double support, double effective) {
 }
 
 Shift *estimate(const Costs *c, const bool *use, double sigma, const float *reliable, bool powered,
-                int half) {
+                int half, const Shift *prior) {
     size_t n = area(c->w, c->h);
     Shift *out = temporary(n, sizeof(Shift));
     void *mark = checkpoint();
     int r = (int)(sigma * 2.5 + .5);
     float *weights = kernel(sigma, r);
-    float *support = pool(c, use, NULL, weights, r, half, 1);
+    float *support = pool_mass(c, use, NULL, weights, r, half);
     float *mass = support, *mass2 = NULL;
 
     if (reliable) {
-        mass = pool(c, use, reliable, weights, r, half, 1);
+        mass = pool_mass(c, use, reliable, weights, r, half);
         float *sq = temporary(n, sizeof(float));
 
         for (size_t i = 0; i < n; i++)
             sq[i] = reliable[i] * reliable[i];
 
-        mass2 = pool(c, use, sq, weights, r, half, 1);
+        mass2 = pool_mass(c, use, sq, weights, r, half);
     }
 
-    float *field = pool(c, use, reliable, weights, r, half, BINS);
+    // An extra estimate is only used where the previous one was ambiguous.
+    // Keep every input in the convolution, including already resolved neighbours.
+    float *field = pool_rows(c, use, reliable, weights, r, half, BINS);
+    int workers = parallelism();
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1)
 
-    for (size_t i = 0; i < n; i++)
-        if (use[i]) {
+    for (int x = 0; x < c->w; x++)
+        for (int y = 0; y < c->h; y++) {
+            size_t i = (size_t)y * c->w + x;
+            if (!use[i] || (prior && prior[i].ok))
+                continue;
+
             double effective = support[i] * 4 * M_PI * sigma * sigma;
             if (mass2)
                 effective *= mass[i] * mass[i] / fmax(1e-9, support[i] * mass2[i]);
 
-            float *v = field + i * BINS;
+            float v[BINS] = {0};
+            pool_column(c, field, weights, r, x, y, BINS, v);
+            float scale = fmaxf(1e-5f, mass[i]);
 
             for (int j = 0; j < BINS; j++) {
-                float a = v[j] / fmaxf(1e-5f, mass[i]);
+                float a = v[j] / scale;
                 if (powered)
                     a = copysignf(cbrtf(a * a), a);
 
@@ -285,11 +314,11 @@ Matches shifts(Image film, Image target, const Costs *c, double sigma, bool adap
     bool *use = training_mask(c);
     float *quality = quality_weights(film, target, c, use);
     float *weights = reliability(c, use, quality);
-    Shift *chosen = estimate(c, use, sigma, weights, false, -1);
+    Shift *chosen = estimate(c, use, sigma, weights, false, -1, NULL);
 
     if (adaptive)
         for (int pass = 0; pass < 2; pass++) {
-            Shift *extra = estimate(c, use, pass ? 5. : 3., weights, false, -1);
+            Shift *extra = estimate(c, use, pass ? 5. : 3., weights, false, -1, chosen);
 
             for (size_t i = 0; i < area(c->w, c->h); i++)
                 if (!chosen[i].ok)
@@ -302,8 +331,8 @@ Matches shifts(Image film, Image target, const Costs *c, double sigma, bool adap
     // ends of a large exposure. Resolve ambiguous peaks only when two
     // narrower, independently supported estimates agree to subpixel accuracy.
     if (sigma >= 12) {
-        Shift *mid = estimate(c, use, sigma * 2 / 3, weights, false, -1);
-        Shift *local = estimate(c, use, sigma / 2, weights, false, -1);
+        Shift *mid = estimate(c, use, sigma * 2 / 3, weights, false, -1, chosen);
+        Shift *local = estimate(c, use, sigma / 2, weights, false, -1, chosen);
 
         for (size_t i = 0; i < area(c->w, c->h); i++) {
             if (chosen[i].ok || !mid[i].ok || !local[i].ok)

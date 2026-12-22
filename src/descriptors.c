@@ -300,18 +300,11 @@ Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held,
 
 // Different descriptors on the same image pair have identical patch support,
 // including when the order of the two images is reversed.
-static Costs score_grid(Costs c, Image target, Image film, Descriptor mode, DetailScores *details) {
+void blend_scores(Costs c, Image target, Image film, Descriptor mode, float keep, float add_weight,
+                  DetailScores *details) {
     int n = c.patch, reach = c.reach, edge = reach + 20, cols = c.w, rows = c.h;
     size_t total = area(cols, rows);
 
-    if (c.values) {
-        Point *copy = temporary(total, sizeof(Point));
-
-        memcpy(copy, c.origins, total * sizeof(Point));
-        c.origins = copy;
-    }
-
-    c.values = temporary(total * BINS, sizeof(float));
     if (details) {
         details->symmetric = temporary(total * BINS, sizeof(float));
         details->corners = temporary(total * BINS, sizeof(float));
@@ -357,23 +350,35 @@ static Costs score_grid(Costs c, Image target, Image film, Descriptor mode, Deta
             else
                 correlation_fft(values, b.p, a.p, w, h, xy, hits, n - 4, SIDE / 2, 3);
 
-            for (int k = 0; k < hits; k++)
-                memcpy(c.values + (size_t)positions[k] * BINS, values + (size_t)k * BINS,
-                       BINS * sizeof(float));
+            float *reverse = NULL;
+            if (details) {
+                // Preserve the unblended precise scores for the two-way check.
+                reverse = scratch_array((size_t)BINS * hits, sizeof(float));
+                correlate20(reverse, a.p, b.p, h, w, xy, hits);
+            }
+
+            // Combine each tile while the new scores are still in cache.
+            for (int k = 0; k < hits; k++) {
+                size_t base = (size_t)positions[k] * BINS;
+                float *dst = c.values + base;
+                const float *src = values + (size_t)k * BINS;
+                if (details)
+                    for (int u = 0; u < BINS; u++)
+                        details->symmetric[base + u] = .5f * (src[u] + reverse[(k + 1) * BINS - 1 - u]);
+
+                if (keep == 0 && add_weight == 1)
+                    memcpy(dst, src, BINS * sizeof(float));
+                else if (keep == add_weight) {
+                    for (int u = 0; u < BINS; u++)
+                        dst[u] = keep * (dst[u] + src[u]);
+                } else {
+                    for (int u = 0; u < BINS; u++)
+                        dst[u] = keep * dst[u] + add_weight * src[u];
+                }
+            }
 
             if (details) {
-                // Score both directions and the corners before releasing the
-                // gradients. Each score uses the same reserved pixels.
-                correlate20(values, a.p, b.p, h, w, xy, hits);
-
-                for (int k = 0; k < hits; k++) {
-                    size_t base = (size_t)positions[k] * BINS;
-
-                    for (int u = 0; u < BINS; u++)
-                        details->symmetric[base + u] =
-                            .5f * (c.values[base + u] + values[k * BINS + BINS - 1 - u]);
-                }
-
+                discard(reverse);
                 emphasize(map, a, CORNER);
                 emphasize(scan, b, CORNER);
                 correlate20(values, b.p, a.p, h, w, xy, hits);
@@ -385,12 +390,22 @@ static Costs score_grid(Costs c, Image target, Image film, Descriptor mode, Deta
 
             rewind_work(mark);
         }
-
-    return c;
 }
 
 Costs rescore(Costs grid, Image target, Image film, Descriptor mode) {
-    return score_grid(grid, target, film, mode, NULL);
+    size_t total = area(grid.w, grid.h);
+
+    if (grid.values) {
+        Point *copy = scratch_array(total, sizeof(Point));
+
+        memcpy(copy, grid.origins, total * sizeof(Point));
+        grid.origins = copy;
+    }
+
+    grid.values = temporary(total * BINS, sizeof(float));
+    blend_scores(grid, target, film, mode, 0, 1, NULL);
+
+    return grid;
 }
 
 void free_costs(Costs *c) {
@@ -401,19 +416,9 @@ void free_costs(Costs *c) {
 
 Costs measure(Image target, Image film, bool held, DetailScores *details) {
     Costs a = correlate(target, film, 10, NARROW, held, 10);
-    Costs b = rescore(a, target, film, WIDE);
-    size_t n = area(a.w, a.h) * BINS;
 
-    for (size_t i = 0; i < n; i++)
-        a.values[i] = .25f * (a.values[i] + b.values[i]);
-
-    free_costs(&b);
-    Costs d = score_grid(a, target, film, PRECISE, details);
-
-    for (size_t i = 0; i < n; i++)
-        a.values[i] += .5f * d.values[i];
-
-    free_costs(&d);
+    blend_scores(a, target, film, WIDE, .25f, .25f, NULL);
+    blend_scores(a, target, film, PRECISE, 1.f, .5f, details);
 
     return a;
 }

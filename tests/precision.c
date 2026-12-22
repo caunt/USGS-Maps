@@ -110,8 +110,15 @@ static void shifted_image(void *unused) {
     Costs held = measure(reference, film, true, &detail);
     Costs a = correlate(reference, film, 10, PRECISE, true, 10);
     Costs b = correlate(film, reference, 10, PRECISE, true, 10);
+    Costs narrow = correlate(reference, film, 10, NARROW, true, 10);
+    Costs wide = correlate(reference, film, 10, WIDE, true, 10);
     Costs corners = correlate(reference, film, 10, CORNER, true, 10);
     size_t n = area(held.w, held.h);
+
+    for (size_t k = 0; k < n * BINS; k++)
+        narrow.values[k] = .25f * (narrow.values[k] + wide.values[k]) + .5f * a.values[k];
+
+    cr_assert_arr_eq(held.values, narrow.values, n * BINS * sizeof(float));
 
     for (size_t i = 0; i < n; i++)
         for (int j = 0; j < BINS; j++)
@@ -520,6 +527,41 @@ Test(image, strided_blur_uses_only_the_selected_tile) {
             cr_assert_arr_eq(direct.p, copy.p, count_pixels(tile) * sizeof(float));
         }
     }
+
+    rewind_work(NULL);
+}
+
+Test(registration, fallback_keeps_all_neighbours_in_the_estimate) {
+    enum { W = 15, H = 11, N = W * H };
+
+    Costs c = {.w = W, .h = H, .values = temporary(N * BINS, sizeof(float))};
+    bool use[N];
+    float quality[N];
+    Shift previous[N] = {0};
+
+    for (int i = 0; i < N; i++) {
+        use[i] = i % 11 != 0;
+        quality[i] = .5f + .03f * (float)(i % 9);
+        previous[i].ok = i % 4 != 0;
+
+        for (int j = 0; j < BINS; j++) {
+            int x = j % SIDE - SIDE / 2, y = j / SIDE - SIDE / 2;
+
+            c.values[i * BINS + j] = 1.f / (float)(1 + x * x + y * y) + .001f * (float)((j + i) % 17);
+        }
+    }
+
+    Shift *full = estimate(&c, use, 4., quality, true, -1, NULL);
+    Shift *extra = estimate(&c, use, 4., quality, true, -1, previous);
+
+    for (int i = 0; i < N; i++)
+        if (use[i] && !previous[i].ok) {
+            cr_assert_eq(full[i].ok, extra[i].ok);
+            cr_assert_eq(full[i].peak, extra[i].peak);
+            cr_assert_eq(full[i].separation, extra[i].separation);
+            cr_assert_eq(full[i].d.x, extra[i].d.x);
+            cr_assert_eq(full[i].d.y, extra[i].d.y);
+        }
 
     rewind_work(NULL);
 }

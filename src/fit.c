@@ -3,12 +3,8 @@
 
 static Costs fine_match(Image target, Image photo) {
     Costs a = correlate(target, photo, 10, BASIC, false, 10);
-    Costs b = rescore(a, target, photo, FINE);
 
-    for (size_t k = 0; k < area(a.w, a.h) * BINS; k++)
-        a.values[k] = .35f * a.values[k] + .65f * b.values[k];
-
-    free_costs(&b);
+    blend_scores(a, target, photo, FINE, .35f, .65f, NULL);
 
     return a;
 }
@@ -239,7 +235,7 @@ void refine(Frame *f, Point *streets) {
     bool *keep = training_mask(&c);
     float *quality = quality_weights(film, f->reference, &c, keep);
     float *weights = reliability(&c, keep, quality);
-    Shift *moves = estimate(&c, keep, 4., weights, false, -1);
+    Shift *moves = estimate(&c, keep, 4., weights, false, -1, NULL);
     Matches samples = {0};
 
     for (int y = 0; y < c.h; y++)
@@ -282,14 +278,8 @@ static Matches fine_offsets(const Frame *f, Image photo, bool combined) {
     Image reference = f->detail.p ? f->detail : esri(f, .5);
     Costs fine = correlate(reference, high, 5, CONTOUR, false, 20);
 
-    if (combined) {
-        Costs medium = rescore(fine, reference, high, MEDIUM);
-
-        for (size_t i = 0; i < area(fine.w, fine.h) * BINS; i++)
-            fine.values[i] = .5f * (fine.values[i] + medium.values[i]);
-
-        free_costs(&medium);
-    }
+    if (combined)
+        blend_scores(fine, reference, high, MEDIUM, .5f, .5f, NULL);
 
     Matches samples = shifts(photo, f->reference, &fine, 2.5, false, NULL);
 
