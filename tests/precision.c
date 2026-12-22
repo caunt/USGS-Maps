@@ -282,3 +282,39 @@ Test(registration, recognizes_missing_patch_support_before_fitting) {
     cr_assert_eq(*at(map, 18, 18), 1.f);
     discard(map.p);
 }
+
+Test(camera, long_sweep_models_opposite_edge_tilts_without_moving_controls) {
+    Frame f = {.origin = {12000, 240}, .w = 4000, .h = 2400, .extent = {0, 0, 28000, 2880}};
+    Camera *cam = &f.camera;
+
+    cam->span = pt(7000, 720);
+    cam->camera = identity();
+    cam->grid = new_grid(f.w / GAP + 2, f.h / GAP + 2, f.origin, GAP);
+    Grid g = cam->grid;
+    Point *observed = temporary(area(g.w, g.h), sizeof(Point));
+
+    for (int y = 0; y < g.h; y++)
+        for (int x = 0; x < g.w; x++) {
+            Point p = xy_at(&f, x * GAP, y * GAP, 1);
+            double u = (p.x + .5) / 4 - 3500, v = (p.y + .5) / 4 - 360;
+            double scale = 1. / (1 - .00007 * v);
+            Point sample_point = pt(3500 + (u + .02 * v) * scale, 360 + v * scale);
+            observed[y * g.w + x] = sub(mul(sample_point, 4), add(f.origin, pt(.5, .5)));
+        }
+
+    calibrate_sweep(&f, observed);
+
+    for (int y = 0; y < g.h; y++)
+        for (int x = 0; x < g.w; x++) {
+            cr_assert_lt(length(sub(observed[y * g.w + x], pt(x * GAP, y * GAP))), 1e-6);
+        }
+
+    for (int i = 0; i < 2; i++) {
+        double x = i * 7000.;
+        Point top = project(cam->camera, pt(x, 0)), bottom = project(cam->camera, pt(x, 720));
+
+        cr_assert_float_eq((bottom.x - top.x) / (bottom.y - top.y), .02 + .00007 * (x - 3500), 1e-9);
+    }
+
+    rewind_work(NULL);
+}

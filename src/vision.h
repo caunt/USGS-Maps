@@ -188,6 +188,7 @@ Shift locate_peak(const float *values, double support, double effective);
 bool *training_mask(const Costs *c);
 void smooth_coverage(Image source, Image dest, double sigma);
 
+void calibrate_sweep(Frame *f, Point *observed);
 void coarse(Frame *f, Image film, Image target, bool first);
 void relief(Frame *f, Matches matches, float *scores, Point *motion);
 Matches local_pose(const Frame *f, Image target, Image film, Matrix *pose);

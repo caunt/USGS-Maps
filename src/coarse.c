@@ -150,12 +150,13 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
     return pairs;
 }
 
-static void calibration(Frame *f, Point *observed) {
+void calibrate_sweep(Frame *f, Point *observed) {
     Camera *c = &f->camera;
     int w = c->grid.w, h = c->grid.h;
     Point center = add(f->origin, pt(.5, .5));
     double *drift = temporary((size_t)w, sizeof(double));
-    double max_slope = 0;
+    double max_slope = 0, sx = 0, sy = 0, xx = 0, xy = 0;
+    Point principal = mul(c->span, .5);
 
     for (int i = 0; i < w; i++) {
         Point top = observed[i], bottom = observed[(h - 1) * w + i];
@@ -165,13 +166,37 @@ static void calibration(Frame *f, Point *observed) {
               b = project(c->camera, mul(add(bottom, center), .25));
 
         drift[i] = (b.x - a.x) / (b.y - a.y);
+        // Intersect each measured column with the central sensor row.
+        double column = a.x - (a.y - principal.y) * drift[i] - principal.x;
+
+        sx += column;
+        sy += drift[i];
+        xx += column * column;
+        xy += column * drift[i];
     }
 
-    if (max_slope <= .198)
-        return;
+    double spread = xx - sx * sx / w;
+    double gradient = spread > 0 ? (xy - sx * sy / w) / spread : 0;
+    double width = f->extent.right - f->extent.left;
+    Matrix tilt;
 
-    double slope = percentile(drift, w, .5);
-    Matrix tilt = {{1, slope, -slope * c->span.y * .5, 0, 1, 0, 0, 0, 1}};
+    // On a long strip the columns can lean in opposite directions at the
+    // two ends. Fit one perspective transform before estimating local motion.
+    if (width > f->w && fabs(gradient) * width / 4 > .198 && fabs(gradient) * c->span.y < .198) {
+        double slope = (sy - gradient * sx) / w;
+        Matrix t = {{1, 0, principal.x, 0, 1, principal.y, 0, 0, 1}};
+        Matrix lens = {{1, slope, 0, 0, 1, 0, 0, -gradient, 1}};
+
+        tilt = compose(t, compose(lens, inverse(t)));
+    } else {
+        if (max_slope <= .198)
+            return;
+
+        double slope = percentile(drift, w, .5);
+
+        tilt = (Matrix){{1, slope, -slope * c->span.y * .5, 0, 1, 0, 0, 0, 1}};
+    }
+
     Matrix original = c->camera;
 
     c->camera = compose(tilt, c->camera);
@@ -209,7 +234,7 @@ void coarse(Frame *f, Image film, Image target, bool first) {
                 delta[y * g.w + x] = predict(&s, pt(x * GAP, y * GAP));
 
         if (first)
-            calibration(f, delta);
+            calibrate_sweep(f, delta);
     } else {
         Matrix transform = identity();
 
