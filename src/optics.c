@@ -169,8 +169,8 @@ static void balance(Costs cost, Image strength, bool streets) {
             for (int y = 0; y < SIDE; y++)
                 for (int x = 0; x < SIDE; x++) {
                     int u = x - j % SIDE, v = y - j / SIDE;
-                    if (u * u + v * v > 16)
-                        rival = fmax(rival, scores[y * SIDE + x]);
+                    if (scores[y * SIDE + x] > rival && u * u + v * v > 16)
+                        rival = scores[y * SIDE + x];
                 }
 
             double detail = clamp((scores[j] - rival) / .25, .2, 1);

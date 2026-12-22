@@ -124,15 +124,32 @@ static float *pool(const Costs *c, const bool *use, const float *factors, const 
 
 #pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1 && bins > 1)
 
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) {
+    // Keep neighbouring vertical searches in the same cache lines.
+    for (int x = 0; x < w; x++)
+        for (int y = 0; y < h; y++) {
             int i = y * w + x;
             if (!use[i])
                 continue;
 
-            for (int j = imax(0, y - radius); j <= imin(h - 1, y + radius); j++)
-                accumulate(out + (size_t)i * bins, tmp + ((size_t)j * w + x) * bins,
-                           weights[j - y + radius], bins);
+            int j = imax(0, y - radius), end = imin(h, y + radius + 1);
+            float *restrict d = out + (size_t)i * bins;
+            size_t step = (size_t)w * bins;
+
+            // Accumulate four terms per store, with the same rounding order.
+            for (; j + 3 < end; j += 4) {
+                const float *restrict a = tmp + ((size_t)j * w + x) * bins;
+                const float *r = weights + (j - y + radius);
+
+                for (int b = 0; b < bins; b++) {
+                    float v = d[b] + a[b] * r[0];
+                    v += a[step + b] * r[1];
+                    v += a[2 * step + b] * r[2];
+                    d[b] = v + a[3 * step + b] * r[3];
+                }
+            }
+
+            for (; j < end; j++)
+                accumulate(d, tmp + ((size_t)j * w + x) * bins, weights[j - y + radius], bins);
         }
 
     discard(tmp);
@@ -208,8 +225,8 @@ Shift locate_peak(const float *v, double support, double effective) {
 
     for (int j = 0; j < SIDE; j++)
         for (int i = 0; i < SIDE; i++)
-            if ((i - x) * (i - x) + (j - y) * (j - y) > 16)
-                rival = fmax(rival, v[j * SIDE + i]);
+            if (v[j * SIDE + i] > rival && (i - x) * (i - x) + (j - y) * (j - y) > 16)
+                rival = v[j * SIDE + i];
 
     double separation = peak - rival;
     bool ok = legal && fabs(u) < .98 && fabs(t) < .98 && det > 1e-7 && peak > .095 && separation > .03 &&
