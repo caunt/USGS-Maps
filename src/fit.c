@@ -13,7 +13,7 @@ static Costs fine_match(Image target, Image photo) {
     return a;
 }
 
-static Point *proximity(const Matches *m, const Grid *g, double *distances) {
+static void proximity(const Matches *m, const Grid *g, double *distances) {
     Point *p = temporary((size_t)m->n, sizeof(Point));
 
     for (int k = 0; k < m->n; k++)
@@ -31,8 +31,7 @@ static Point *proximity(const Matches *m, const Grid *g, double *distances) {
         }
 
     discard(index);
-
-    return p;
+    discard(p);
 }
 
 static Matches contours(const Frame *f, Image photo, Image *film, Image *target) {
@@ -322,6 +321,28 @@ void refine_roads(Frame *f, Point *delta) {
     rewind_work(mark);
 }
 
+typedef struct {
+    int first, last;
+} Span;
+
+static Span photo_span(const float *line, int length_px, int stride) {
+    int first = 0, last = length_px - 1;
+
+    while (first < length_px && line[first * stride] <= 1)
+        first++;
+
+    while (last >= 0 && line[last * stride] <= 1)
+        last--;
+
+    return first <= last ? (Span){first, last} : (Span){0, length_px - 1};
+}
+
+static double boundary_weight(Span span, int position, double radius) {
+    double d = fmax(0., fmin(position - span.first, span.last - position)) / radius;
+
+    return exp(-.5 * d * d);
+}
+
 void refine_skew(Frame *f, Point *delta) {
     Grid *g = &f->camera.grid;
     void *mark = checkpoint();
@@ -332,29 +353,33 @@ void refine_skew(Frame *f, Point *delta) {
     for (int i = 0; i < samples.n; i++)
         samples.a[i].d = mul(samples.a[i].d, 5);
 
-    Point *motion = smooth_motion(&samples, g, 52.);
+    const double radius = 52.;
+    Point *motion = smooth_motion(&samples, g, radius);
+    double *distance = temporary(area(g->w, g->h), sizeof(double));
+    Span *columns = temporary((size_t)g->w, sizeof(Span));
 
-    for (int j = 0; j < g->h; j++) {
-        float *row = at(photo, 0, imin(photo.h - 1, j * GAP));
-        int left = 0, right = photo.w - 1;
+    proximity(&samples, g, distance);
 
-        while (left < photo.w && row[left] <= 1)
-            left++;
+    for (int x = 0; x < g->w; x++)
+        columns[x] = photo_span(at(photo, imin(photo.w - 1, x * GAP), 0), photo.h, photo.w);
 
-        while (right >= 0 && row[right] <= 1)
-            right--;
+    for (int y = 0; y < g->h; y++) {
+        Span row = photo_span(at(photo, 0, imin(photo.h - 1, y * GAP)), photo.w, 1);
 
-        if (left > right) {
-            left = 0;
-            right = photo.w - 1;
-        }
+        for (int x = 0; x < g->w; x++) {
+            int k = y * g->w + x;
+            Point wide = mul(across[k], 10.);
+            double end_weight = boundary_weight(row, x * GAP, 6 * PATCH);
 
-        for (int i = 0; i < g->w; i++) {
-            int k = j * g->w + i;
-            double d = fmax(0., fmin(i * GAP - left, right - i * GAP)) / (6 * PATCH);
+            motion[k].x += end_weight * (wide.x - motion[k].x);
 
-            motion[k].x += exp(-.5 * d * d) * (10 * across[k].x - motion[k].x);
-            delta[k] = bound(motion[k], 7.);
+            // Close to the film edge the nearest fine match may be well
+            // outside its smoothing radius. Use the wider measurement there.
+            double missing = 1. - 1. / (1. + pow(distance[k] / radius, 4));
+            double edge = boundary_weight(columns[x], y * GAP, 7 * PATCH);
+            Point d = add(motion[k], mul(sub(wide, motion[k]), missing * edge));
+
+            delta[k] = bound(d, 7.);
         }
     }
 
