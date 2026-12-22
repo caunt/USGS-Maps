@@ -356,3 +356,31 @@ Test(camera, fits_measured_aperture_on_the_same_lattice) {
     cr_assert_eq(f.origin.y, -144);
     discard(g.v);
 }
+
+Test(correlation, narrow_fft_reproduces_every_used_shift) {
+    enum { W = 96, M = 41 };
+
+    float *a = temporary(3 * W * W, sizeof(float)), *b = temporary(3 * W * W, sizeof(float));
+    unsigned state = 3;
+
+    for (int i = 0; i < 3 * W * W; i++) {
+        state = 1664525U * state + 1013904223U;
+        a[i] = (float)(state >> 8) / 16777216.f;
+    }
+
+    for (int i = 0; i < 3 * W * W; i++)
+        b[i] = a[(i + 5 * W - 7) % (3 * W * W)];
+
+    float wide[M * M], compact[BINS];
+    const int center[] = {26, 26};
+
+    correlation_fft(wide, a, b, W, W, center, 1, 44, M / 2, 3);
+    correlation_fft(compact, a, b, W, W, center, 1, 44, SIDE / 2, 3);
+
+    for (int i = 0; i < SIDE; i++)
+        for (int j = 0; j < SIDE; j++)
+            cr_assert_float_eq(compact[i * SIDE + j], wide[(i + 10) * M + j + 10], 1e-5);
+
+    cr_assert_gt(compact[CENTER + 5 * SIDE - 7], .9999f);
+    rewind_work(NULL);
+}

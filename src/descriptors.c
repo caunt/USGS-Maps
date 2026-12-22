@@ -246,9 +246,10 @@ Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held,
         (reach != 10 && reach != 20))
         reject("incompatible correlation grids");
 
-    int n = 240 / pitch, side = reach * 2 + 1;
+    int n = 240 / pitch;
     int cols = film.w / n, rows = film.h / n, edge = reach + 20;
-    // The finer sweep correction has a full search margin and fits the central 21 bins.
+    // Keep the full support margin. Only the central 21 shifts per axis
+    // contribute to the fitted peak.
     Costs c = {cols, rows, temporary(area(cols, rows) * BINS, sizeof(float)),
                patch_grid(target, film, n, reach, held)};
 
@@ -286,22 +287,15 @@ Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held,
             void *mark = checkpoint();
             Image a = describe(crop(target, left, top, w, h), mode);
             Image b = describe(crop(film, left, top, w, h), mode);
-            float *values = temporary(area(side, side) * hits, sizeof(float));
+            float *values = temporary((size_t)BINS * hits, sizeof(float));
             if (n == 24 && reach == 10)
                 correlate20(values, b.p, a.p, h, w, xy, hits);
             else
-                correlation_fft(values, b.p, a.p, w, h, xy, hits, n - 4, reach, 3);
+                correlation_fft(values, b.p, a.p, w, h, xy, hits, n - 4, SIDE / 2, 3);
 
-            for (int k = 0; k < hits; k++) {
-                float *dst = c.values + (size_t)positions[k] * BINS;
-                const float *src = values + (size_t)k * side * side;
-                if (side == SIDE)
-                    memcpy(dst, src, BINS * sizeof(float));
-                else
-                    for (int y = 0; y < SIDE; y++)
-                        memcpy(dst + y * SIDE, src + (y + reach - 10) * side + reach - 10,
-                               SIDE * sizeof(float));
-            }
+            for (int k = 0; k < hits; k++)
+                memcpy(c.values + (size_t)positions[k] * BINS, values + (size_t)k * BINS,
+                       BINS * sizeof(float));
 
             rewind_work(mark);
         }
