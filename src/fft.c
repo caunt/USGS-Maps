@@ -122,39 +122,45 @@ void matcher_scores(Matcher *m, const float *source, int w, int h, int pitch, si
     if (w > m->w || h > m->h || w <= 0 || h <= 0)
         reject("template exceeds source image");
 
-    double mean[3] = {0}, energy = 0, count = (double)w * h;
-
-    memset(m->product, 0, m->bins * sizeof(fftwf_complex));
+    double energy = 0, count = (double)w * h;
 
     for (int c = 0; c < m->c; c++) {
         memset(m->signal, 0, m->size * sizeof(float));
-        double sum = 0;
+        if (normalized) {
+            double sum = 0;
 
-        for (int y = 0; y < h; y++) {
-            const float *row = source + c * plane + y * pitch;
+            for (int y = 0; y < h; y++) {
+                const float *row = source + c * plane + y * pitch;
 
-            for (int x = 0; x < w; x++) {
-                double v = row[x];
+                for (int x = 0; x < w; x++) {
+                    double v = row[x];
 
-                energy += v * v;
-                sum += v;
+                    energy += v * v;
+                    sum += v;
+                }
             }
+
+            double mean = sum / count;
+
+            energy -= sum * mean;
+
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                    m->signal[y * m->columns + x] = (float)(source[c * plane + y * pitch + x] - mean);
+        } else {
+            for (int y = 0; y < h; y++)
+                memcpy(m->signal + y * m->columns, source + c * plane + y * pitch, w * sizeof(float));
         }
-
-        mean[c] = normalized ? sum / count : 0;
-        energy -= sum * mean[c];
-
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++)
-                m->signal[y * m->columns + x] = (float)(source[c * plane + y * pitch + x] - mean[c]);
 
         fftwf_execute(m->forward);
 
         for (size_t i = 0; i < m->bins; i++) {
             float *a = m->search[c * m->bins + i], *b = m->pattern[i];
 
-            m->product[i][0] += a[0] * b[0] + a[1] * b[1];
-            m->product[i][1] += a[1] * b[0] - a[0] * b[1];
+            float real = a[0] * b[0] + a[1] * b[1], imag = a[1] * b[0] - a[0] * b[1];
+
+            m->product[i][0] = (c ? m->product[i][0] : 0.f) + real;
+            m->product[i][1] = (c ? m->product[i][1] : 0.f) + imag;
         }
     }
 

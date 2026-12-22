@@ -42,6 +42,27 @@ Test(correlation, assembly_matches_fft) {
     cr_assert_gt(fast[CENTER - 5 * SIDE + 3], .9999);
 }
 
+Test(correlation, empty_windows_clear_every_shift) {
+    enum { WIDTH = 40 };
+
+    float pattern[3 * WIDTH * WIDTH], zero[3 * WIDTH * WIDTH] = {0}, scores[BINS];
+    const int center[] = {10, 10};
+
+    for (int i = 0; i < 3 * WIDTH * WIDTH; i++)
+        pattern[i] = (float)(i % 17);
+
+    for (int direction = 0; direction < 2; direction++) {
+        for (int i = 0; i < BINS; i++)
+            scores[i] = 1;
+
+        correlate20(scores, direction ? pattern : zero, direction ? zero : pattern, WIDTH, WIDTH, center,
+                    1);
+
+        for (int i = 0; i < BINS; i++)
+            cr_assert_eq(scores[i], 0);
+    }
+}
+
 static void check(void *p) {
     limits(p, 10, "synthetic");
 }

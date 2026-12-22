@@ -90,7 +90,7 @@ void correlate20(float *restrict out, const float *restrict image, const float *
             continue;
 
         double avg[3] = {0}, energy = 0;
-        float centered[3][N * N];
+        float centered[3][N * (N + 4)];
         // Entries inside the border are all written by the first pass.
         double integral[4][P][P];
 
@@ -103,8 +103,11 @@ void correlate20(float *restrict out, const float *restrict image, const float *
 
         for (int c = 0; c < 3; c++) {
             const float *a = target + c * plane + y * w + x;
-            const float *b = image + c * plane + (y - k) * w + x - k;
             double total = 0;
+
+            // Zero padding lets all three shifts use the same branch-free loop.
+            memset(centered[c], 0, 2 * N * sizeof(float));
+            memset(centered[c] + (N + 2) * N, 0, 2 * N * sizeof(float));
 
             for (int r = 0; r < N; r++)
                 for (int s = 0; s < N; s++) {
@@ -120,29 +123,35 @@ void correlate20(float *restrict out, const float *restrict image, const float *
             for (int r = 0; r < N; r++)
                 for (int u = 0; u < N; u++) {
                     float f = (float)(a[r * w + u] - mean);
-                    centered[c][r * N + u] = f;
+                    centered[c][(r + 2) * N + u] = f;
                     avg[c] += f;
                 }
 
             avg[c] /= (N * N);
+        }
 
-            for (int r = 0; r < WIN; r++) {
-                double sum = 0, sq = 0;
+        for (int r = 0; r < WIN; r++) {
+            const float *row = image + (y - k + r) * w + x - k;
+            double sum[3] = {0}, square[3] = {0};
 
-                for (int s = 0; s < WIN; s++) {
-                    double z = b[r * w + s];
+            for (int u = 0; u < WIN; u++) {
+                for (int c = 0; c < 3; c++) {
+                    double z = row[c * plane + u];
 
-                    sum += z;
-                    sq += z * z;
-                    integral[c][r + 1][s + 1] = sum + integral[c][r][s + 1];
-                    integral[3][r + 1][s + 1] = c ? integral[3][r + 1][s + 1] + sq : sq;
+                    sum[c] += z;
+                    square[c] += z * z;
+                    integral[c][r + 1][u + 1] = sum[c] + integral[c][r][u + 1];
                 }
+
+                integral[3][r + 1][u + 1] = square[0] + square[1] + square[2] + integral[3][r][u + 1];
             }
         }
 
-        for (int r = 0; r < WIN; r++)
-            for (int s = 0; s < WIN; s++)
-                integral[3][r + 1][s + 1] += integral[3][r][s + 1];
+        // Neither zero variance nor an all-zero search can produce a match.
+        if (energy <= 0 || integral[3][WIN][WIN] == 0) {
+            memset(out + (size_t)block * R * R, 0, R * R * sizeof(float));
+            continue;
+        }
 
         for (int v = 0; v < R; v += 3) {
             // Image row r contributes to template rows r, r-1 and r-2.
@@ -155,14 +164,9 @@ void correlate20(float *restrict out, const float *restrict image, const float *
                 for (int r = 0; r < N + 2; r++)
                     for (int u = 0; u < N; u++) {
                         SampleRow line = load_row(base + r * w + u);
-                        if (r < N)
-                            first = update(first, line, centered[c][r * N + u]);
-
-                        if (r > 0 && r <= N)
-                            middle = update(middle, line, centered[c][(r - 1) * N + u]);
-
-                        if (r > 1)
-                            last = update(last, line, centered[c][(r - 2) * N + u]);
+                        first = update(first, line, centered[c][(r + 2) * N + u]);
+                        middle = update(middle, line, centered[c][(r + 1) * N + u]);
+                        last = update(last, line, centered[c][r * N + u]);
                     }
             }
 
@@ -173,6 +177,8 @@ void correlate20(float *restrict out, const float *restrict image, const float *
 
                 for (int l = 0; l < PACKS; l++)
                     memcpy(acc + start(l), &accums[row].pack[l], sizeof(Lane));
+
+#pragma omp simd
 
                 for (int u = 0; u < R; u++) {
                     double norm = 0, dot = acc[u];
@@ -190,7 +196,8 @@ void correlate20(float *restrict out, const float *restrict image, const float *
 
                     double z = norm > 0 && energy > 0 ? dot / sqrt(norm * energy) : 0;
 
-                    out[(size_t)block * R * R + (v + row) * R + u] = (float)clamp(z, -1., 1.);
+                    out[(size_t)block * R * R + (v + row) * R + u] =
+                        (float)(z >= -1 ? (z <= 1 ? z : 1) : -1);
                 }
             }
         }
