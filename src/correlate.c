@@ -29,17 +29,9 @@ typedef float Lane __attribute__((vector_size(32)));
 static inline Lane read_lane(const float *p) {
     Lane x;
 
-    __asm__("vmovups %1, %0" : "=x"(x) : "m"(*(const float(*)[8])p));
+    __asm__ volatile("vmovups %1, %0" : "=x"(x) : "m"(*(const float(*)[8])p));
 
     return x;
-}
-
-static inline Lane dot(Lane sum, Lane x, float a) {
-    Lane v = (Lane){a, a, a, a, a, a, a, a};
-
-    __asm__("vfmadd231ps %1, %2, %0" : "+x"(sum) : "x"(x), "x"(v));
-
-    return sum;
 }
 #else
 #error "Build on an AArch64 or x86 AVX2/FMA CPU with native optimizations"
@@ -66,13 +58,56 @@ static inline SampleRow load_row(const float *p) {
     return result;
 }
 
-static inline SampleRow update(SampleRow old, SampleRow line, float a) {
+// Issue one broadcast per coefficient. Keeping the three row sums in
+// separate fields lets the compiler retain the accumulators in registers.
+static inline SampleRow update(SampleRow old, SampleRow line, const float *a) {
+#if defined(__AVX2__)
+    Lane coefficient;
+
+    __asm__ volatile("vbroadcastss %1, %0" : "=x"(coefficient) : "m"(*a));
+#endif
+
 #pragma GCC unroll 8
 
-    for (int i = 0; i < PACKS; i++)
-        old.pack[i] = dot(old.pack[i], line.pack[i], a);
+    for (int i = 0; i < PACKS; i++) {
+#if defined(__AVX2__)
+        __asm__ volatile("vfmadd231ps %1, %2, %0"
+                         : "+x"(old.pack[i])
+                         : "x"(line.pack[i]), "x"(coefficient));
+#else
+        old.pack[i] = dot(old.pack[i], line.pack[i], *a);
+#endif
+    }
 
     return old;
+}
+
+// An image row contributes to one, two or three displacement rows.
+// Outside the template support there is no coefficient to multiply.
+typedef struct {
+    SampleRow first, middle, last;
+} Rows;
+
+static inline __attribute__((always_inline)) Rows accumulate_rows(Rows sums, const float *pixels,
+                                                                  const float *first,
+                                                                  const float *middle,
+                                                                  const float *last) {
+#pragma GCC unroll 20
+
+    for (int u = 0; u < N; u++) {
+        SampleRow line = load_row(pixels + u);
+
+        if (first)
+            sums.first = update(sums.first, line, first + u);
+
+        if (middle)
+            sums.middle = update(sums.middle, line, middle + u);
+
+        if (last)
+            sums.last = update(sums.last, line, last + u);
+    }
+
+    return sums;
 }
 
 void correlate20(float *restrict out, const float *restrict image, const float *restrict target, int h,
@@ -90,7 +125,7 @@ void correlate20(float *restrict out, const float *restrict image, const float *
             continue;
 
         double avg[3] = {0}, energy = 0;
-        float centered[3][N * (N + 4)];
+        float centered[3][N * N];
         // Entries inside the border are all written by the first pass.
         double integral[4][P][P];
 
@@ -103,17 +138,14 @@ void correlate20(float *restrict out, const float *restrict image, const float *
 
         for (int c = 0; c < 3; c++) {
             const float *a = target + c * plane + y * w + x;
+            // Float products fit exactly in double, so fma preserves the rounded sum.
             double total = 0;
-
-            // Zero padding lets all three shifts use the same branch-free loop.
-            memset(centered[c], 0, 2 * N * sizeof(float));
-            memset(centered[c] + (N + 2) * N, 0, 2 * N * sizeof(float));
 
             for (int r = 0; r < N; r++)
                 for (int s = 0; s < N; s++) {
                     double z = a[r * w + s];
                     total += z;
-                    energy += z * z;
+                    energy = fma(z, z, energy);
                 }
 
             double mean = total / (N * N);
@@ -123,7 +155,7 @@ void correlate20(float *restrict out, const float *restrict image, const float *
             for (int r = 0; r < N; r++)
                 for (int u = 0; u < N; u++) {
                     float f = (float)(a[r * w + u] - mean);
-                    centered[c][(r + 2) * N + u] = f;
+                    centered[c][r * N + u] = f;
                     avg[c] += f;
                 }
 
@@ -139,7 +171,7 @@ void correlate20(float *restrict out, const float *restrict image, const float *
                     double z = row[c * plane + u];
 
                     sum[c] += z;
-                    square[c] += z * z;
+                    square[c] = fma(z, z, square[c]);
                     integral[c][r + 1][u + 1] = sum[c] + integral[c][r][u + 1];
                 }
 
@@ -148,7 +180,7 @@ void correlate20(float *restrict out, const float *restrict image, const float *
         }
 
         // Neither zero variance nor an all-zero search can produce a match.
-        if (energy <= 0 || integral[3][WIN][WIN] == 0) {
+        if (!(energy > 0) || integral[3][WIN][WIN] == 0) {
             memset(out + (size_t)block * R * R, 0, R * R * sizeof(float));
             continue;
         }
@@ -156,24 +188,32 @@ void correlate20(float *restrict out, const float *restrict image, const float *
         for (int v = 0; v < R; v += 3) {
             // Image row r contributes to template rows r, r-1 and r-2.
             // Each sum still sees the template in its original order.
-            SampleRow first = {0}, middle = {0}, last = {0};
+            Rows sums = {0};
 
             for (int c = 0; c < 3; c++) {
                 const float *base = image + c * plane + (y - k + v) * w + x - k;
+                const float *kernel = centered[c];
 
-                for (int r = 0; r < N + 2; r++)
-                    for (int u = 0; u < N; u++) {
-                        SampleRow line = load_row(base + r * w + u);
-                        first = update(first, line, centered[c][(r + 2) * N + u]);
-                        middle = update(middle, line, centered[c][(r + 1) * N + u]);
-                        last = update(last, line, centered[c][r * N + u]);
-                    }
+                sums = accumulate_rows(sums, base, kernel, NULL, NULL);
+                sums = accumulate_rows(sums, base + w, kernel + N, kernel, NULL);
+
+                for (int r = 2; r < N; r++) {
+                    const float *current = kernel + r * N;
+
+                    sums = accumulate_rows(sums, base + r * w, current, current - N, current - 2 * N);
+                }
+
+                const float *end = kernel + (N - 1) * N;
+
+                sums = accumulate_rows(sums, base + N * w, NULL, end, end - N);
+                sums = accumulate_rows(sums, base + (N + 1) * w, NULL, NULL, end);
             }
 
-            SampleRow accums[] = {first, middle, last};
+            SampleRow accums[] = {sums.first, sums.middle, sums.last};
 
             for (int row = 0; row < 3; row++) {
                 float acc[R];
+                double product[R], power[R];
 
                 for (int l = 0; l < PACKS; l++)
                     memcpy(acc + start(l), &accums[row].pack[l], sizeof(Lane));
@@ -194,7 +234,30 @@ void correlate20(float *restrict out, const float *restrict image, const float *
                             norm += sum;
                     }
 
-                    double z = norm > 0 && energy > 0 ? dot / sqrt(norm * energy) : 0;
+                    product[u] = dot;
+                    power[u] = norm;
+                }
+
+                // Keep division and square root in a branch-free vector loop.
+                // A flat search patch contributes zero.
+#pragma omp simd
+
+                for (int u = 0; u < R; u++) {
+                    double norm = power[u];
+
+                    product[u] = norm > 0 ? product[u] : 0;
+                    power[u] = norm > 0 ? norm : 1;
+                }
+
+#pragma omp simd
+
+                for (int u = 0; u < R; u++)
+                    product[u] /= sqrt(power[u] * energy);
+
+#pragma omp simd
+
+                for (int u = 0; u < R; u++) {
+                    double z = product[u];
 
                     out[(size_t)block * R * R + (v + row) * R + u] =
                         (float)(z >= -1 ? (z <= 1 ? z : 1) : -1);

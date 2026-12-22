@@ -63,6 +63,28 @@ Test(correlation, empty_windows_clear_every_shift) {
     }
 }
 
+Test(correlation, isolated_corners_leave_all_flat_shifts_at_zero) {
+    enum { W = 40 };
+
+    const int anchor[] = {10, 10};
+
+    for (int corner = 0; corner < 2; corner++) {
+        float photo[3 * W * W] = {0}, target[3 * W * W] = {0}, scores[BINS];
+        int plane = corner * 2 * W * W;
+        int x = corner ? W - 1 : 0, y = corner ? 29 : 10;
+        int peak = corner ? BINS - 1 : 0;
+
+        photo[plane + x * (W + 1)] = 1;
+        target[plane + y * (W + 1)] = 1;
+        correlate20(scores, photo, target, W, W, anchor, 1);
+        cr_assert_float_eq(scores[peak], 1.f, 1e-6f);
+
+        for (int i = 0; i < BINS; i++)
+            if (i != peak)
+                cr_assert_eq(scores[i], 0.f);
+    }
+}
+
 static void check(void *p) {
     limits(p, 10, "synthetic");
 }
