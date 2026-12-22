@@ -1,0 +1,172 @@
+#pragma once
+#include "maps.h"
+
+enum { PATCH = 24, SIDE = 21, BINS = 441, CENTER = 220, GAP = 12 };
+typedef struct {
+    int w, h;
+    float *p;
+} Image;
+typedef struct {
+    Point p, d;
+} Match;
+typedef struct {
+    int n, cap;
+    Match *a;
+} Matches;
+typedef struct {
+    double left, top, right, bottom;
+} Bounds;
+typedef struct {
+    Camera camera;
+    const Film *film;
+    Matrix ground, plane;
+    Point scale;
+    int w, h;
+    Point origin;
+    Bounds core;
+    bool panorama;
+    Image reference, detail;
+    Matches controls;
+} Frame;
+typedef struct {
+    int w, h;
+    float *values;
+    Point *origins;
+} Costs;
+typedef struct {
+    int count;
+    Point *p, *observed, *xy;
+    double *err;
+    float *score;
+    bool *good;
+} Evidence;
+typedef struct {
+    int n;
+    Point *centers;
+} Areas;
+
+typedef struct {
+    int i;
+    double distance;
+} Neighbour;
+typedef struct Tree Tree;
+typedef struct {
+    int n;
+    int *ids;
+} Indices;
+typedef struct RoadData RoadData;
+typedef struct RoadTest RoadTest;
+
+bool attempt(void (*fn)(void *), void *context);
+_Noreturn void reject(const char *format, ...) __attribute__((format(printf, 1, 2)));
+void *temporary(size_t count, size_t width);
+void discard(void *ptr);
+void *checkpoint(void);
+void rewind_work(void *point);
+void add_match(Matches *m, Point p, Point d);
+double percentile(double *values, int n, double fraction);
+void quantiles(double *values, int n, double out[3]);
+void fit_linear(const double *terms, const double *rhs, const double *weight, int n, int inputs,
+                int outputs, double *coeff);
+Tree *tree_build(const Point *p, int n);
+int nearest(const Tree *tree, Point query, int n, Neighbour *out);
+Indices around(const Tree *tree, Point query, double radius);
+Grid new_grid(int w, int h, Point origin, double spacing);
+void check_shape(const Grid *g, bool local);
+void update_grid(Grid *g, const Point *delta);
+Point *smooth_motion(const Matches *matches, const Grid *grid, double radius);
+
+static inline Point xy_at(const Frame *f, int x, int y, double pitch) {
+    return add(f->origin, pt((x + .5) * pitch - .5, (y + .5) * pitch - .5));
+}
+static inline Point sensor(const Frame *f, Point xy) {
+    Point p = scan_point(&f->camera, xy);
+    return pt(p.x * f->scale.x, p.y * f->scale.y);
+}
+static inline float *at(Image a, int x, int y) {
+    return a.p + (size_t)y * a.w + x;
+}
+static inline size_t count_pixels(Image a) {
+    return area(a.w, a.h);
+}
+static inline bool reserved(int x, int y) {
+    return (x / 2 * 37 + y / 2 * 19) % 3 == 0;
+}
+
+Image image(int w, int h);
+Image resize(Image source, int w, int h);
+Image reduce_image(Image source, int factor);
+float linear(Image a, double x, double y);
+float sample(Image a, double x, double y);
+void gaussian(Image a, Image dst, double sigma, int size, bool outside_zero);
+void box_filter(Image a, Image dst, int size);
+void normal_filter(double *out, const double *src, int n, double sigma);
+Image warp_image(Image source, Matrix map, int w, int h);
+Image esri(const Frame *frame, double pitch);
+Image render(const Frame *frame, double pitch, bool training);
+Image elevation(const Frame *frame, int gap);
+Image read_sheet(const Sheet *s, Rect box, int w, int h);
+void join_sheets(Camera *camera);
+void locate(Frame *frame, Areas *areas);
+void fit_window(Frame *frame, bool first);
+void refine(Frame *frame, Point *streets);
+void refine_skew(Frame *frame, Point *delta);
+
+void match_template(Image a, Image b, Image result, int channels);
+Matches patches(Image target, Image source, int stride, double support);
+void correlation_fft(float *scores, const float *film, const float *target, int w, int h,
+                     const int *positions, int n, int patch, int reach, int channels);
+typedef enum { BASIC, NARROW, WIDE, PRECISE, FINE, CONTOUR, CORNER, BROAD, MEDIUM } Descriptor;
+Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held, int reach);
+Costs measure(Image target, Image film, bool held);
+void free_costs(Costs *costs);
+Matches shifts(Image film, Image target, const Costs *costs, double sigma, bool adaptive, float **peaks);
+Image optical_resolution(Image film, Image reference, Image *softness);
+void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *result, RoadData *roads);
+RoadData *roads(const Frame *frame);
+Point *road_motion(const Frame *frame, RoadData *roads);
+RoadTest *survey(const Frame *frame, RoadData *roads, const Matches *optical);
+bool check_streets(const RoadTest *test, Point center);
+void check_places(const Frame *frame, Map *map, const RoadTest *test, Scores *scores, int phase);
+void road_scores(RoadTest *test, Scores *s);
+
+typedef struct Matcher Matcher;
+Matcher *new_matcher(int w, int h, int channels);
+void matcher_set(Matcher *m, const float *src, int pitch, size_t plane);
+void matcher_scores(Matcher *m, const float *source, int w, int h, int pitch, size_t plane, float *out,
+                    bool normalized);
+void close_matcher(Matcher *m);
+
+enum Model { SIMILARITY = 2, AFFINE = 3, HOMOGRAPHY = 4 };
+int robust_fit(Matches matches, enum Model kind, double tolerance, int iterations, Matrix *result,
+               bool *mask);
+Matches landmarks(Image a, Image b, bool training);
+Image texture_band(Image source, int step, bool training);
+Matrix resize_map(int w, int h, int out_w, int out_h);
+void align_overview(Frame *f);
+void model_bounds(Frame *f, Bounds box);
+
+void find_strip(Frame *f, Bounds box, double full_width);
+Bounds film_extent(const Camera *c);
+
+typedef struct {
+    Point d;
+    float peak, separation;
+    bool ok;
+} Shift;
+float patch_focus(Image a, int x, int y);
+float *quality_weights(Image film, Image target, const Costs *c, const bool *use);
+float *reliability(const Costs *c, const bool *use, const float *quality);
+Shift *estimate(const Costs *c, const bool *use, double sigma, const float *reliable, bool powered,
+                int half);
+Shift locate_peak(const float *values, double support, double effective);
+bool *training_mask(const Costs *c);
+void smooth_coverage(Image source, Image dest, double sigma);
+
+void coarse(Frame *f, Image film, Image target, bool first);
+void relief(Frame *f, Matches matches, float *scores, Point *motion);
+Matches local_pose(Image target, Image film, Matrix *pose);
+
+void image_checks(Frame *f, const Tree *controls, Evidence groups[3], Matches *streets);
+
+double residual(const Frame *f, Point p, Point q);

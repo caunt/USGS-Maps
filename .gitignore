@@ -1,0 +1,5 @@
+/build/
+/usgs-maps
+/data/
+.env*
+.DS_Store

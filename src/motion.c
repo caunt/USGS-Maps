@@ -1,0 +1,248 @@
+#include "vision.h"
+#include <string.h>
+
+float patch_focus(Image im, int x, int y) {
+    const int s = PATCH;
+    int x0 = x * s, y0 = y * s;
+    double sum = 0, sq = 0, energy = 0;
+    for (int j = 0; j < s; j++) {
+        const float *p = at(im, x0, y0 + j);
+        for (int i = 0; i < s; i++) {
+            double v = p[i];
+            sum += v;
+            sq += v * v;
+            if (i) {
+                double side = v - p[i - 1];
+                energy += side * side;
+            }
+            if (j) {
+                double up = v - p[i - im.w];
+                energy += up * up;
+            }
+        }
+    }
+    double mean = sum / (s * s);
+    return (float)sqrt(energy / (s * (s - 1)) / (sq / (s * s) - mean * mean + 16));
+}
+
+bool *training_mask(const Costs *c) {
+    bool *keep = temporary(area(c->w, c->h), sizeof(bool));
+    int used = 0;
+    for (int y = 0; y < c->h; y++)
+        for (int x = 0; x < c->w; x++) {
+            int i = y * c->w + x;
+            if (reserved(x, y) || c->origins[i].x < 0)
+                continue;
+            for (int k = 0; k < BINS; k++)
+                if (c->values[(size_t)i * BINS + k] > 0) {
+                    keep[i] = true;
+                    used++;
+                    break;
+                }
+        }
+    if (used < 30)
+        reject("too few training patches");
+    return keep;
+}
+
+float *quality_weights(Image film, Image target, const Costs *c, const bool *keep) {
+    float *q = temporary(area(c->w, c->h), sizeof(float));
+    for (int j = 0; j < c->h; j++)
+        for (int i = 0; i < c->w; i++)
+            if (keep[j * c->w + i]) {
+                float focus = patch_focus(film, i, j);
+                q[j * c->w + i] = (float)(clamp(focus, .1, 1.) *
+                                          clamp(focus / fmax(.35, patch_focus(target, i, j)), .15, 1.1));
+            }
+    return q;
+}
+
+static float *kernel(double sigma, int radius) {
+    float *weights = temporary((size_t)(radius * 2 + 1), sizeof(float));
+    double sum = 0;
+    for (int i = -radius; i <= radius; i++)
+        sum += exp(-.5 * i * i / (sigma * sigma));
+    for (int i = -radius; i <= radius; i++)
+        weights[radius + i] = (float)(exp(-.5 * i * i / (sigma * sigma)) / sum);
+    return weights;
+}
+
+static inline void accumulate(float *restrict dst, const float *restrict src, float scale, int n) {
+    for (int i = 0; i < n; i++)
+        dst[i] += src[i] * scale;
+}
+
+// Convolve all displacements with one spatial kernel. A row is scattered
+// once, then only real observations are gathered in the vertical pass.
+static float *pool(const Costs *c, const bool *use, const float *factors, const float *weights,
+                   int radius, int half, int bins) {
+    int w = c->w, h = c->h;
+    size_t size = area(w, h) * bins;
+    float *out = temporary(size, sizeof(float)), *tmp = temporary(size, sizeof(float));
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int i = y * w + x;
+            if (!use[i] || (half >= 0 && ((x + y) & 1) != half))
+                continue;
+            float value = factors ? factors[i] : 1;
+            if (value == 0)
+                continue;
+            if (bins == 1) {
+                for (int j = imax(0, x - radius); j <= imin(w - 1, x + radius); j++)
+                    tmp[y * w + j] += weights[j - x + radius] * value;
+            } else {
+                const float *v = c->values + (size_t)i * BINS;
+                for (int j = imax(0, x - radius); j <= imin(w - 1, x + radius); j++)
+                    accumulate(tmp + ((size_t)y * w + j) * bins, v, weights[j - x + radius] * value,
+                               bins);
+            }
+        }
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int i = y * w + x;
+            if (!use[i])
+                continue;
+            for (int j = imax(0, y - radius); j <= imin(h - 1, y + radius); j++)
+                accumulate(out + (size_t)i * bins, tmp + ((size_t)j * w + x) * bins,
+                           weights[j - y + radius], bins);
+        }
+    discard(tmp);
+    return out;
+}
+
+float *reliability(const Costs *c, const bool *use, const float *quality) {
+    size_t n = area(c->w, c->h);
+    float *result = temporary(n, sizeof(float));
+    const double scales[] = {3.4, 8.};
+    for (int pass = 0; pass < 2; pass++) {
+        double sigma = scales[pass];
+        int r = (int)(sigma * 2.5 + .5);
+        float *weights = kernel(sigma, r);
+        float *field = pool(c, use, NULL, weights, r, -1, BINS);
+        float center = weights[r] * weights[r];
+        for (size_t i = 0; i < n; i++)
+            if (use[i]) {
+                const float *a = c->values + i * BINS, *b = field + i * BINS;
+                double mx = 0, my = 0, xx = 0, yy = 0, xy = 0;
+                for (int j = 0; j < BINS; j++) {
+                    double x = a[j], y = b[j] - center * x;
+                    mx += x;
+                    my += y;
+                    xx += x * x;
+                    yy += y * y;
+                    xy += x * y;
+                }
+                xx -= mx * mx / BINS;
+                yy -= my * my / BINS;
+                xy -= mx * my / BINS;
+                result[i] += (float)(xy / sqrt(1e-10 + fmax(0, xx * yy)));
+            }
+        discard(weights);
+        discard(field);
+    }
+    for (size_t i = 0; i < n; i++) {
+        float r = fmaxf(.01f, result[i]);
+        result[i] = r * r * quality[i];
+    }
+    return result;
+}
+
+Shift locate_peak(const float *v, double support, double effective) {
+    int k = 0;
+    for (int j = 1; j < BINS; j++)
+        if (v[j] > v[k])
+            k = j;
+    int x = k % SIDE, y = k / SIDE;
+    bool legal = x > 0 && y > 0 && x < SIDE - 1 && y < SIDE - 1;
+    x = imax(1, imin(SIDE - 2, x));
+    y = imax(1, imin(SIDE - 2, y));
+    k = y * SIDE + x;
+    double peak = v[k];
+    double a = 2 * peak - v[k - 1] - v[k + 1], b = 2 * peak - v[k - SIDE] - v[k + SIDE];
+    double cross = .25 * (v[k - SIDE + 1] + v[k + SIDE - 1] - v[k - SIDE - 1] - v[k + SIDE + 1]);
+    double dx = .5 * (v[k + 1] - v[k - 1]), dy = .5 * (v[k + SIDE] - v[k - SIDE]);
+    double det = a * b - cross * cross;
+    double u = (b * dx - cross * dy) / fmax(1e-7, det), t = (a * dy - cross * dx) / fmax(1e-7, det);
+    double rival = -2;
+    for (int j = 0; j < SIDE; j++)
+        for (int i = 0; i < SIDE; i++)
+            if ((i - x) * (i - x) + (j - y) * (j - y) > 16)
+                rival = fmax(rival, v[j * SIDE + i]);
+    double separation = peak - rival;
+    bool ok = legal && fabs(u) < .98 && fabs(t) < .98 && det > 1e-7 && peak > .095 && separation > .03 &&
+              det / (a + b + 1e-8) > .0035 && support > .055 && effective >= 8;
+    return (Shift){pt(x - 10 + u, y - 10 + t), (float)peak, (float)separation, ok};
+}
+
+Shift *estimate(const Costs *c, const bool *use, double sigma, const float *reliable, bool powered,
+                int half) {
+    size_t n = area(c->w, c->h);
+    Shift *out = temporary(n, sizeof(Shift));
+    void *mark = checkpoint();
+    int r = (int)(sigma * 2.5 + .5);
+    float *weights = kernel(sigma, r);
+    float *support = pool(c, use, NULL, weights, r, half, 1);
+    float *mass = support, *mass2 = NULL;
+    if (reliable) {
+        mass = pool(c, use, reliable, weights, r, half, 1);
+        float *sq = temporary(n, sizeof(float));
+        for (size_t i = 0; i < n; i++)
+            sq[i] = reliable[i] * reliable[i];
+        mass2 = pool(c, use, sq, weights, r, half, 1);
+    }
+    float *field = pool(c, use, reliable, weights, r, half, BINS);
+    for (size_t i = 0; i < n; i++)
+        if (use[i]) {
+            double effective = support[i] * 4 * M_PI * sigma * sigma;
+            if (mass2)
+                effective *= mass[i] * mass[i] / fmax(1e-9, support[i] * mass2[i]);
+            float *v = field + i * BINS;
+            for (int j = 0; j < BINS; j++) {
+                float a = v[j] / fmaxf(1e-5f, mass[i]);
+                if (powered)
+                    a = copysignf(cbrtf(a * a), a);
+                v[j] = a;
+            }
+            out[i] = locate_peak(v, support[i], effective);
+        }
+    rewind_work(mark);
+    return out;
+}
+
+Matches shifts(Image film, Image target, const Costs *c, double sigma, bool adaptive, float **peaks) {
+    bool *use = training_mask(c);
+    float *quality = quality_weights(film, target, c, use);
+    float *weights = reliability(c, use, quality);
+    Shift *chosen = estimate(c, use, sigma, weights, false, -1);
+    if (adaptive)
+        for (int pass = 0; pass < 2; pass++) {
+            Shift *extra = estimate(c, use, pass ? 5. : 3., weights, false, -1);
+            for (size_t i = 0; i < area(c->w, c->h); i++)
+                if (!chosen[i].ok)
+                    chosen[i] = extra[i];
+            discard(extra);
+        }
+    Matches m = {0};
+    for (int j = 0; j < c->h; j++)
+        for (int i = 0; i < c->w; i++) {
+            int k = j * c->w + i;
+            if (chosen[k].ok)
+                add_match(&m, pt(i * 24 + 11.5, j * 24 + 11.5), chosen[k].d);
+        }
+    if (m.n < 30)
+        reject("too few independent landmarks");
+    if (peaks) {
+        *peaks = temporary(area(m.n, BINS), sizeof(float));
+        size_t n = 0;
+        for (size_t i = 0; i < area(c->w, c->h); i++)
+            if (chosen[i].ok) {
+                memcpy(*peaks + n * BINS, c->values + i * BINS, BINS * sizeof(float));
+                n++;
+            }
+    }
+    discard(use);
+    discard(quality);
+    discard(weights);
+    discard(chosen);
+    return m;
+}

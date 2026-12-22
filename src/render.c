@@ -1,0 +1,199 @@
+#include "vision.h"
+#include <gdal.h>
+#include <gdalwarper.h>
+#include <ogr_srs_api.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static Image read_window(const Sheet *s, double x, double y, double w, double h, int out_w, int out_h,
+                         double sigma) {
+    Image a = image(out_w, out_h);
+    GDALDatasetH ds = GDALOpen(s->path, GA_ReadOnly);
+    if (!ds)
+        reject("cannot open %s", s->name);
+    GDALRasterBandH band = GDALGetRasterBand(ds, 1);
+    GDALRasterIOExtraArg args;
+    INIT_RASTERIO_EXTRA_ARG(args);
+    args.bFloatingPointWindowValidity = 1;
+    args.dfXOff = x;
+    args.dfYOff = y;
+    args.dfXSize = w;
+    args.dfYSize = h;
+    args.eResampleAlg = GRIORA_Average;
+    int left = (int)floor(x), top = (int)floor(y);
+    bool ok = band && GDALGetRasterXSize(ds) == s->w && GDALGetRasterYSize(ds) == s->h &&
+              GDALRasterIOEx(band, GF_Read, left, top, imin(s->w - left, imax((int)lrint(w), 1)),
+                             imin(s->h - top, imax((int)lrint(h), 1)), a.p, out_w, out_h, GDT_Float32, 0,
+                             0, &args) == CE_None;
+    bool wide = band && GDALGetRasterDataType(band) == GDT_UInt16;
+    GDALClose(ds);
+    if (!ok)
+        reject("failed to read film pixels");
+    if (wide)
+        for (size_t i = 0; i < count_pixels(a); i++)
+            a.p[i] /= 257.f;
+    if (sigma > .1)
+        gaussian(a, a, sigma, 0, false);
+    return a;
+}
+
+Image read_sheet(const Sheet *sheet, Rect box, int w, int h) {
+    return read_window(sheet, box.left, box.top, box.right - box.left, box.bottom - box.top, w, h, 0);
+}
+
+static void points_for_tile(const Frame *f, double pitch, int x, int y, int w, int h, bool training,
+                            Point *coords) {
+    Point start = xy_at(f, x, y, pitch);
+    if (!training) {
+        for (int j = 0; j < h; j++)
+            camera_row(&f->camera, add(start, pt(0, pitch * j)), pitch, w, coords + j * w);
+        return;
+    }
+    // Sample a quarter of each mesh interval. Both validation passes use
+    // the original full lattice, without this training interpolation.
+    int stride = (int)lrint(3 / pitch);
+    Point p = add(f->origin, pt(x * pitch - 3, y * pitch - 3));
+    Grid g = new_grid(w / stride + 3, h / stride + 3, p, 3);
+    for (int j = 0; j < g.h; j++)
+        camera_row(&f->camera, add(p, pt(0, 3 * j)), 3, g.w, g.v + j * g.w);
+    for (int j = 0; j < h; j++)
+        for (int i = 0; i < w; i++)
+            coords[j * w + i] = sample_grid(&g, add(start, pt(pitch * i, pitch * j)));
+    discard(g.v);
+}
+
+Image render(const Frame *f, double pitch, bool training) {
+    int w = (int)ceil(f->w / pitch), h = (int)ceil(f->h / pitch);
+    Image out = image(w, h);
+    void *start = checkpoint();
+    enum { BLOCK = 768 };
+    const Camera *cam = &f->camera;
+    Point mid = xy_at(f, w / 2, h / 2, pitch);
+    Point p = scan_point(cam, mid), p1 = scan_point(cam, add(mid, pt(pitch, 0))),
+          p2 = scan_point(cam, add(mid, pt(0, pitch)));
+    Image *full = temporary((size_t)cam->n, sizeof(Image));
+    Point *points = temporary(BLOCK * BLOCK, sizeof(Point)),
+          *local = temporary(BLOCK * BLOCK, sizeof(Point));
+    bool have = false;
+    for (int y = 0; y < h; y += BLOCK)
+        for (int x = 0; x < w; x += BLOCK) {
+            if (atomic_load(&app.stop))
+                reject("stopped");
+            int width = imin(w - x, BLOCK), height = imin(h - y, BLOCK);
+            points_for_tile(f, pitch, x, y, width, height, training, points);
+            int incomplete = width * height;
+            for (int piece = 0; piece < cam->n && incomplete; piece++) {
+                const Sheet *s = cam->sheet + piece;
+                Rect clip = s->clip;
+                int div = imax(1, (int)lrint(5 * pitch * s->h / (cam->span.y * 40)));
+                int sw = imax(1, (int)lrint((double)s->w / div)),
+                    sh = imax(1, (int)lrint((double)s->h / div));
+                double sx = (double)sw / s->w, sy = (double)sh / s->h;
+                Point origin = project(s->transform, p);
+                Point a = sub(project(s->transform, p1), origin),
+                      b = sub(project(s->transform, p2), origin);
+                double sigma = .5 * sqrt(fmax(0., fabs((a.x * b.y - a.y * b.x) * sx * sy) - 1));
+                double l = sw, t = sh, r = -1, bottom = -1;
+                for (int i = 0; i < width * height; i++) {
+                    Point u = project(s->transform, points[i]);
+                    if (u.x < clip.left || u.x >= clip.right || u.y < clip.top || u.y >= clip.bottom) {
+                        local[i].x = -2;
+                        continue;
+                    }
+                    Point q = local[i] = pt((u.x + .5) * sx - .5, (u.y + .5) * sy - .5);
+                    l = fmin(l, q.x);
+                    r = fmax(r, q.x);
+                    t = fmin(t, q.y);
+                    bottom = fmax(bottom, q.y);
+                }
+                if (l > r || t > bottom)
+                    continue;
+                Image patch;
+                int x0 = 0, y0 = 0;
+                bool entire = area(sw, sh) <= 64000000 && imax(sw, sh) < 32767;
+                if (entire) {
+                    if (!full[piece].p)
+                        full[piece] = read_window(s, 0, 0, s->w, s->h, sw, sh, sigma);
+                    patch = full[piece];
+                } else {
+                    int halo = 2 + (int)ceil(4 * sigma);
+                    x0 = imax(0, (int)floor(l) - halo);
+                    y0 = imax(0, (int)floor(t) - halo);
+                    int dx = imin(sw, (int)ceil(r) + halo + 1) - x0,
+                        dy = imin(sh, (int)ceil(bottom) + halo + 1) - y0;
+                    if (dx <= 0 || dy <= 0 || area(dx, dy) > 450000000)
+                        reject("invalid film sampling window");
+                    patch = read_window(s, x0 / sx, y0 / sy, dx / sx, dy / sy, dx, dy, sigma);
+                }
+                for (int j = 0; j < height; j++)
+                    for (int i = 0; i < width; i++) {
+                        Point q = local[j * width + i];
+                        float *v = at(out, x + i, y + j);
+                        if (*v != 0 || q.x == -2)
+                            continue;
+                        *v = sample(patch, q.x - x0, q.y - y0);
+                        if (*v > 1)
+                            have = true;
+                        if (*v != 0)
+                            incomplete--;
+                    }
+                if (!entire)
+                    discard(patch.p);
+            }
+        }
+    rewind_work(start);
+    if (!have)
+        reject("no photograph in projected frame");
+    return out;
+}
+
+Image elevation(const Frame *f, int gap) {
+    int w = (f->w + gap - 1) / gap + 2, h = (f->h + gap - 1) / gap + 2;
+    Image out = image(w, h);
+    Point start = project(f->ground, sub(f->origin, pt(gap * .5, gap * .5)));
+    const double *m = f->ground.v;
+    double transform[6] = {start.x, m[0] * gap, m[1] * gap, start.y, m[3] * gap, m[4] * gap};
+    Bounds box = {180, 90, -180, -90};
+    for (int i = 0; i < 4; i++) {
+        Point p =
+            lonlat(project(f->ground, add(f->origin, pt(i & 1 ? w * gap : 0, i & 2 ? h * gap : 0))));
+        box.left = fmin(box.left, p.x);
+        box.right = fmax(box.right, p.x);
+        box.top = fmin(box.top, p.y);
+        box.bottom = fmax(box.bottom, p.y);
+    }
+    GDALDatasetH dst = GDALCreate(GDALGetDriverByName("MEM"), "", w, h, 1, GDT_Float32, NULL);
+    if (!dst)
+        reject("cannot allocate terrain");
+    GDALRasterBandH band = GDALGetRasterBand(dst, 1);
+    bool ok = GDALSetProjection(dst, "EPSG:3857") == CE_None &&
+              GDALSetGeoTransform(dst, transform) == CE_None && GDALFillRaster(band, NAN, 0) == CE_None;
+    for (int n = (int)floor(box.top); n <= floor(box.bottom) && ok; n++) {
+        for (int e = (int)floor(box.left); e <= floor(box.right) && ok; e++) {
+            char path[160];
+            snprintf(path, sizeof path, "data/elevation/Copernicus_DSM_COG_10_N%02d_00_E%03d_00_DEM.tif",
+                     n, e);
+            if (access(path, R_OK))
+                continue;
+            GDALDatasetH src = GDALOpen(path, GA_ReadOnly);
+            if (!src) {
+                ok = false;
+                break;
+            }
+            ok = GDALReprojectImage(src, NULL, dst, NULL, GRA_Bilinear, 0, .125, NULL, NULL, NULL) ==
+                 CE_None;
+            GDALClose(src);
+        }
+    }
+    if (ok)
+        ok = GDALRasterIO(band, GF_Read, 0, 0, w, h, out.p, w, h, GDT_Float32, 0, 0) == CE_None;
+    GDALClose(dst);
+    if (!ok)
+        reject("cannot reproject terrain");
+    for (size_t i = 0; i < count_pixels(out); i++)
+        if (!(fabs(out.p[i]) < 9000))
+            reject("missing elevation data");
+    return out;
+}

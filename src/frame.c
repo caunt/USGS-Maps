@@ -1,0 +1,210 @@
+#include "vision.h"
+#include <geos_c.h>
+#include <stdlib.h>
+#include <string.h>
+
+Matrix resize_map(int w, int h, int ow, int oh) {
+    double x = (double)w / ow, y = (double)h / oh;
+    return (Matrix){{x, 0, (x - 1) / 2, 0, y, (y - 1) / 2, 0, 0, 1}};
+}
+static void include(Bounds *box, Point p) {
+    box->left = fmin(box->left, p.x);
+    box->right = fmax(box->right, p.x);
+    box->top = fmin(box->top, p.y);
+    box->bottom = fmax(box->bottom, p.y);
+}
+
+static int convert_world(double *x, double *y, void *data) {
+    Point p = mercator(pt(*x, *y));
+    *x = p.x;
+    *y = p.y;
+    return isfinite(p.x) && isfinite(p.y);
+}
+
+static bool four_corners(const Film *film, Point corners[4]) {
+    GEOSContextHandle_t geo = GEOS_init_r();
+    GEOSGeoJSONReader *reader = GEOSGeoJSONReader_create_r(geo);
+    GEOSGeometry *shape = GEOSGeoJSONReader_readGeometry_r(geo, reader, film->coords);
+    GEOSGeoJSONReader_destroy_r(geo, reader);
+    GEOSGeometry *poly = shape ? GEOSGeom_transformXY_r(geo, shape, convert_world, NULL) : NULL;
+    GEOSGeometry *rect = poly ? GEOSMinimumRotatedRectangle_r(geo, poly) : NULL;
+    const GEOSGeometry *ring = rect ? GEOSGetExteriorRing_r(geo, rect) : NULL;
+    const GEOSCoordSequence *seq = ring ? GEOSGeom_getCoordSeq_r(geo, ring) : NULL;
+    bool ok = seq != NULL;
+    for (unsigned int i = 0; ok && i < 4; i++)
+        ok = GEOSCoordSeq_getXY_r(geo, seq, i, &corners[i].x, &corners[i].y) != 0;
+    if (rect)
+        GEOSGeom_destroy_r(geo, rect);
+    if (poly)
+        GEOSGeom_destroy_r(geo, poly);
+    if (shape)
+        GEOSGeom_destroy_r(geo, shape);
+    GEOS_finish_r(geo);
+    return ok;
+}
+
+static Point film_corner(const Sheet *s, int i) {
+    Rect r = s->clip;
+    Point p = pt(i == 1 || i == 2 ? r.right : r.left, i >= 2 ? r.bottom : r.top);
+    return project(inverse(s->transform), p);
+}
+Bounds film_extent(const Camera *c) {
+    Bounds b = {INFINITY, INFINITY, -INFINITY, -INFINITY};
+    for (int i = 0; i < c->n; i++)
+        for (int j = 0; j < 4; j++)
+            include(&b, film_corner(c->sheet + i, j));
+    return b;
+}
+
+static void initial_model(Frame *f, Bounds box) {
+    Point corners[4], center = {0}, axis = {0};
+    if (!four_corners(f->film, corners))
+        reject("invalid USGS footprint");
+    double shortest = INFINITY, longest = 0;
+    for (int i = 0; i < 4; i++) {
+        Point v = sub(corners[(i + 1) % 4], corners[i]);
+        double n = length(v);
+        shortest = fmin(shortest, n);
+        center = add(center, mul(corners[i], .25));
+        if (n > longest) {
+            longest = n;
+            axis = mul(v, 1 / n);
+        }
+    }
+    if (!(shortest > 1 && longest < 4000000))
+        reject("invalid exposure dimensions");
+    if (axis.x < 0)
+        axis = mul(axis, -1);
+    double scale = 1 / cosh(center.y / EARTH) / 40;
+    Camera *c = &f->camera;
+    c->span = mul(pt(longest, shortest), scale);
+    axis = mul(axis, scale);
+    c->axis = (Matrix){{axis.x, axis.y, 0, axis.y, -axis.x, 0, 0, 0, 1}};
+    Point p = project(c->axis, center);
+    c->axis.v[2] = c->span.x / 2 - p.x;
+    c->axis.v[5] = c->span.y / 2 - p.y;
+    c->bounds[0] = box.left;
+    c->bounds[1] = box.top;
+    c->bounds[2] = box.right;
+    c->bounds[3] = box.bottom;
+    c->theta = !strcmp(f->film->dataset, "corona2")      ? .607
+               : !strcmp(f->film->dataset, "declassiii") ? .27
+                                                         : .0001;
+    if (longest < shortest * 2 && box.right - box.left < 2 * (box.bottom - box.top))
+        c->theta = .0001;
+    c->camera = identity();
+    f->panorama = c->theta > .01;
+    f->plane = c->axis;
+    for (int i = 0; i < 6; i++)
+        f->plane.v[i] *= 4;
+    f->plane.v[2] -= .5;
+    f->plane.v[5] -= .5;
+    f->ground = inverse(f->plane);
+    f->scale = pt(40 * c->span.x / (box.right - box.left), 40 * c->span.y / (box.bottom - box.top));
+}
+
+static void scan_areas(const Frame *f, Bounds box, Areas *areas) {
+    const Camera *camera = &f->camera;
+    int w = (int)ceil((box.right - box.left) * f->scale.x / 2500);
+    int h = (int)ceil((box.bottom - box.top) * f->scale.y / 2500);
+    if (w < 1 || h < 1 || area(w, h) > 150000)
+        reject("invalid number of audit areas");
+    areas->centers = temporary(area(w, h), sizeof(Point));
+    GEOSContextHandle_t g = GEOS_init_r();
+    GEOSGeometry *outline = NULL;
+    for (int i = 0; i < camera->n; i++) {
+        GEOSCoordSequence *seq = GEOSCoordSeq_create_r(g, 5, 2);
+        for (unsigned j = 0; j < 5; j++) {
+            Point p = film_corner(camera->sheet + i, (int)j % 4);
+            GEOSCoordSeq_setXY_r(g, seq, j, p.x, p.y);
+        }
+        GEOSGeometry *ring = GEOSGeom_createLinearRing_r(g, seq);
+        GEOSGeometry *p = GEOSGeom_createPolygon_r(g, ring, NULL, 0);
+        if (!outline)
+            outline = p;
+        else {
+            GEOSGeometry *merged = GEOSUnion_r(g, outline, p);
+            GEOSGeom_destroy_r(g, outline);
+            GEOSGeom_destroy_r(g, p);
+            outline = merged;
+        }
+    }
+    bool ok = outline != NULL;
+    for (int j = 0; j < h && ok; j++)
+        for (int i = 0; i < w && ok; i++) {
+            double dx = (box.right - box.left) / w, dy = (box.bottom - box.top) / h;
+            Point p = pt(box.left + (i + .5) * dx, box.top + (j + .5) * dy);
+            if (camera->n > 1) {
+                GEOSGeometry *cell = GEOSGeom_createRectangle_r(g, p.x - dx / 2, p.y - dy / 2,
+                                                                p.x + dx / 2, p.y + dy / 2);
+                GEOSGeometry *part = GEOSIntersection_r(g, outline, cell);
+                GEOSGeom_destroy_r(g, cell);
+                double size = 0;
+                ok = part && GEOSArea_r(g, part, &size) != 0;
+                if (ok && size > 0) {
+                    GEOSGeometry *mid = GEOSGetCentroid_r(g, part);
+                    ok = mid && GEOSGeomGetX_r(g, mid, &p.x) != 0 && GEOSGeomGetY_r(g, mid, &p.y) != 0;
+                    if (mid)
+                        GEOSGeom_destroy_r(g, mid);
+                }
+                if (part)
+                    GEOSGeom_destroy_r(g, part);
+                if (!ok || size <= 0)
+                    continue;
+            }
+            areas->centers[areas->n++] = pt(p.x * f->scale.x, p.y * f->scale.y);
+        }
+    if (outline)
+        GEOSGeom_destroy_r(g, outline);
+    GEOS_finish_r(g);
+    if (!ok || !areas->n)
+        reject("cannot divide exposure");
+}
+
+void model_bounds(Frame *f, Bounds box) {
+    Camera *c = &f->camera;
+    const double *b = c->bounds;
+    double angle = c->theta, sign = c->flip ? -1. : 1.;
+    Matrix inv = inverse(c->camera);
+    Bounds extent = {INFINITY, INFINITY, -INFINITY, -INFINITY};
+    for (int i = 0; i < c->n; i++)
+        for (int j = 0; j < 4; j++) {
+            Point raw = film_corner(c->sheet + i, j);
+            double a = sign * (raw.x - (b[0] + b[2]) * .5) / (b[2] - b[0]) * 2 * angle;
+            double x = c->span.x * .5 * (1 + tan(a) / tan(angle));
+            double y = c->span.y * (.5 + sign * (raw.y - (b[1] + b[3]) * .5) / (b[3] - b[1]) *
+                                             cos(.7 * angle) / cos(a));
+            Point q = mul(project(inv, pt(x, y)), 4);
+            if (!isfinite(q.x) || !isfinite(q.y))
+                reject("cannot locate exposure");
+            include(&extent, q);
+        }
+    f->origin = pt(floor((extent.left - 350) / 144) * 144, floor((extent.top - 350) / 144) * 144);
+    double width = ceil((extent.right - f->origin.x + 350) / 24) * 24,
+           height = ceil((extent.bottom - f->origin.y + 350) / 24) * 24;
+    if (!(width > 0 && height > 0 && width * height < 80000000. * 144))
+        reject("invalid exposure extent");
+    f->w = (int)width;
+    f->h = (int)height;
+}
+
+void locate(Frame *f, Areas *areas) {
+    Camera *c = &f->camera;
+    join_sheets(c);
+    Bounds box = film_extent(c);
+    initial_model(f, box);
+    scan_areas(f, box, areas);
+    if (f->panorama) {
+        double focal = !strcmp(f->film->dataset, "corona2") ? .61 : 1.52;
+        double full_width = fmax(box.right - box.left, 2 * c->theta * focal * c->sheet[0].dots_per_m);
+        find_strip(f, box, full_width);
+        double ratio = (box.right - box.left) / full_width;
+        f->scale.x *= ratio;
+        for (int i = 0; i < areas->n; i++)
+            areas->centers[i].x *= ratio;
+    }
+    model_bounds(f, box);
+    if (!f->panorama && imin(f->w, f->h) > 7200)
+        align_overview(f);
+    log_line("%s footprint %dx%d with %d areas", f->film->id, f->w, f->h, areas->n);
+}

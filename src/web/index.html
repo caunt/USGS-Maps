@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff"><title>Ukraine · Historical maps</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/leaflet.css"><style>
+*{box-sizing:border-box}html,body,#map{height:100%;margin:0}html{font:16px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:#192328}body{overflow:hidden}
+#map{height:100dvh;background:#323c37}[hidden]{display:none!important}button,input,select{font:inherit;color:inherit;background:none;border:none;min-width:0;outline-offset:-3px}button,select{cursor:pointer}button{padding:0}
+#search,#time{position:fixed;z-index:1010;left:16px;width:min(376px,100vw - 32px);background:white;box-shadow:0 2px 8px #0f182032,0 0 0 1px #1720200c;border-radius:24px}
+#search{top:calc(14px + env(safe-area-inset-top));overflow:hidden}
+#bar,#time,.item{display:flex;align-items:center}
+#bar{height:50px}
+#bar svg{flex:none;margin:0 0 0 17px;color:#55636a}
+#back:not([hidden])+svg{display:none}
+#bar button{height:48px;width:48px;font-size:26px;font-weight:350}
+#bar #back{font-size:32px}
+#q{width:100%;height:46px;flex:1;padding:0 14px;outline:none}
+#back:not([hidden])~input{padding-left:0}
+#results{max-height:min(58dvh,525px);overflow-y:auto;overscroll-behavior:contain;border-top:1px solid #e3e6e8;padding:4px 0 8px}
+#results:empty{display:none}
+.item{width:100%;text-decoration:none;color:inherit;padding:11px 18px;gap:8px;text-align:left;justify-content:space-between}
+.item:hover,.item:focus{background:#f1f5f8}
+.item small{font-size:12px;color:#66727a;line-height:1.6}
+.item span{overflow:hidden;text-overflow:ellipsis}
+.item b{font-weight:500;font-size:14px;color:#637680}
+#results p{margin:13px 18px;color:#607077;font-size:14px}
+#time{left:50%;transform:translateX(-50%);bottom:calc(14px + env(safe-area-inset-bottom));padding:6px 16px;gap:12px;height:50px;width:min(292px,100vw - 24px)}
+#date{font-weight:550;max-width:142px;text-overflow:ellipsis;flex:0 0 128px;height:40px}
+#opacity{flex:1;width:80px;accent-color:#196fd9}
+.leaflet-tooltip{font:14px system-ui;border:0}
+#map .leaflet-container{font-family:inherit}
+.leaflet-interactive:focus{outline:0}@media(max-width:520px){#search{width:calc(100% - 24px);left:12px;top:calc(10px + env(safe-area-inset-top))}
+#results{max-height:47dvh}}
+#availability{position:fixed;z-index:1006;bottom:calc(95px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);color:white;background:#192328e8;padding:10px 16px;border-radius:18px;font-size:13px;max-width:calc(100% - 30px);width:max-content;pointer-events:none;text-align:center}
+
+:root{--edge:max(16px,env(safe-area-inset-left));--toolbar:min(436px,100vw - var(--edge) - max(16px,env(safe-area-inset-right)));--toolbar-top:calc(14px + env(safe-area-inset-top));--activity-blue:#176ed9;--card-shadow:0 2px 8px #0f182032,0 0 0 1px #1720200c}
+@media(max-width:520px){:root{--edge:max(12px,env(safe-area-inset-left));--toolbar:calc(100vw - var(--edge) - max(12px,env(safe-area-inset-right)));--toolbar-top:calc(10px + env(safe-area-inset-top))}}
+#search,#activity{top:var(--toolbar-top);left:var(--edge)}
+#search{width:calc(var(--toolbar) - 60px)}
+#results:not([hidden]){min-width:0}
+#activity{--tone:#657782;position:fixed;z-index:1012;width:var(--toolbar);pointer-events:none;display:flex;flex-direction:column;align-items:flex-end;color:#192328;font-variant-numeric:tabular-nums}
+#activity>*{pointer-events:auto}
+#activity-shade{position:fixed;inset:0;z-index:1009}
+#activity button{display:grid;place-items:center;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#activity-toggle{width:48px;height:48px;margin-top:1px;background:#fff;color:var(--tone);border-radius:50%;box-shadow:var(--card-shadow);transition:background .15s}
+#activity-toggle[aria-expanded=true]{background:#ebf4ff}
+#activity[data-state=running]{--tone:var(--activity-blue)}
+#activity[data-state=paused],#activity[data-state=offline]{--tone:#a25b10}
+#activity .orbit{transform-origin:14px 14px;transform:rotate(-90deg)}
+#activity:is([data-state=running],[data-state=loading]) .orbit{animation:activity-loop 2.15s linear infinite}
+#activity:is([data-state=paused],[data-state=offline],[data-state=idle]) .orbit{stroke-dasharray:none}
+@keyframes activity-loop{from{transform:rotate(-90deg)}to{transform:rotate(270deg)}}
+#activity-panel{background:#fff;width:min(342px,100%);padding:8px 18px 14px;border-radius:19px;margin-top:10px;box-shadow:0 6px 20px #0f18202e,0 1px 3px #0f182024;max-height:calc(100dvh - var(--toolbar-top) - env(safe-area-inset-bottom) - 76px);overflow:auto;overscroll-behavior:contain}
+#activity-panel header,.metric,.metric-info,#activity-label,#map-sources{display:flex;align-items:center}
+#activity-panel header{margin-right:-10px;gap:8px}
+#activity-panel h2{font-size:17px;font-weight:620;letter-spacing:-.3px;margin:0;flex:1}
+#activity-label{color:#53646d;gap:6px;font-size:12px}
+#activity-label:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--tone)}
+#activity[data-state=running] #activity-label:before{background:#178456}
+#activity-close{width:40px;height:40px;border-radius:50%;color:#495960}
+#activity button:focus-visible{outline:2px solid var(--activity-blue)}
+@media(hover:hover){#activity button:hover{background:#eef4f9}}
+#activity-note{color:#54646e;font-size:13px}
+.metric{font-size:14px;font-weight:540;gap:7px;margin-top:18px}
+.metric:first-child{margin-top:10px}
+.metric svg{color:#53646d}
+.metric strong{margin-left:auto;font-weight:620}
+#activity progress{display:block;width:100%;height:6px;border:0;border-radius:6px;overflow:hidden;margin:9px 0 7px;background:#e7edf2;accent-color:var(--activity-blue)}
+#activity progress::-webkit-progress-bar{background:#e7edf2}
+#activity progress::-webkit-progress-value{background:var(--activity-blue);border-radius:6px}
+#activity progress::-moz-progress-bar{background:var(--activity-blue)}
+.metric-info{font-size:13px;color:#475962;flex-wrap:wrap;gap:4px 0}
+.metric-info span+span:before{content:"·";color:#809099;margin:0 7px}
+#map-sources{justify-content:space-between;gap:5px;margin-top:17px;padding-top:12px;border-top:1px solid #e4e9ec;font-size:11px}
+#map-sources a{color:#50616b;text-decoration:none}
+#map-sources a:hover{text-decoration:underline}
+@media(max-width:359px){#activity-panel{padding-inline:14px}.metric-info{font-size:12px}.metric-info span+span:before{margin:0 5px}
+#bar svg{margin-left:13px}#q{padding:0 9px}}
+@media(prefers-reduced-motion:reduce){#activity .orbit{animation:none!important}}
+#sources{max-width:min(88vw,36rem);max-height:82dvh;overflow:auto;padding:1.4rem;line-height:1.5;border:0;border-radius:16px;color:#192328} #sources button{float:right;min-width:38px;min-height:38px;background:#edf4fa;border:0;border-radius:50%;font-size:22px}#sources::backdrop{background:#13293f66}
+</style></head>
+<body>
+<main id="map" aria-label="Historical photography of Ukraine"></main>
+<section id="search"><div id="bar"><button id="back" aria-label="Back" hidden>‹</button><svg width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input id="q" type="text" inputmode="search" enterkeyhint="search" autocomplete="off" spellcheck="false" placeholder="Search settlements" aria-label="Search settlements"><button id="clear" aria-label="Close" hidden>×</button></div><div id="results" hidden></div></section>
+<div id="activity-shade" hidden></div>
+<div id="activity" data-state="loading">
+ <button id="activity-toggle" type="button" aria-haspopup="dialog" aria-controls="activity-panel" aria-expanded="false" aria-label="Scan activity" title="Scan activity">
+  <svg viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+   <circle cx="14" cy="14" r="11.4" opacity=".18"/><circle class="orbit" cx="14" cy="14" r="11.4" stroke-dasharray="41 32"/>
+   <path id="activity-symbol" d="M14 9v10m-4-4 4 4 4-4"/>
+  </svg>
+ </button>
+ <section id="activity-panel" role="dialog" aria-label="Scan activity" hidden>
+  <header><h2>Scan activity</h2><span id="activity-label" role="status">Checking</span><button type="button" id="activity-close" aria-label="Close scan activity"><svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></header>
+  <p id="activity-note" hidden></p>
+  <div id="activity-data" hidden>
+   <div class="metric"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4H6a2 2 0 0 0-2 2v3m11-5h3a2 2 0 0 1 2 2v3M4 15v3a2 2 0 0 0 2 2h3m6 0h3a2 2 0 0 0 2-2v-3M8 12h8m-4-4v8"/></svg>Aligned<strong id="activity-published"></strong></div>
+   <progress id="activity-aligned" aria-label="Scans aligned" value="0" max="1"></progress>
+   <div class="metric-info"><span id="activity-aligning"></span><span id="activity-failed"></span><span id="activity-settlements"></span></div>
+
+   <div class="metric"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>Downloaded<strong id="activity-count"></strong></div>
+   <progress id="activity-progress" aria-label="Scans downloaded" value="0" max="1"></progress>
+   <div class="metric-info"><span id="activity-transfers"></span><span id="activity-speed"></span><span id="activity-bytes"></span></div>
+  </div>
+  <footer id="map-sources"><a id="imagery-credit" href="https://www.esri.com/">Powered by Esri</a><a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a><a href="#sources" onclick="document.getElementById('sources').showModal();return false">Map sources</a></footer>
+ </section>
+</div>
+<section id="time" hidden><select id="date" aria-label="Film date"></select><input type="range" id="opacity" aria-label="Film opacity" min="0" max="100" value="100"></section>
+<div id="availability" role="status" hidden></div>
+<dialog id="sources"><form method="dialog"><button aria-label="Close sources">×</button></form><h2>Map sources</h2><p>Historical photographs from <a href="https://earthexplorer.usgs.gov/">USGS EarthExplorer</a>, Declassified Satellite Imagery 1, 2 and 3. The entire photograph must pass alignment checks before any settlement can show it. We check the joins between sections, the image geometry and the position of independent reference features across the frame. If an area fails, the whole scan is withheld. The map displays the full photograph. Alignment checks cannot guarantee the position of every individual feature. The slider reveals the modern map underneath.</p>
+<p>Settlement names and codes from KATOTTG via <a href="https://github.com/alexbabintsev/ua-geo">ua-geo</a>. Boundaries adapted from <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a> and <a href="https://data.humdata.org/dataset/cod-ab-ukr">OCHA Ukraine</a> (<a href="https://services6.arcgis.com/iQmrDAoJ9p9x6OMg/ArcGIS/rest/services/Atlas_2_WFL1/FeatureServer/10">populated areas</a>, CC BY-IGO).</p>
+<p>Street and rail references from the <a href="https://download.geofabrik.de/europe/ukraine.html">Geofabrik Ukraine extract</a>. © OpenStreetMap contributors, ODbL.</p>
+<p>Powered by Esri. Modern basemap from <a href="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer">Esri World Imagery</a> (Esri, Vantor, Earthstar Geographics, GIS User Community). Your browser loads the imagery directly from Esri. Higher zooms magnify the available imagery. <a href="https://leafletjs.com">Leaflet</a>.</p>
+</dialog>
+<script src="/leaflet.js"></script>
+<script>
+'use strict';
+const el=id=>document.getElementById(id),field=el('q'),results=el('results'),date=el('date'),time=el('time');
+const fetchData=async path=>{const response=await fetch('/api/'+path,{cache:'no-store'});if(!response.ok)throw Error('Map data unavailable');return response.json()};
+const map=L.map('map',{attributionControl:false,zoomControl:false,preferCanvas:true,maxZoom:23,minZoom:4,zoomSnap:.25,worldCopyJump:true});
+const viewKey='ukraine-imagery.view.v1';
+function initialView(){
+ try{
+  const view=JSON.parse(localStorage.getItem(viewKey));
+  if(view&&[view.lat,view.lng,view.zoom].every(Number.isFinite)&&Math.abs(view.lat)<=90&&Math.abs(view.lng)<=180&&
+    view.zoom>=map.getMinZoom()&&view.zoom<=map.getMaxZoom())return view
+ }catch{/* Storage may be unavailable in this browser. */}
+ return {lat:50.4501,lng:30.5234,zoom:15}
+}
+const startView=initialView();
+if(!restoreCamera())map.setView([startView.lat,startView.lng],startView.zoom);
+const imageryUrl='https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false';
+const imagery=L.tileLayer(imageryUrl,{
+ maxNativeZoom:19,maxZoom:23,keepBuffer:1,className:'base',crossOrigin:'anonymous',referrerPolicy:'strict-origin-when-cross-origin',
+ attribution:el('imagery-credit').textContent
+});
+// Where fine tiles are missing, crop the same quadrant of the parent tile.
+// Keep Leaflet's original tile position, load callback and cancellation behavior.
+const createImage=imagery.createTile.bind(imagery);
+imagery.createTile=function(coords,done){
+ let zoom=coords.z;
+ return createImage(coords,(error,tile)=>{
+  if(!error||zoom<=17||!tile.isConnected){done(error,tile);return}
+  zoom--;
+  const factor=2**(coords.z-zoom),size=this.getTileSize().x,extent=size*factor;
+  const left=(coords.x%factor)*size,top=(coords.y%factor)*size;
+  tile.style.width=tile.style.height=extent+'px';
+  tile.style.marginLeft=-left+'px';tile.style.marginTop=-top+'px';
+  tile.style.clipPath='inset('+[top,extent-left-size,extent-top-size,left].map(n=>n+'px').join(' ')+')';
+  tile.src=L.Util.template(imageryUrl,{z:zoom,x:Math.floor(coords.x/factor),y:Math.floor(coords.y/factor)})
+ })
+};
+imagery.addTo(map);
+const dots=L.layerGroup().addTo(map);
+let generation="",pins=[],atPlace=null,layer,border,branch=[],seq=0,loadId=0,loadingPlace='',ready=false,revision=0,open=false,editing=false,deb;
+function projection(pair){return L.CRS.EPSG3857.unproject(L.point(pair))}
+function drawPins(){
+ dots.clearLayers();if(atPlace)return;
+ const groups=new Set(),bounds=map.getBounds().pad(.06),step=map.getZoom()<8?22:14;
+ for(const [id,lat,lon,name] of pins){
+  if(!bounds.contains([lat,lon]))continue;
+  const p=map.latLngToContainerPoint([lat,lon]),key=Math.floor(p.x/step)+','+Math.floor(p.y/step);
+  if(groups.has(key))continue;groups.add(key);
+  const dot=L.circleMarker([lat,lon],{radius:map.getZoom()<8?6:7,color:'#fff',weight:2,fillColor:'#136ce2',fillOpacity:1,bubblingMouseEvents:false}).addTo(dots);
+  const t=document.createElement('span');t.textContent=name;dot.bindTooltip(t,{direction:'top'});
+  dot.on('click',()=>choose(id));
+ }
+}
+map.on('moveend',drawPins);
+let refreshOnClose=false;
+function closeList(){if(refreshOnClose){refreshOnClose=false;generation=''}seq++;open=false;results.hidden=true;field.blur();field.value=atPlace?.en||'';field.placeholder='Search settlements';el('clear').hidden=!atPlace;el('back').hidden=true;editing=false}
+function note(s){let p=document.createElement('p');p.textContent=s;results.replaceChildren(p)}
+async function showList(){
+ if(!open)return;
+ const step=branch.at(-1),value=field.value.trim(),ticket=++seq;
+ el('back').hidden=!(step||value);field.placeholder=step?.en||'Search settlements';el('clear').hidden=false;results.hidden=false;
+ try{
+  const data=await fetchData(value?'search?q='+encodeURIComponent(value):step?'region/'+step.id:'directory');
+  if(ticket!==seq||!open)return;
+  const rows=value?data:step?data.children:data.rows;
+  if(!rows.length){note(value?'No scans found.':'No imagery available yet.');return}
+  const list=document.createDocumentFragment();
+  for(const row of rows){
+   const leaf=row.level===4||row.k==='K',entry=document.createElement('button'),name=document.createElement('span'),alt=document.createElement('small');
+   entry.className='item';name.textContent=row.en||row.name;alt.textContent=[row.name,row.district,row.oblast].filter(Boolean).join(' · ');name.append(document.createElement('br'),alt);entry.append(name);
+   if(!leaf){let count=document.createElement('b');count.textContent=row.count+' ›';entry.append(count)}
+   entry.onclick=()=>{if(leaf){choose(row.id);return}field.blur();field.value='';branch.push(row);results.scrollTop=0;showList()};
+   list.append(entry)
+  }
+  results.replaceChildren(list)
+ }catch{if(ticket===seq)note('Reconnecting…')}
+}
+field.onfocus=()=>{if(!open){open=true;field.value='';branch=[]}showList()};
+field.oninput=()=>{clearTimeout(deb);++seq;deb=setTimeout(showList,120)};
+field.onkeydown=e=>{if(e.key==='Enter')results.querySelector('.item')?.click();if(e.key==='Escape')closeList()};
+el('back').onclick=()=>{if(field.value)field.value='';else branch.pop();field.blur();showList()};
+el('clear').onclick=()=>{if(open){closeList();return}reset()};
+function reset(update=true){loadId++;atPlace=null;loadingPlace='';if(layer)map.removeLayer(layer);if(border)map.removeLayer(border);time.hidden=true;closeList();document.title='Ukraine · Historical maps';if(update)history.pushState({},'','/');drawPins()}
+function cameraHash(){
+ const p=map.getCenter();
+ return '#'+map.getZoom()+'/'+p.lat.toFixed(6)+'/'+p.lng.toFixed(6)
+}
+function restoreCamera(){
+ const parts=location.hash.slice(1).split('/').map(Number);
+ const [zoom,lat,lon]=parts;
+ if(parts.length===3&&zoom>=4&&zoom<=map.getMaxZoom()&&lat>40&&lat<56&&lon>14&&lon<50){
+  map.setView([lat,lon],zoom,{animate:false});
+  return true
+ }
+ return false
+}
+map.on('moveend',()=>{
+ const {lat,lng}=map.getCenter().wrap();
+ try{localStorage.setItem(viewKey,JSON.stringify({lat,lng,zoom:map.getZoom()}))}catch{/* Keep navigation available without storage. */}
+ if(atPlace&&!loadingPlace&&location.pathname==='/place/'+atPlace.id)
+  history.replaceState({},'',location.pathname+location.search+cameraHash())
+});
+let noticeTimer;
+function notice(message){
+ const item=el('availability');
+ clearTimeout(noticeTimer);item.textContent=message;item.hidden=false;
+ noticeTimer=setTimeout(()=>item.hidden=true,4500)
+}
+function selectFilm(){
+ if(!atPlace)return;
+ const film=atPlace.films.find(x=>x.id===date.value);if(!film)return;
+ const box=L.geoJSON(JSON.parse(film.coords)).getBounds().pad(.45).extend([atPlace.lat,atPlace.lon]).pad(.12);
+ const previousLayer=layer;
+ layer=L.tileLayer('/api/image/'+film.id+'/tile?place='+atPlace.id+'&z={z}&x={x}&y={y}',{tileSize:512,zoomOffset:-1,opacity:+el('opacity').value/100,maxNativeZoom:22,maxZoom:23,minZoom:4,bounds:box,keepBuffer:1,noWrap:true,updateWhenIdle:true}).addTo(map);
+ // The tile coordinates belong to the audited whole-frame grid.
+ // Do not apply a further viewport-dependent registration.
+ if(previousLayer){
+  const discard=()=>{if(map.hasLayer(previousLayer))map.removeLayer(previousLayer)};
+  layer.once('load',discard);
+  layer.once('tileload',discard);
+  layer.once('remove',discard);
+  setTimeout(discard,1800)
+ }
+ history.replaceState({},'','/place/'+atPlace.id+'?film='+film.id+cameraHash())
+}
+date.onchange=selectFilm;el('opacity').oninput=e=>layer?.setOpacity(+e.target.value/100);
+async function choose(id,keep=false,desired='',push=true){
+ const ticket=++loadId;closeList();loadingPlace=id;
+ try{
+  const place=await fetchData('place/'+id);if(ticket!==loadId)return;
+  if(!place.films?.length){
+   reset(false);history.replaceState({},'','/');
+   if(place.lat&&!keep)map.setView([place.lat,place.lon],11);
+   notice('No scans here yet.');return
+  }
+  const previous=keep?date.value:desired;
+  atPlace=place;loadingPlace='';field.value=place.en;el('clear').hidden=false;time.hidden=false;document.title=place.en+' · Historical maps';dots.clearLayers();
+  const days=Object.create(null);
+  date.replaceChildren(...place.films.map(f=>{
+   const n=days[f.day]=(days[f.day]||0)+1;
+   let opt=new Option(f.day.replaceAll('-','.')+(n>1?' · '+n:''),f.id);opt.title=f.id;return opt
+  }));
+  date.value=place.films.some(x=>x.id===previous)?previous:(place.films.find(x=>x.cover>.96)||place.films[0]).id;
+  if(!keep){
+   if(border)map.removeLayer(border);
+   if(place.shape)border=L.geoJSON(place.shape,{coordsToLatLng:projection,weight:1.5,dashArray:'5 5',color:'#50b8ff',fill:false,interactive:false}).addTo(map);
+   const initial=place.films.find(f=>f.id===date.value);
+   const [x,y,u,v]=initial?.focusBounds||place.bbox;
+   if(push||!restoreCamera())map.fitBounds([projection([x,y]),projection([u,v])],{paddingTopLeft:[24,86],paddingBottomRight:[24,90],maxZoom:16,animate:false})
+  }
+  if(push)history.pushState({},'','/place/'+id);
+  if(previous&&previous!==date.value)notice('Requested scan unavailable. Showing '+date.selectedOptions[0].textContent+'.');
+  if(layer&&keep&&previous===date.value)return;
+  if(layer){map.removeLayer(layer);layer=null}
+  selectFilm()
+ }catch{if(ticket===loadId){loadingPlace='';setTimeout(()=>{if(ticket===loadId&&!open)choose(id,keep,desired,false)},4000)}}
+}
+map.on('click',e=>{
+ if(open){closeList();return}
+ if(atPlace)return;
+ const closest=pins.map(p=>[p,map.latLngToContainerPoint([p[1],p[2]]).distanceTo(e.containerPoint)]).filter(p=>p[1]<24).sort((a,b)=>a[1]-b[1])[0];
+ if(closest)choose(closest[0][0])
+});
+function route(){
+ const match=location.pathname.match(/^\/place\/(UA\d{17})/);
+ if(match)choose(match[1],false,new URLSearchParams(location.search).get('film'),false);else reset(false)
+}
+window.onpopstate=route;
+async function refresh(force=false){
+
+ const stamp=await fetchData('generation').catch(()=>null);
+ if(!stamp)return;
+ if(!force&&generation===stamp.id&&ready)return;
+ if(generation && generation.split('-')[0]!==stamp.id.split('-')[0])reset(false);
+ generation=stamp.id;
+ const ticket=++revision;
+ try{
+  const next=await fetchData('pins');if(ticket!==revision)return;
+  pins=next;ready=true;drawPins();
+  if(open)showList();
+  if(loadingPlace)return;
+  if(atPlace){
+   if(!pins.some(p=>p[0]===atPlace.id)){reset(false);history.replaceState({},'','/');return}
+
+   if(open){refreshOnClose=true;return}
+   choose(atPlace.id,true,'',false)
+  }
+ }catch{ready=false}
+}
+setInterval(()=>{if(!document.hidden)refresh()},8000);
+window.addEventListener('pageshow',e=>{if(e.persisted)refresh(true)});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh(true)});
+route();refresh(true);
+
+</script>
+<script>
+'use strict';
+(()=>{
+ const get=name=>document.getElementById('activity-'+name);
+ const root=document.getElementById('activity'),button=get('toggle'),panel=get('panel'),shade=get('shade');
+ const number=value=>value.toLocaleString('en-US');
+ const bytes=value=>{
+  const units=['B','KB','MB','GB','TB'],unit=Math.max(0,Math.min(4,Math.floor(Math.log10(Math.max(1,value))/3)));
+  return (value/1000**unit).toLocaleString('en-US',{maximumFractionDigits:unit===4?3:1})+' '+units[unit]
+ };
+ const words={running:'Live',paused:'Paused',idle:'Idle',offline:'Offline',loading:'Checking'};
+ const icons={running:'M14 9v10m-4-4 4 4 4-4',paused:'M12 10v8m4-8v8',idle:'M10 14h8',offline:'M14 9v6m0 3v.1'};
+ let fetching=false,last=0;
+ function setState(state){
+  root.dataset.state=state;
+  get('label').textContent=words[state];
+  get('symbol').setAttribute('d',icons[state]||icons.running);
+  button.setAttribute('aria-label','Scan activity, '+words[state]);
+ }
+ function render(s){
+  setState(s.state);
+  get('note').hidden=true;
+  get('data').hidden=false;
+  function progress(label,bar,count){
+   get(label).textContent=number(count)+' / '+number(s.total);
+   get(bar).max=s.total||1;
+   get(bar).value=count;
+  }
+  progress('published','aligned',s.published);
+  get('aligning').textContent=number(s.aligning)+' active';
+  get('failed').textContent=number(s.failed)+' failed';
+  get('settlements').textContent=number(s.settlements)+(s.settlements===1?' settlement':' settlements');
+  progress('count','progress',s.downloaded);
+  get('transfers').textContent=number(s.downloading)+' active';
+  get('speed').textContent=bytes(s.bytesPerSecond??0)+'/s';
+  const remaining=Math.max(0,s.totalBytes-s.bytes);
+  get('bytes').textContent=bytes(s.bytes)+' of '+bytes(s.totalBytes)+(remaining?' · '+bytes(remaining)+' left':'');
+ }
+ function unavailable(){
+  setState('offline');
+  get('data').hidden=true;
+  get('note').hidden=false;
+  get('note').textContent='Waiting for a connection…'
+ }
+ async function update(force=false){
+  if(document.hidden||fetching||(!force&&Date.now()-last<(panel.hidden?4500:2500)))return;
+  fetching=true;last=Date.now();
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),9000);
+  try{
+   const response=await fetch('/api/activity',{cache:'no-store',signal:controller.signal});
+   if(!response.ok)throw Error();
+   render(await response.json())
+  }catch{unavailable()}finally{clearTimeout(timer);fetching=false}
+ }
+ function display(show,restore=true){
+  if(show&&!document.getElementById('results').hidden)closeList();
+  panel.hidden=shade.hidden=!show;
+  button.setAttribute('aria-expanded',String(show));
+  if(show){
+   panel.scrollTop=0;
+   get('close').focus({preventScroll:true});
+   update(true)
+  }else if(restore)button.focus({preventScroll:true})
+ }
+ button.addEventListener('click',()=>display(panel.hidden));
+ get('close').addEventListener('click',()=>display(false));
+ shade.addEventListener('click',()=>display(false));
+ document.addEventListener('focusin',e=>{if(!panel.hidden&&!root.contains(e.target))display(false,false)});
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!panel.hidden){e.preventDefault();display(false)}});
+ window.addEventListener('popstate',()=>{if(!panel.hidden)display(false,false)});
+
+ document.addEventListener('visibilitychange',()=>update(true));
+ window.addEventListener('online',()=>update(true));
+ window.addEventListener('offline',unavailable);
+ setInterval(()=>update(),5000);
+ update(true)
+})();
+
+</script>
+</body></html>

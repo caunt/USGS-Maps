@@ -1,0 +1,6 @@
+*
+!Makefile
+!.clang-format
+!.clang-tidy
+!src/
+!tests/

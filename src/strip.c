@@ -1,0 +1,276 @@
+#include "vision.h"
+#include <stdlib.h>
+#include <string.h>
+
+Image texture_band(Image source, int step, bool training) {
+    int w = source.w, h = source.h;
+    Image x = image(w, h), mask = image(w, h);
+    for (int y = 0; y < h; y++)
+        for (int i = 0; i < w; i++) {
+            float valid = (!training || !reserved(i / 24, y / 24)) ? 1.f : 0.f;
+            *at(x, i, y) = *at(source, i, y) * valid;
+            *at(mask, i, y) = valid;
+        }
+    Image g = image(w, h), mass = image(w, h);
+    gaussian(x, g, 1.15, 0, false);
+    gaussian(mask, mass, 1.15, 0, false);
+    for (size_t i = 0; i < count_pixels(x); i++)
+        x.p[i] = fminf(30.f, fabsf(x.p[i] - g.p[i] * mask.p[i] / fmaxf(.01f, mass.p[i])));
+    discard(g.p);
+    discard(mass.p);
+    int a = (int)lrint((double)w / step), b = (int)lrint((double)h / step);
+    // The reduction grid starts at the first film pixel, including partial edge bins.
+    Image high = image(a, b), weight = image(a, b);
+    for (int y = 0; y < b; y++)
+        for (int i = 0; i < a; i++) {
+            float sum = 0, amount = 0;
+            int right = imin(w, (i + 1) * step), bottom = imin(h, (y + 1) * step);
+            for (int j = y * step; j < bottom; j++)
+                for (int k = i * step; k < right; k++) {
+                    sum += *at(x, k, j);
+                    amount += *at(mask, k, j);
+                }
+            float n = (float)((right - i * step) * (bottom - y * step));
+            *at(high, i, y) = sum / n;
+            *at(weight, i, y) = amount / n;
+        }
+    discard(x.p);
+    discard(mask.p);
+    gaussian(high, high, .8, 0, false);
+    gaussian(weight, weight, .8, 0, false);
+    Image mean = image(a, b), den = image(a, b), variance = image(a, b);
+    for (size_t i = 0; i < count_pixels(high); i++) {
+        high.p[i] = logf(.45f + high.p[i] / fmaxf(1e-6f, weight.p[i]));
+        mean.p[i] = high.p[i] * weight.p[i];
+    }
+    gaussian(mean, mean, 9, 0, false);
+    gaussian(weight, den, 9, 0, false);
+    for (size_t i = 0; i < count_pixels(high); i++) {
+        high.p[i] -= mean.p[i] / fmaxf(.00001f, den.p[i]);
+        variance.p[i] = high.p[i] * high.p[i] * weight.p[i];
+    }
+    gaussian(variance, variance, 12, 0, false);
+    gaussian(weight, den, 12, 0, false);
+    for (size_t i = 0; i < count_pixels(high); i++) {
+        float var = variance.p[i] / fmaxf(.00001f, den.p[i]);
+        high.p[i] = weight.p[i] > .01f ? (float)clamp(high.p[i] / sqrtf(.018f + var), -2., 2.) : 0;
+    }
+    discard(mean.p);
+    discard(den.p);
+    discard(variance.p);
+    discard(weight.p);
+    return high;
+}
+
+static Image panorama(const Camera *c, Bounds box, int factor) {
+    int w = (int)lrint((box.right - box.left) / factor), h = (int)lrint((box.bottom - box.top) / factor);
+    Image out = image(w, h);
+    Matrix global = resize_map((int)lrint(box.right - box.left), (int)lrint(box.bottom - box.top), w, h);
+    global.v[2] += box.left;
+    global.v[5] += box.top;
+    for (int i = 0; i < c->n; i++) {
+        const Sheet *s = c->sheet + i;
+        Rect b = s->clip;
+        int dx = b.right - b.left, dy = b.bottom - b.top;
+        int nx = (int)lrint((double)dx / factor), ny = (int)lrint((double)dy / factor);
+        Image raw = read_sheet(s, b, nx, ny);
+        Matrix local = resize_map(dx, dy, nx, ny);
+        local.v[2] += b.left;
+        local.v[5] += b.top;
+        Matrix mapping = compose(inverse(local), compose(s->transform, global));
+        for (size_t k = 0; k < count_pixels(raw); k++)
+            raw.p[k] = nearbyintf(raw.p[k]);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                Point p = project(mapping, pt(x, y));
+                if (p.x >= 0 && p.y >= 0 && p.x < nx && p.y < ny)
+                    *at(out, x, y) = nearbyintf(linear(raw, p.x, p.y));
+            }
+        discard(raw.p);
+    }
+    return out;
+}
+
+enum { SECTIONS = 15, OPTIONS = 8, DOWNSAMPLE = 16 };
+typedef struct {
+    Point p;
+    double score, sy;
+    int sign;
+} Vote;
+static int strongest(const void *a, const void *b) {
+    const Vote *p = a, *q = b;
+    return (p->score < q->score) - (p->score > q->score);
+}
+
+static int search_section(Matcher *m, Image ref, Image src, int x, int half, Vote *selected) {
+    Vote peaks[180];
+    int found = 0;
+    for (int sign = 1; sign >= -1; sign -= 2)
+        for (int i = 0; i < 5; i++)
+            for (int j = 0; j < 3; j++)
+                for (int k = -1; k <= 1; k++) {
+                    double sx = .8 + .15 * i, sy = .8 + .15 * j, shear = k * .15;
+                    int w = (int)lrint(1.65 * half * sx), h = (int)lrint(1.6 * half * sy);
+                    if (w > ref.w || h > ref.h || !w || !h)
+                        continue;
+                    Image pattern = image(w, h);
+                    for (int v = 0; v < h; v++)
+                        for (int u = 0; u < w; u++) {
+                            double along = (u - w * .5) * sign / sx;
+                            double across = (v - h * .5 - shear * (u - w * .5)) * sign / sy;
+                            double px = nearbyint((x + along) * 32.) / 32.,
+                                   py = nearbyint((src.h * .5 + across) * 32.) / 32.;
+                            if (px >= x - half && px < x + half)
+                                *at(pattern, u, v) = sample(src, px, py);
+                        }
+                    Image scores = image(ref.w - w + 1, ref.h - h + 1);
+                    matcher_scores(m, pattern.p, w, h, w, count_pixels(pattern), scores.p, true);
+                    for (int rank = 0; rank < 2; rank++) {
+                        int index = 0;
+                        for (int t = 1; t < scores.w * scores.h; t++)
+                            if (scores.p[t] > scores.p[index])
+                                index = t;
+                        int u = index % scores.w, v = index / scores.w;
+                        peaks[found++] = (Vote){pt(u + w * .5, v + h * .5), scores.p[index], sy, sign};
+                        for (int row = imax(0, v - 10); row <= imin(v + 10, scores.h - 1); row++)
+                            for (int col = imax(0, u - 10); col <= imin(u + 10, scores.w - 1); col++)
+                                if ((row - v) * (row - v) + (col - u) * (col - u) <= 100)
+                                    *at(scores, col, row) = -1;
+                    }
+                    discard(pattern.p);
+                    discard(scores.p);
+                }
+    qsort(peaks, (size_t)found, sizeof(Vote), strongest);
+    int n = 0;
+    for (int i = 0; i < found && n < OPTIONS; i++) {
+        bool ok = true;
+        for (int j = 0; j < n; j++)
+            if (length(sub(peaks[i].p, selected[j].p)) < 5)
+                ok = false;
+        if (ok)
+            selected[n++] = peaks[i];
+    }
+    return n;
+}
+
+static Image strip_map(const Frame *frame, Point pad) {
+    int w = (int)ceil(frame->camera.span.x * 4 / 144) * 144 + 2 * (int)pad.x;
+    int h = (int)ceil(frame->camera.span.y * 4 / 144) * 144 + 2 * (int)pad.y;
+    Image target = image(w / DOWNSAMPLE, h / DOWNSAMPLE);
+    for (int x = 0; x < w; x += 6912) {
+        Frame part = *frame;
+        part.origin = sub(pt(x, 0), pad);
+        part.w = imin(6912, w - x);
+        part.h = h;
+        Image map = esri(&part, 1), reduced = texture_band(map, DOWNSAMPLE, true);
+        for (int y = 0; y < reduced.h; y++)
+            memcpy(at(target, x / DOWNSAMPLE, y), at(reduced, 0, y), (size_t)reduced.w * sizeof(float));
+        discard(map.p);
+        discard(reduced.p);
+    }
+    return target;
+}
+
+void find_strip(Frame *f, Bounds box, double width) {
+    void *mark = checkpoint();
+    Camera *c = &f->camera;
+    double height = box.bottom - box.top, xspan = c->span.x * 4, yspan = c->span.y * 4;
+    int factor = imax(1, (int)lrint(height / yspan));
+    Image initial = panorama(c, box, factor);
+    Image film = texture_band(initial, DOWNSAMPLE, false);
+    discard(initial.p);
+    Point pad = pt(ceil(.06 * xspan / 144) * 144, ceil(.9 * yspan / 144) * 144);
+    Image target = strip_map(f, pad);
+    int half = (int)fmin(film.h * .39, film.w * .16);
+    int xs[SECTIONS], sizes[SECTIONS];
+    Vote votes[SECTIONS][OPTIONS] = {0};
+    Matcher *matcher = new_matcher(target.w, target.h, 1);
+    matcher_set(matcher, target.p, target.w, count_pixels(target));
+    for (int i = 0; i < SECTIONS; i++) {
+        xs[i] = half + (film.w - 2 * half) * i / (SECTIONS - 1);
+        sizes[i] = search_section(matcher, target, film, xs[i], half, votes[i]);
+        if (atomic_load(&app.stop)) {
+            close_matcher(matcher);
+            reject("stopped");
+        }
+    }
+    close_matcher(matcher);
+    double theta = c->theta, best = 0, start = 0;
+    int n = 0, sign = 0, first = 0, last = 0;
+    double design[SECTIONS * 2], right[SECTIONS * 2], ratios[SECTIONS];
+    for (int phase = 0; phase < 5; phase++) {
+        double left = (box.right - width) + (box.left - (box.right - width)) * phase * .25;
+        double angle[SECTIONS], across[SECTIONS];
+        for (int i = 0; i < SECTIONS; i++) {
+            double raw = box.left + (xs[i] + .5) * DOWNSAMPLE * factor - .5;
+            angle[i] = ((raw - left) / width - .5) * (2 * theta);
+            across[i] = (.5 + .5 * tan(angle[i]) / tan(theta)) * xspan / DOWNSAMPLE;
+        }
+        for (int i = 0; i < SECTIONS; i++)
+            for (int j = i + 4; j < SECTIONS; j++)
+                for (int a = 0; a < sizes[i]; a++)
+                    for (int b = 0; b < sizes[j]; b++) {
+                        Vote u = votes[i][a], v = votes[j][b];
+                        if (u.sign != v.sign || across[i] == across[j])
+                            continue;
+                        Point slope = mul(sub(v.p, u.p), 1 / (across[j] - across[i]));
+                        if (slope.x * u.sign <= .7 || slope.x * u.sign >= 1.35 || fabs(slope.y) > .3)
+                            continue;
+                        int picks[SECTIONS];
+                        double score = 0;
+                        for (int t = 0; t < SECTIONS; t++) {
+                            Point expected = add(u.p, mul(slope, across[t] - across[i]));
+                            double strength = 0;
+                            picks[t] = -1;
+                            for (int l = 0; l < sizes[t]; l++) {
+                                Vote p = votes[t][l];
+                                double d = len2(sub(p.p, expected));
+                                if (p.sign != u.sign || d >= 81)
+                                    continue;
+                                double value = p.score * p.score / (1 + d / 36);
+                                if (value > strength) {
+                                    strength = value;
+                                    picks[t] = l;
+                                }
+                            }
+                            score += strength;
+                        }
+                        if (score <= best)
+                            continue;
+                        best = score;
+                        start = left;
+                        sign = u.sign;
+                        n = 0;
+                        for (int t = 0; t < SECTIONS; t++)
+                            if (picks[t] >= 0) {
+                                Vote win = votes[t][picks[t]];
+                                if (!n)
+                                    first = xs[t];
+                                last = xs[t];
+                                double nominal = across[t] * DOWNSAMPLE;
+                                design[n * 2] = sign < 0 ? xspan - nominal : nominal;
+                                design[n * 2 + 1] = 1;
+                                Point actual = sub(mul(add(win.p, pt(.5, .5)), DOWNSAMPLE), pad);
+                                right[n * 2] = actual.x;
+                                right[n * 2 + 1] = actual.y;
+                                ratios[n] =
+                                    win.sy * height * cos(angle[t]) / (factor * yspan * cos(.7 * theta));
+                                n++;
+                            }
+                    }
+    }
+    if (n < 4 || last - first <= film.w * .44)
+        reject("inconsistent panorama landmarks");
+    double fit[4];
+    fit_linear(design, right, NULL, n, 2, 2, fit);
+    double ratio = percentile(ratios, n, .5);
+    if (!(fit[0] > .6 && fit[0] < 1.5 && ratio > .6 && ratio < 1.5))
+        reject("invalid panorama scale");
+    Matrix base = {{fit[0], 0, fit[2] / 4, fit[1], ratio, (fit[3] - ratio * yspan / 2) / 4, 0, 0, 1}};
+    c->camera = inverse(base);
+    c->bounds[0] = start;
+    c->bounds[2] = start + width;
+    c->flip = sign < 0;
+    log_line("%s panorama %d of %d sections", f->film->id, n, SECTIONS);
+    rewind_work(mark);
+}

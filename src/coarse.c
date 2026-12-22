@@ -1,0 +1,184 @@
+#include "vision.h"
+#include <string.h>
+
+typedef struct {
+    int w, h, n;
+    double coefficients[22];
+    Image heights;
+} Sweep;
+
+static void terms(const Sweep *s, Point p, double *v) {
+    double x = 2 * p.x / s->w - 1, y = 2 * p.y / s->h - 1;
+    v[0] = 1;
+    v[1] = x;
+    v[2] = y;
+    v[3] = x * x;
+    v[4] = x * y;
+    v[5] = y * y;
+    v[6] = x * x * x;
+    v[7] = x * x * y;
+    if (s->n > 8) {
+        double z = linear(s->heights, p.x / GAP, p.y / GAP);
+        v[8] = z;
+        v[9] = z * x;
+        v[10] = z * y;
+    }
+}
+static Point predict(const Sweep *s, Point p) {
+    double values[11];
+    terms(s, p, values);
+    Point move = {0};
+    for (int i = 0; i < s->n; i++) {
+        move.x += s->coefficients[2 * i] * values[i];
+        move.y += s->coefficients[2 * i + 1] * values[i];
+    }
+    return add(p, move);
+}
+
+static Matches follow_strip(Sweep *s, Image target, Image film, int step) {
+    Image a = texture_band(target, step, true), b = texture_band(film, step, true);
+    Matrix scale = resize_map(s->w, s->h, a.w, a.h), shrink = inverse(scale);
+    Image aligned = image(a.w, a.h);
+    for (int y = 0; y < a.h; y++)
+        for (int x = 0; x < a.w; x++) {
+            Point p = project(shrink, predict(s, project(scale, pt(x, y))));
+            *at(aligned, x, y) = sample(b, nearbyint(p.x * 32) / 32, nearbyint(p.y * 32) / 32);
+        }
+    Matches pairs = patches(a, aligned, 10, .85 * 2 / 3);
+    int used = 0;
+    for (int i = 0; i < pairs.n; i++) {
+        Point p = project(scale, pairs.a[i].p), q = predict(s, project(scale, pairs.a[i].d));
+        if (!reserved((int)floor((p.x + .5) / 24), (int)floor((p.y + .5) / 24)))
+            pairs.a[used++] = (Match){p, q};
+    }
+    pairs.n = used;
+    if (pairs.n < 20)
+        reject("too few independent strip landmarks");
+    if (step == 16) {
+        bool *mask = temporary((size_t)pairs.n, sizeof(bool));
+        Matrix fit = identity();
+        if (robust_fit(pairs, AFFINE, 2 * step, 5000, &fit, mask) < 15)
+            reject("inconsistent image landmarks");
+        Point mid = pt(.5 * s->w, .5 * s->h);
+        Point shift = sub(project(fit, mid), mid);
+        s->coefficients[0] = shift.x;
+        s->coefficients[1] = shift.y;
+        s->coefficients[2] = (fit.v[0] - 1) * mid.x;
+        s->coefficients[3] = fit.v[3] * mid.x;
+        s->coefficients[4] = fit.v[1] * mid.y;
+        s->coefficients[5] = (fit.v[4] - 1) * mid.y;
+    }
+    if (step == 2) {
+        Image z = s->heights;
+        int n = z.w * z.h;
+        double *heights = temporary((size_t)n, sizeof(double));
+        for (int i = 0; i < n; i++)
+            heights[i] = z.p[i];
+        double middle = percentile(heights, n, .5);
+        for (int i = 0; i < n; i++)
+            z.p[i] = (float)((z.p[i] - middle) / 10);
+        s->n = 11;
+    }
+    double *basis = temporary(area(pairs.n, s->n), sizeof(double)),
+           *rhs = temporary(area(pairs.n, 2), sizeof(double));
+    double *weight = temporary((size_t)pairs.n, sizeof(double));
+    for (int i = 0; i < pairs.n; i++) {
+        Match m = pairs.a[i];
+        terms(s, m.p, basis + i * s->n);
+        rhs[i * 2] = m.d.x - m.p.x;
+        rhs[i * 2 + 1] = m.d.y - m.p.y;
+    }
+    const double widths[] = {3, 1.5, 1, .75};
+    for (int k = 0; k < 4; k++) {
+        double width = step * widths[k];
+        for (int i = 0; i < pairs.n; i++) {
+            Point d = sub(predict(s, pairs.a[i].p), pairs.a[i].d);
+            weight[i] = 1 / (1 + len2(d) / (width * width));
+        }
+        fit_linear(basis, rhs, weight, pairs.n, s->n, 2, s->coefficients);
+    }
+    double left = INFINITY, right = -INFINITY;
+    int n = 0;
+    for (int i = 0; i < pairs.n; i++) {
+        Match m = pairs.a[i];
+        if (length(sub(predict(s, m.p), m.d)) > imax(6, step * 2))
+            continue;
+        left = fmin(left, m.p.x);
+        right = fmax(right, m.p.x);
+        pairs.a[n++] = m;
+    }
+    if (n < 15 || right - left <= s->w * .4)
+        reject("inconsistent strip landmarks");
+    log_line("Strip landmarks %d of %d", n, pairs.n);
+    pairs.n = n;
+    return pairs;
+}
+
+static void calibration(Frame *f, Point *observed) {
+    Camera *c = &f->camera;
+    int w = c->grid.w, h = c->grid.h;
+    Point center = add(f->origin, pt(.5, .5));
+    double *drift = temporary((size_t)w, sizeof(double));
+    double max_slope = 0;
+    for (int i = 0; i < w; i++) {
+        Point top = observed[i], bottom = observed[(h - 1) * w + i];
+        max_slope = fmax(max_slope, fabs(bottom.x - top.x) / ((h - 1) * GAP));
+        Point a = project(c->camera, mul(add(top, center), .25)),
+              b = project(c->camera, mul(add(bottom, center), .25));
+        drift[i] = (b.x - a.x) / (b.y - a.y);
+    }
+    if (max_slope <= .198)
+        return;
+    double slope = percentile(drift, w, .5);
+    Matrix tilt = {{1, slope, -slope * c->span.y * .5, 0, 1, 0, 0, 0, 1}};
+    Matrix original = c->camera;
+    c->camera = compose(tilt, c->camera);
+    Matrix back = inverse(c->camera);
+    for (int i = 0; i < w * h; i++) {
+        Point p = project(original, mul(add(observed[i], center), .25));
+        observed[i] = sub(mul(project(back, p), 4), center);
+    }
+}
+
+void coarse(Frame *f, Image film, Image target, bool first) {
+    Camera *c = &f->camera;
+    Grid g = c->grid;
+    void *mark = checkpoint();
+    Point *delta = temporary(area(g.w, g.h), sizeof(Point));
+    Matches ties = {0};
+    if (f->panorama) {
+        Sweep s = {.w = f->w, .h = f->h, .n = 8, .heights = elevation(f, GAP)};
+        for (int step = 16; step >= 2; step /= 2)
+            ties = follow_strip(&s, target, film, step);
+        for (int y = 0; y < g.h; y++)
+            for (int x = 0; x < g.w; x++)
+                delta[y * g.w + x] = predict(&s, pt(x * GAP, y * GAP));
+        if (first)
+            calibration(f, delta);
+    } else {
+        Matrix transform = identity();
+        ties = local_pose(target, film, &transform);
+        if (transform.v[0] < 0) {
+            if (!first)
+                reject("inconsistent camera orientation");
+            c->flip = !c->flip;
+            Image turned = render(f, 1, true);
+            ties = local_pose(target, turned, &transform);
+        }
+        if (transform.v[0] <= 0)
+            reject("inconsistent camera orientation");
+        for (int y = 0; y < g.h; y++)
+            for (int x = 0; x < g.w; x++)
+                delta[y * g.w + x] = project(transform, pt(x * GAP, y * GAP));
+    }
+    for (int y = 0; y < g.h; y++)
+        for (int x = 0; x < g.w; x++)
+            delta[y * g.w + x] = sub(delta[y * g.w + x], pt(x * GAP, y * GAP));
+    update_grid(&g, delta);
+    // Keep the control positions for rejecting close-by validation points.
+    f->controls.n = f->controls.cap = ties.n;
+    f->controls.a = allocate((size_t)ties.n, sizeof(Match));
+    for (int i = 0; i < ties.n; i++)
+        f->controls.a[i] = (Match){add(ties.a[i].p, f->origin), ties.a[i].d};
+    rewind_work(mark);
+}
