@@ -1,5 +1,4 @@
 #include "road.h"
-#include <geos_c.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,8 +48,8 @@ static GEOSGeometry *exposure(GEOSContextHandle_t context, const Camera *c) {
     return all;
 }
 
-static double overlap(GEOSContextHandle_t g, const GEOSGeometry *poly, const GEOSGeometry *frame,
-                      Camera *camera) {
+double place_overlap(GEOSContextHandle_t g, const GEOSGeometry *poly, const GEOSGeometry *frame,
+                     Camera *camera) {
     GEOSGeometry *boundary = GEOSDensify_r(g, poly, 5.);
     GEOSGeometry *points = boundary ? GEOSGeom_transformXY_r(g, boundary, film_position, camera) : NULL;
 
@@ -59,6 +58,16 @@ static double overlap(GEOSContextHandle_t g, const GEOSGeometry *poly, const GEO
 
     if (!points)
         return -1;
+
+    // Point-only settlements have no area to divide by. Test their
+    // projected location against the same photo footprint as a polygon.
+    if (GEOSGeomTypeId_r(g, poly) == GEOS_POINT) {
+        int covered = GEOSisEmpty_r(g, points) ? 2 : GEOSCovers_r(g, frame, points);
+
+        GEOSGeom_destroy_r(g, points);
+
+        return covered == 2 ? -1. : covered;
+    }
 
     GEOSGeometry *valid = GEOSMakeValid_r(g, points);
 
@@ -193,7 +202,7 @@ void check_places(const Frame *f, Map *map, const RoadTest *test, Scores *scores
             if (!poly)
                 break;
 
-            double ratio = overlap(g, poly, outline, &camera);
+            double ratio = place_overlap(g, poly, outline, &camera);
 
             if (ratio > 0) {
                 entries[n++] = (Location){i, ratio};

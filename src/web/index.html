@@ -256,7 +256,7 @@ async function choose(id,keep=false,desired='',push=true){
   date.value=place.films.some(x=>x.id===previous)?previous:(place.films.find(x=>x.cover>.96)||place.films[0]).id;
   if(!keep){
    if(border)map.removeLayer(border);
-   if(place.shape)border=L.geoJSON(place.shape,{coordsToLatLng:projection,weight:1.5,dashArray:'5 5',color:'#50b8ff',fill:false,interactive:false}).addTo(map);
+   if(place.shape)border=L.geoJSON(place.shape,{coordsToLatLng:projection,pointToLayer:(_,p)=>L.circleMarker(p,{radius:6}),weight:1.5,dashArray:'5 5',color:'#50b8ff',fill:false,interactive:false}).addTo(map);
    const initial=place.films.find(f=>f.id===date.value);
    const [x,y,u,v]=initial?.focusBounds||place.bbox;
    if(push||!restoreCamera())map.fitBounds([projection([x,y]),projection([u,v])],{paddingTopLeft:[24,86],paddingBottomRight:[24,90],maxZoom:16,animate:false})

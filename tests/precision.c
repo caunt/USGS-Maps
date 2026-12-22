@@ -214,3 +214,28 @@ Test(camera, border_windows_keep_all_pixels_and_the_sampling_lattice) {
         }
     }
 }
+
+Test(coverage, distinguishes_point_locations_from_area_boundaries) {
+    Camera camera = {.axis = identity(),
+                     .camera = identity(),
+                     .span = {100, 100},
+                     .theta = .0001,
+                     .bounds = {0, 0, 100, 100}};
+    GEOSContextHandle_t g = GEOS_init_r();
+    GEOSGeometry *frame = GEOSGeom_createRectangle_r(g, 10, 10, 80, 80);
+    GEOSGeometry *inside = GEOSGeom_createPointFromXY_r(g, 50, 50);
+    GEOSGeometry *outside = GEOSGeom_createPointFromXY_r(g, 5, 50);
+    GEOSGeometry *empty = GEOSGeom_createEmptyPoint_r(g);
+    GEOSGeometry *town = GEOSGeom_createRectangle_r(g, 60, 25, 100, 55);
+
+    cr_assert_eq(place_overlap(g, inside, frame, &camera), 1.);
+    cr_assert_eq(place_overlap(g, outside, frame, &camera), 0.);
+    cr_assert_lt(place_overlap(g, empty, frame, &camera), 0.);
+    cr_assert_float_eq(place_overlap(g, town, frame, &camera), .5, .000001);
+    GEOSGeom_destroy_r(g, town);
+    GEOSGeom_destroy_r(g, empty);
+    GEOSGeom_destroy_r(g, inside);
+    GEOSGeom_destroy_r(g, outside);
+    GEOSGeom_destroy_r(g, frame);
+    GEOS_finish_r(g);
+}
