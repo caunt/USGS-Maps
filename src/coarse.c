@@ -230,13 +230,11 @@ void coarse(Frame *f, Image film, Image target, bool first) {
             delta[y * g.w + x] = sub(delta[y * g.w + x], pt(x * GAP, y * GAP));
 
     update_grid(&g, delta);
+
     // Keep the control positions for rejecting close-by validation points.
-    f->controls.n = f->controls.cap = ties.n;
-    f->controls.a = allocate((size_t)ties.n, sizeof(Match));
+    for (int i = 0; i < ties.n; i++)
+        ties.a[i].p = add(ties.a[i].p, f->origin);
 
-    for (int i = 0; i < ties.n; i++) {
-        f->controls.a[i] = (Match){add(ties.a[i].p, f->origin), ties.a[i].d};
-    }
-
-    rewind_work(mark);
+    f->controls = ties;
+    rewind_keeping(mark, ties.a);
 }

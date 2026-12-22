@@ -136,7 +136,7 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
         for (int j = 0; j < part->controls.n; j++)
             add_match(&f->controls, part->controls.a[j].p, pt(0, 0));
 
-        free(part->controls.a);
+        discard(part->controls.a);
         part->controls = (Matches){0};
         combine(f, part, f->camera.grid.v, part->camera.grid.v, weights);
         if (!part->detail.p && n > 8) {

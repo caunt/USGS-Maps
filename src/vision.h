@@ -73,6 +73,7 @@ void *temporary(size_t count, size_t width);
 void discard(void *ptr);
 void *checkpoint(void);
 void rewind_work(void *point);
+void rewind_keeping(void *point, void *data);
 void add_match(Matches *m, Point p, Point d);
 double percentile(double *values, int n, double fraction);
 void quantiles(double *values, int n, double out[3]);

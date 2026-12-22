@@ -22,6 +22,15 @@ const char *failure_reason(void) {
     return reason;
 }
 
+static void push(Block *p) {
+    p->next = NULL;
+    p->previous = head;
+    if (head)
+        head->next = p;
+
+    head = p;
+}
+
 void *temporary(size_t count, size_t width) {
     if (!width || count > (SIZE_MAX - sizeof(Block)) / width)
         reject("invalid array size");
@@ -31,11 +40,7 @@ void *temporary(size_t count, size_t width) {
     if (!p)
         reject("out of memory");
 
-    p->previous = head;
-    if (head)
-        head->next = p;
-
-    head = p;
+    push(p);
 
     return p + 1;
 }
@@ -61,16 +66,28 @@ void *checkpoint(void) {
     return head;
 }
 
-void rewind_work(void *point) {
+void rewind_keeping(void *point, void *data) {
+    Block *saved = NULL;
+
     while (head && head != point) {
         Block *old = head;
 
         head = old->previous;
-        free(old);
+        if (old + 1 == data)
+            saved = old;
+        else
+            free(old);
     }
 
     if (head)
         head->next = NULL;
+
+    if (saved)
+        push(saved);
+}
+
+void rewind_work(void *point) {
+    rewind_keeping(point, NULL);
 }
 
 _Noreturn void reject(const char *format, ...) {

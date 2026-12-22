@@ -239,3 +239,26 @@ Test(coverage, distinguishes_point_locations_from_area_boundaries) {
     GEOSGeom_destroy_r(g, frame);
     GEOS_finish_r(g);
 }
+
+static void reject_after_fit(void *unused) {
+    int *parent = temporary(1, sizeof(int));
+
+    *parent = 3;
+    void *mark = checkpoint();
+
+    temporary(15, sizeof(double));
+    int *controls = temporary(1, sizeof(int));
+
+    *controls = 9;
+    temporary(10, sizeof(Point));
+    rewind_keeping(mark, controls);
+    cr_assert_eq(*parent, 3);
+    cr_assert_eq(*controls, 9);
+    reject("later check failed");
+}
+
+Test(registration, retained_controls_belong_to_the_current_attempt) {
+    cr_assert_not(attempt(reject_after_fit, NULL));
+    cr_assert_str_eq(failure_reason(), "later check failed");
+    cr_assert_null(checkpoint());
+}
