@@ -433,3 +433,29 @@ Test(image, streaming_filters_preserve_in_place_results_at_edges) {
         rewind_work(NULL);
     }
 }
+
+Test(image, resizing_preserves_pixel_areas_and_sample_centres) {
+    Image src = image(5, 3);
+
+    for (int i = 0; i < 15; i++)
+        src.p[i] = (float)i;
+
+    Image small = resize(src, 2, 2);
+
+    // Both output rows include half the middle input row. The centre
+    // column is shared in the same way by the two output columns.
+    for (int j = 0; j < 2; j++)
+        for (int i = 0; i < 2; i++) {
+            double horizontal = i ? 3.2 : .8, vertical = j ? 25. / 3 : 5. / 3;
+            cr_assert_float_eq(*at(small, i, j), horizontal + vertical, 2e-6);
+        }
+
+    Image large = resize(src, 13, 7);
+
+    for (int j = 0; j < large.h; j++)
+        for (int i = 0; i < large.w; i++)
+            cr_assert_eq(*at(large, i, j),
+                         linear(src, (i + .5) * (5. / 13) - .5, (j + .5) * (3. / 7) - .5));
+
+    rewind_work(NULL);
+}

@@ -12,67 +12,94 @@ static Image channels(int w, int h) {
     return (Image){w, h, temporary(area(w, h) * 3, sizeof(float))};
 }
 
-static void gradients(Image in, Image x, Image y, bool sobel) {
+typedef struct {
+    float gain, strength, bias;
+    float side, center;
+} Response;
+
+static inline void gradient(const float *prev, const float *row, const float *next, int i, int a, int b,
+                            int k, float *norm, Image out, Image extra, Response response) {
+    float side = response.side, center = response.center;
+    float x = side * ((prev[b] - prev[a]) + (next[b] - next[a])) + center * (row[b] - row[a]);
+    float y = side * ((next[a] - prev[a]) + (next[b] - prev[b])) + center * (next[i] - prev[i]);
+    float p = x * x + y * y;
+
+    if (!out.p) {
+        norm[i] = p;
+
+        return;
+    }
+
+    float weight = 1.f / (p + response.strength * norm[i] + response.bias);
+    float gain = response.gain;
+    size_t n = count_pixels(out);
+
+    out.p[k] += gain * ((x * x - y * y) * weight);
+    out.p[k + n] += gain * (2 * x * y * weight);
+    out.p[k + 2 * n] += gain * (p * weight + (extra.p ? extra.p[k] : 0));
+}
+
+// Recompute the two differences in registers instead of streaming three
+// full-size intermediate images back from memory.
+static inline void gradients(Image in, Image norm, Image out, Image extra, Response response) {
     int w = in.w, h = in.h;
-    float side = sobel ? 1.f : 3.f / 32, center = sobel ? 2.f : 10.f / 32;
 
     for (int j = 0; j < h; j++) {
         const float *prev = at(in, 0, j ? j - 1 : 1), *row = at(in, 0, j),
                     *next = at(in, 0, j + 1 < h ? j + 1 : h - 2);
-        float *gx = at(x, 0, j), *gy = at(y, 0, j);
+        float *q = at(norm, 0, j);
 
-        for (int i = 0; i < w; i++) {
-            int a = i ? i - 1 : 1, b = i + 1 < w ? i + 1 : w - 2;
+        for (int edge = 0; edge < 2; edge++) {
+            int i = edge ? w - 1 : 0, a = i ? i - 1 : 1;
 
-            gx[i] = side * ((prev[b] - prev[a]) + (next[b] - next[a])) + center * (row[b] - row[a]);
-            gy[i] = side * ((next[a] - prev[a]) + (next[b] - prev[b])) + center * (next[i] - prev[i]);
+            gradient(prev, row, next, i, a, a, j * w + i, q, out, extra, response);
         }
+
+#pragma omp simd
+
+        for (int i = 1; i < w - 1; i++)
+            gradient(prev, row, next, i, i - 1, i + 1, j * w + i, q, out, extra, response);
     }
 }
 
 static void level(Image src, Image out, double sigma, Descriptor mode, float gain) {
     int w = src.w, h = src.h;
     void *mark = checkpoint();
-    Image g = image(w, h), dx = image(w, h), dy = image(w, h), norm = image(w, h),
-          neighbours = image(w, h);
+    Image g = image(w, h), norm = image(w, h), extra = {0};
     bool fine = mode == FINE, classic = mode <= WIDE || mode == BROAD || mode == MEDIUM;
+    Response response = {.gain = gain,
+                         .strength = classic          ? .24f
+                                     : fine           ? .42f
+                                     : mode == CORNER ? .36f
+                                                      : .45f,
+                         .bias = classic          ? 6.f
+                                 : fine           ? .4f
+                                 : mode == CORNER ? 1.f
+                                                  : .5f,
+                         .side = classic ? 1.f : 3.f / 32,
+                         .center = classic ? 2.f : 10.f / 32};
 
     gaussian(src, g, sigma, 0, false);
-    gradients(g, dx, dy, classic);
-
-    for (size_t i = 0; i < count_pixels(g); i++)
-        norm.p[i] = dx.p[i] * dx.p[i] + dy.p[i] * dy.p[i];
-
-    box_filter(norm, neighbours, classic ? 19 : fine ? 11 : mode == CORNER ? 13 : 15);
-    Image contrast = {0}, abs2 = {0};
-
+    gradients(g, norm, (Image){0}, extra, response);
+    box_filter(norm, norm, classic ? 19 : fine ? 11 : mode == CORNER ? 13 : 15);
     if (fine) {
-        contrast = image(w, h);
-        abs2 = image(w, h);
-        gaussian(g, contrast, 1.2, 7, false);
+        extra = image(w, h);
+        Image abs2 = image(w, h);
+
+        gaussian(g, extra, 1.2, 7, false);
 
         for (size_t i = 0; i < count_pixels(g); i++) {
-            contrast.p[i] = g.p[i] - contrast.p[i];
-            abs2.p[i] = contrast.p[i] * contrast.p[i];
+            extra.p[i] = g.p[i] - extra.p[i];
+            abs2.p[i] = extra.p[i] * extra.p[i];
         }
 
         box_filter(abs2, abs2, 11);
+
+        for (size_t i = 0; i < count_pixels(g); i++)
+            extra.p[i] = .4f * tanhf(extra.p[i] / sqrtf(.55f * abs2.p[i] + 1));
     }
 
-    Image u = channel(out, 0), v = channel(out, 1), z = channel(out, 2);
-    float strength = classic ? .24f : fine ? .42f : mode == CORNER ? .36f : .45f;
-    float bias = classic ? 6.f : fine ? .4f : mode == CORNER ? 1.f : .5f;
-
-    for (size_t i = 0; i < count_pixels(g); i++) {
-        float x = dx.p[i], y = dy.p[i], p = norm.p[i];
-        float weight = 1.f / (p + strength * neighbours.p[i] + bias);
-        float extra = fine ? .4f * tanhf(contrast.p[i] / sqrtf(.55f * abs2.p[i] + 1)) : 0;
-
-        u.p[i] += gain * ((x * x - y * y) * weight);
-        v.p[i] += gain * (2 * x * y * weight);
-        z.p[i] += gain * (p * weight + extra);
-    }
-
+    gradients(g, norm, out, extra, response);
     rewind_work(mark);
 }
 

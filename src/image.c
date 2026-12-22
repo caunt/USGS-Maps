@@ -57,9 +57,27 @@ Image resize(Image src, int w, int h) {
             return out;
         }
 
-        for (int j = 0; j < h; j++)
-            for (int i = 0; i < w; i++)
-                *at(out, i, j) = linear(src, (i + .5) * dx - .5, (j + .5) * dy - .5);
+        double *xs = temporary((size_t)w, sizeof(double));
+
+        for (int i = 0; i < w; i++)
+            xs[i] = clamp((i + .5) * dx - .5, 0, src.w - 1);
+
+        for (int j = 0; j < h; j++) {
+            double y = clamp((j + .5) * dy - .5, 0, src.h - 1);
+            double v = y - (int)y;
+            const float *a = at(src, 0, (int)y), *b = at(src, 0, imin(src.h - 1, (int)y + 1));
+            float *p = at(out, 0, j);
+
+            for (int i = 0; i < w; i++) {
+                int left = (int)xs[i], right = imin(left + 1, src.w - 1);
+                double u = xs[i] - left;
+
+                p[i] = (float)((a[left] * (1 - u) + a[right] * u) * (1 - v) +
+                               (b[left] * (1 - u) + b[right] * u) * v);
+            }
+        }
+
+        discard(xs);
     } else if (src.w % w == 0 && src.h % h == 0) {
         int sx = src.w / w, sy = src.h / h;
 
@@ -77,32 +95,60 @@ Image resize(Image src, int w, int h) {
                 *at(out, i, j) = sum / (float)(sx * sy);
             }
     } else {
-        Image tmp = image(w, src.h);
+        // Each horizontal interval has at most two partial source pixels.
+        typedef struct {
+            int start, end;
+        } Span;
+
+        Span *columns = temporary((size_t)w, sizeof *columns);
+        float *weights = temporary((size_t)src.w + 2 * (size_t)w, sizeof(float));
+        float *row = temporary((size_t)w, sizeof(float));
+        size_t pos = 0;
 
         for (int i = 0; i < w; i++) {
             double left = i * dx, right = (i + 1) * dx;
 
-            for (int k = (int)left; k < imin(src.w, (int)ceil(right)); k++) {
-                float weight = (float)((fmin(right, k + 1.) - fmax(left, k)) / dx);
+            columns[i] = (Span){(int)left, imin(src.w, (int)ceil(right))};
 
-                for (int j = 0; j < src.h; j++)
-                    *at(tmp, i, j) += *at(src, k, j) * weight;
-            }
+            for (int k = columns[i].start; k < columns[i].end; k++)
+                weights[pos++] = (float)((fmin(right, k + 1.) - fmax(left, k)) / dx);
         }
+
+        // A boundary row can contribute to two successive output rows.
+        int last = -1;
 
         for (int j = 0; j < h; j++) {
             double top = j * dy, bottom = (j + 1) * dy;
 
             for (int k = (int)top; k < imin(src.h, (int)ceil(bottom)); k++) {
+                if (k != last) {
+                    const float *source = at(src, 0, k);
+
+                    pos = 0;
+
+                    for (int i = 0; i < w; i++) {
+                        float sum = 0;
+
+                        for (int x = columns[i].start; x < columns[i].end; x++)
+                            sum += source[x] * weights[pos++];
+
+                        row[i] = sum;
+                    }
+
+                    last = k;
+                }
+
                 float weight = (float)((fmin(bottom, k + 1.) - fmax(top, k)) / dy);
-                float *a = at(tmp, 0, k), *b = at(out, 0, j);
+                float *p = at(out, 0, j);
 
                 for (int i = 0; i < w; i++)
-                    b[i] += a[i] * weight;
+                    p[i] += row[i] * weight;
             }
         }
 
-        discard(tmp.p);
+        discard(columns);
+        discard(row);
+        discard(weights);
     }
 
     return out;
@@ -260,9 +306,21 @@ void box_filter(Image src, Image dst, int size) {
             for (int j = -r; j <= r; j++)
                 sum += p[reflect(j, w)];
 
-            for (int x = 0; x < w; x++) {
+            int x = 0;
+
+            for (; x < imin(w, r); x++) {
                 q[x] = (float)sum;
                 sum += (double)p[reflect(x + r + 1, w)] - p[reflect(x - r, w)];
+            }
+
+            for (; x < w - r - 1; x++) {
+                q[x] = (float)sum;
+                sum += (double)p[x + r + 1] - p[x - r];
+            }
+
+            for (; x < w; x++) {
+                q[x] = (float)sum;
+                sum += (double)p[reflect(x + r + 1, w)] - p[x - r];
             }
         }
 
