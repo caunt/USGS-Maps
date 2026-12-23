@@ -54,6 +54,10 @@ static void align_film(Film *film) {
 static void *align_stored(void *unused) {
     int i = 0, j = 0;
 
+    omp_set_dynamic(0);
+    omp_set_num_threads(app.threads);
+    omp_set_max_active_levels(2);
+
     while (!atomic_load(&app.stop)) {
         pthread_mutex_lock(&selection);
 
@@ -198,8 +202,6 @@ int main(int argc, char **argv) {
     int cores = sched_getaffinity(0, sizeof set, &set) == 0 ? CPU_COUNT(&set) : 1;
 
     app.threads = imax(1, cores);
-    omp_set_dynamic(0);
-    omp_set_num_threads(app.threads);
     stored = allocate((size_t)app.nfilms, sizeof *stored);
     missing = allocate((size_t)app.nfilms, sizeof *missing);
 

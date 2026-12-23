@@ -133,13 +133,20 @@ static inline double length(Point a) {
     return sqrt(len2(a));
 }
 
-// Divide the CPU among the films currently doing numerical work.
+// A short strip can have fewer windows than cores. Divide the remaining
+// threads among those windows, including any remainder exactly once.
 static inline int parallelism(void) {
-    if (omp_in_parallel())
+    if (omp_get_level() > 1)
         return 1;
 
     int computing = atomic_load(&app.active) - atomic_load(&app.fetching);
     int threads = app.threads / (computing > 0 ? computing : 1);
+
+    if (omp_in_parallel()) {
+        int team = omp_get_num_threads();
+
+        threads = threads / team + (omp_get_thread_num() < threads % team);
+    }
 
     return threads > 0 ? threads : 1;
 }

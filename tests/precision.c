@@ -983,3 +983,39 @@ Test(registration, parallel_region_failure_rejects_the_whole_scan) {
     cr_assert(attempt(check_pieces, &pieces));
     cr_assert_null(checkpoint());
 }
+
+static void window_pieces(int i, void *arg) {
+    Pieces *pieces = arg;
+
+    parallel_for(12, fit_piece, pieces + i);
+}
+
+static void nested_windows(void *arg) {
+    parallel_for(2, window_pieces, arg);
+}
+
+Test(registration, short_strips_share_spare_cores_and_propagate_failures) {
+    app.threads = 5;
+    app.active = 1;
+    omp_set_dynamic(0);
+    omp_set_max_active_levels(2);
+    int available = 0;
+#pragma omp parallel num_threads(2) reduction(+ : available)
+    {
+        int threads = parallelism();
+#pragma omp parallel num_threads(threads) reduction(+ : available)
+        {
+            available += parallelism();
+        }
+    }
+    cr_assert_eq(available, app.threads);
+
+    Pieces pieces[2] = {{.fail = -1}, {.fail = 9}};
+
+    cr_assert_not(attempt(nested_windows, pieces));
+    cr_assert_str_eq(failure_reason(), "bad region 9");
+    cr_assert_null(checkpoint());
+    pieces[1].fail = -1;
+    cr_assert(attempt(nested_windows, pieces));
+    cr_assert_null(checkpoint());
+}
