@@ -1002,8 +1002,7 @@ Test(registration, short_strips_share_spare_cores_and_propagate_failures) {
     int available = 0;
 #pragma omp parallel num_threads(2) reduction(+ : available)
     {
-        int threads = parallelism();
-#pragma omp parallel num_threads(threads) reduction(+ : available)
+#pragma omp parallel num_threads(parallelism()) reduction(+ : available)
         {
             available += parallelism();
         }
