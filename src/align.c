@@ -384,7 +384,9 @@ static void solve(void *arg) {
     bool fine = fmax(f.scale.x, f.scale.y) <= ROAD_SIGMA;
     bool optical = f.refine_drift || f.rugged;
 
-    if (parts[0].detail.p && (optical ? fine : tilted_sweep(&f)))
+    // Even a short strip can have local drift after applying the road fit.
+    // Coarse roads with an optical fit already take this step in refine_ridges.
+    if (parts[0].detail.p && (fine || !optical))
         apply(&f, parts, count, weights, NULL, refine_exposure);
 
     if (parts[0].detail.p && (fine || optical)) {

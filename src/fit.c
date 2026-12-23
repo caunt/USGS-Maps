@@ -641,7 +641,7 @@ void refine_skew(Frame *frame, Point *delta) {
 static void exposure_motion(Frame *f, Point *delta, bool final) {
     bool split = !f->refine_drift && !f->rugged;
 
-    if (!f->detail.p || (split && !tilted_sweep(f)))
+    if (!f->detail.p || (split && !f->panorama))
         return;
 
     void *mark = checkpoint();
@@ -660,8 +660,8 @@ static void exposure_motion(Frame *f, Point *delta, bool final) {
     double *distance = NULL;
 
     if (split) {
-        // A tilted strip can lack global contour agreement. Only the
-        // locally confirmed residuals can drive an additional update.
+        // Without global contour agreement, confine each correction
+        // to nearby measurements supported by both training halves.
         distance = temporary(area(g->w, g->h), sizeof(double));
         proximity(&samples, g, distance);
     }

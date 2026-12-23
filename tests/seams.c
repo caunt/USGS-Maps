@@ -482,6 +482,51 @@ static void check_twice(void *arg) {
     }
 }
 
+static void short_drift(void *unused) {
+    enum { W = 576, H = 432 };
+
+    Image map = image(W, H);
+    unsigned state = 39;
+
+    for (size_t i = 0; i < count_pixels(map); i++) {
+        state = state * 1664525U + 1013904223U;
+        map.p[i] = (float)(state >> 25) + 48.f;
+    }
+
+    gaussian(map, map, 1., 0, false);
+    Sheet sheet = {.w = W, .h = H, .clip = {0, 0, W, H}, .transform = identity()};
+    Frame frame = {.w = W,
+                   .h = H,
+                   .panorama = true,
+                   .narrow = true,
+                   .scale = {2.5, 2.5},
+                   .sheets = &map,
+                   .reference = map,
+                   .detail = resize(map, W * 2, H * 2),
+                   .camera = {.sheet = &sheet,
+                              .n = 1,
+                              .theta = .0001,
+                              .span = {W / 4, H / 4},
+                              .bounds = {-.5, -.5, W - .5, H - .5},
+                              .camera = identity(),
+                              .grid = new_grid(W / GAP + 2, H / GAP + 2, pt(0, 0), GAP)}};
+    Grid grid = frame.camera.grid;
+    Point *motion = temporary(area(grid.w, grid.h), sizeof(Point));
+
+    for (int direction = -1; direction <= 1; direction += 2) {
+        frame.camera.camera.v[2] = .25 * direction;
+        refine_exposure(&frame, motion);
+        Point d = motion[(grid.h / 2) * grid.w + grid.w / 2];
+
+        cr_assert_lt(d.x * direction, -5.);
+        cr_assert_lt(fabs(d.y), .5);
+    }
+}
+
+Test(registration, short_sweeps_correct_remaining_motion_in_either_direction) {
+    cr_assert(attempt(short_drift, NULL), "%s", failure_reason());
+}
+
 Test(registration, both_passes_measure_the_held_out_blocks) {
     enum { W = 576, H = 432 };
 
