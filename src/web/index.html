@@ -1,6 +1,7 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff"><title>Ukraine · Historical maps</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/leaflet.css"><style>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><meta name="theme-color" content="#ffffff"><title>Ukraine · Historical maps</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/leaflet.css"><style>
 *{box-sizing:border-box}html,body,#map{height:100%;margin:0}html{font:16px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:#192328}body{overflow:hidden}
+html,body,#results,#activity-panel,#sources{touch-action:pan-x pan-y}
 #map{height:100dvh;background:#323c37}[hidden]{display:none!important}button,input,select{font:inherit;color:inherit;background:none;border:none;min-width:0;outline-offset:-3px}button,select{cursor:pointer}button{padding:0}
 #search,#time{position:fixed;z-index:1010;left:16px;width:min(376px,100vw - 32px);background:white;box-shadow:0 2px 8px #0f182032,0 0 0 1px #1720200c;border-radius:24px}
 #search{top:calc(14px + env(safe-area-inset-top));overflow:hidden}
@@ -114,6 +115,23 @@
 const el=id=>document.getElementById(id),field=el('q'),results=el('results'),date=el('date'),time=el('time');
 const fetchData=async path=>{const response=await fetch('/api/'+path,{cache:'no-store'});if(!response.ok)throw Error('Map data unavailable');return response.json()};
 const map=L.map('map',{attributionControl:false,zoomControl:false,preferCanvas:true,maxZoom:23,minZoom:4,zoomSnap:.25,worldCopyJump:true});
+// Cancel browser zoom without stopping the events Leaflet uses.
+const zoomEvents={capture:true,passive:false};
+window.addEventListener('keydown',e=>{
+ if((e.ctrlKey||e.metaKey)&&!e.altKey&&(['+','=','-','_','0'].includes(e.key)||['Equal','Minus','Digit0','NumpadAdd','NumpadSubtract','Numpad0'].includes(e.code)))e.preventDefault()
+},true);
+window.addEventListener('wheel',e=>{if(e.ctrlKey||e.metaKey)e.preventDefault()},zoomEvents);
+window.addEventListener('touchmove',e=>{if(e.touches.length>1)e.preventDefault()},zoomEvents);
+// Desktop Safari sends trackpad pinches as gestures instead of wheel events.
+let pinchZoom;
+window.addEventListener('gesturestart',e=>{
+ e.preventDefault();
+ pinchZoom=!navigator.maxTouchPoints&&map.getContainer().contains(e.target)?map.getZoom():null
+},zoomEvents);
+window.addEventListener('gesturechange',e=>{
+ e.preventDefault();
+ if(pinchZoom!=null&&e.scale>0)map.setZoomAround(map.mouseEventToContainerPoint(e),pinchZoom+Math.log2(e.scale),{animate:false})
+},zoomEvents);
 const viewKey='ukraine-imagery.view.v1';
 function initialView(){
  try{
