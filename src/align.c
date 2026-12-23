@@ -17,17 +17,58 @@ static int compare_start(const void *a, const void *b) {
     return p->y == q->y ? p->x - q->x : p->y - q->y;
 }
 
-static int step_size(int n) {
-    if (n <= 7200)
-        return n;
+enum { LATTICE = 144, MARGIN = 1152, WINDOW = 7200, STEP = WINDOW - 2 * MARGIN };
 
-    int parts = (n + 4895) / 4896;
+static int ceiling(int n, int divisor) {
+    return n / divisor + (n % divisor != 0);
+}
 
-    return ((n + parts * 144 - 1) / (parts * 144)) * 144;
+FitSpan *fit_axis(int size, bool whole, int *count) {
+    int parts = whole || size <= WINDOW ? 1 : ceiling(size, STEP);
+    int step = parts == 1 ? size : LATTICE * ceiling(size, parts * LATTICE);
+    int last = LATTICE * ceiling(imax(0, size - step - 2 * MARGIN), LATTICE);
+
+    // Keep both edge apertures. Divide the space between them in whole
+    // lattice steps so adjacent fits share exactly two margins.
+    int middle = last - step;
+    bool split = middle >= 2 * MARGIN;
+
+    *count = split ? 2 + ceiling(middle, STEP) : parts;
+    FitSpan *spans = temporary(*count, sizeof *spans);
+    int first = 0;
+
+    for (int i = 0; i < *count; i++) {
+        int past, start, end;
+
+        if (split) {
+            int64_t units = (int64_t)(middle / LATTICE) * i / (*count - 2);
+
+            past = i + 1 == *count ? size : step + MARGIN + (int)units * LATTICE;
+            start = imax(0, first - MARGIN);
+            end = imin(size, past + MARGIN);
+        } else {
+            // A short middle strip needs the extra context on its far side.
+            past = imin(size, first + step);
+            start = imin(imax(0, first - MARGIN), last);
+            end = imin(size, start + step + 2 * MARGIN);
+        }
+
+        // Keep the same starting corner for camera orientation, even when
+        // an outer region now owns more pixels than before.
+        double offset = .5 * (step - size);
+
+        if (*count > 1)
+            offset += (double)step * (parts - 1) * i / (*count - 1);
+
+        spans[i] = (FitSpan){start, end, first, past, offset};
+        first = past;
+    }
+
+    return spans;
 }
 
 static double taper(double x) {
-    return .5 + .5 * sin(clamp(x / 1152., -1, 1) * M_PI / 2);
+    return .5 + .5 * sin(clamp(x / MARGIN, -1, 1) * M_PI / 2);
 }
 
 static double blending(const Frame *whole, const Frame *part, Point p) {
@@ -72,37 +113,20 @@ static void copy_region(const Frame *f, const Frame *part, const Point *src, Poi
         memcpy(dst + y * g.w, src + (y0 + y) * f->camera.grid.w + x0, (size_t)g.w * sizeof(Point));
 }
 
-// When a margin would land outside the work image, put the spare
-// aperture on the opposite side. Origins stay on the 144-pixel lattice.
-static int start_at(int size, int step, int core) {
-    int space = imax(0, size - step - 2 * 1152);
-    int last = ((space + 143) / 144) * 144;
-
-    return imin(imax(0, core - 1152), last);
-}
-
-Rect fit_bounds(int w, int h, int sx, int sy, int x, int y) {
-    int left = start_at(w, sx, x), top = start_at(h, sy, y);
-
-    return (Rect){left, top, imin(w, left + sx + 2304), imin(h, top + sy + 2304)};
-}
-
 static Frame *fit_all(Frame *f, int *count, double *weights) {
-    int sx = step_size(f->w), sy = step_size(f->h);
+    bool whole =
+        f->panorama && !f->sparse && imax(f->w, f->h) < 11000 && area(f->w, f->h) <= WINDOW * WINDOW;
+    int nx, ny;
+    FitSpan *cols = fit_axis(f->w, whole, &nx), *rows = fit_axis(f->h, whole, &ny);
 
-    if (f->panorama && !f->sparse && imax(f->w, f->h) < 11000 && area(f->w, f->h) <= 7200 * 7200) {
-        sx = f->w;
-        sy = f->h;
-    }
-
-    *count = ((f->w + sx - 1) / sx) * ((f->h + sy - 1) / sy);
+    *count = nx * ny;
     Frame *parts = temporary((size_t)*count, sizeof(Frame));
     Start *starts = temporary((size_t)*count, sizeof(Start));
     int n = 0;
 
-    for (int y = 0; y < f->h; y += sy)
-        for (int x = 0; x < f->w; x += sx) {
-            double radius = len2(pt(x + .5 * (sx - f->w), y + .5 * (sy - f->h)));
+    for (int y = 0; y < ny; y++)
+        for (int x = 0; x < nx; x++) {
+            double radius = len2(pt(cols[x].offset, rows[y].offset));
             starts[n++] = (Start){x, y, f->panorama ? radius : -radius};
         }
 
@@ -112,16 +136,15 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
         if (atomic_load(&app.stop))
             reject("stopped");
 
-        int x = starts[i].x, y = starts[i].y, right = imin(f->w, x + sx), bottom = imin(f->h, y + sy);
-        Rect aperture = fit_bounds(f->w, f->h, sx, sy, x, y);
+        FitSpan x = cols[starts[i].x], y = rows[starts[i].y];
         Frame *part = parts + i;
 
         *part = *f;
-        part->origin = add(f->origin, pt(aperture.left, aperture.top));
-        part->w = aperture.right - aperture.left;
-        part->h = aperture.bottom - aperture.top;
-        part->core =
-            (Bounds){f->origin.x + x, f->origin.y + y, f->origin.x + right, f->origin.y + bottom};
+        part->origin = add(f->origin, pt(x.start, y.start));
+        part->w = x.end - x.start;
+        part->h = y.end - y.start;
+        part->core = (Bounds){f->origin.x + x.first, f->origin.y + y.first, f->origin.x + x.past,
+                              f->origin.y + y.past};
         part->camera.grid = new_grid(part->w / GAP + 2, part->h / GAP + 2, part->origin, GAP);
         // The coarse fit can use earlier controls in the overlap as a
         // geometric constraint. Each window must still find its own matches.
@@ -158,6 +181,10 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
             part->reference = (Image){0};
         }
     }
+
+    discard(starts);
+    discard(cols);
+    discard(rows);
 
     for (size_t i = 0; i < area(f->camera.grid.w, f->camera.grid.h); i++) {
         if (weights[i] <= 0)

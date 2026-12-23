@@ -236,4 +236,10 @@ Rect gate_bounds(Image im, int w, int h, Rect prior);
 void orient_axes(Frame *f, Matches *ties);
 void frame_axes(Frame *f);
 
-Rect fit_bounds(int width, int height, int sx, int sy, int x, int y);
+typedef struct {
+    int start, end;  // Pixels used for fitting.
+    int first, past; // Pixels owned by this region.
+    double offset;   // Nominal centre relative to the frame centre.
+} FitSpan;
+
+FitSpan *fit_axis(int size, bool whole, int *count);

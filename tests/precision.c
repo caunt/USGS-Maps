@@ -277,25 +277,50 @@ Test(camera, elevated_black_level_does_not_hide_a_gate) {
 }
 
 Test(camera, border_windows_keep_all_pixels_and_the_sampling_lattice) {
-    const int sizes[][2] = {{55896, 4752}, {60000, 4752}, {26160, 4464}, {7008, 7008}, {7200, 7200}};
+    const int sizes[] = {7008, 7200, 7224, 9792, 9816, 10968, 12336, 24144, 26160, 55896, 60000};
 
     for (size_t j = 0; j < sizeof sizes / sizeof sizes[0]; j++) {
-        int size = sizes[j][0], step = sizes[j][1];
+        int size = sizes[j], n, pos = 0;
+        FitSpan *spans = fit_axis(size, false, &n);
 
-        for (int pos = 0; pos < size; pos += step) {
-            Rect window = fit_bounds(size, size, step, step, pos, pos);
+        for (int i = 0; i < n; i++) {
+            FitSpan s = spans[i];
 
-            cr_assert_eq(window.left % 144, 0);
-            cr_assert_eq(window.top % 144, 0);
-            cr_assert_geq(window.left, 0);
-            cr_assert_leq(window.right, size);
-            cr_assert_leq(window.left, imax(0, pos - 1152));
-            cr_assert_geq(window.right, imin(size, pos + step + 1152));
-            cr_assert_leq(window.right - window.left, 7200);
-            cr_assert_eq(window.left, window.top);
-            cr_assert_eq(window.right, window.bottom);
+            cr_assert_eq(s.start % 144, 0);
+            cr_assert_eq(s.first % 144, 0);
+            cr_assert_eq(s.first, pos);
+            cr_assert_gt(s.past, pos);
+            cr_assert_geq(s.start, 0);
+            cr_assert_leq(s.end, size);
+            cr_assert_leq(s.start, imax(0, pos - 1152));
+            cr_assert_geq(s.end, imin(size, s.past + 1152));
+            cr_assert_leq(s.end - s.start, 7200);
+            pos = s.past;
         }
+
+        cr_assert_eq(pos, size);
+        discard(spans);
     }
+}
+
+Test(camera, redistributes_overlap_without_moving_the_edge_windows) {
+    int n;
+    FitSpan *spans = fit_axis(60000, false, &n);
+
+    cr_assert_eq(n, 12);
+    cr_assert_eq(spans[0].end, 4752 + 2304);
+    cr_assert_eq(spans[n - 1].start, 52992);
+
+    for (int i = 1; i < n; i++) {
+        cr_assert_eq(spans[i - 1].end - spans[i].start, 2304);
+        cr_assert_gt(spans[i].offset, spans[i - 1].offset);
+    }
+
+    discard(spans);
+    spans = fit_axis(10944, true, &n);
+    cr_assert_eq(n, 1);
+    cr_assert_eq(spans[0].end, 10944);
+    discard(spans);
 }
 
 Test(coverage, distinguishes_point_locations_from_area_boundaries) {
