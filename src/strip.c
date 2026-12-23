@@ -508,19 +508,19 @@ int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Imag
     // Refine a sparse but coherent pose with the camera's local scale.
     // If no pose was found, discard the unrelated peaks and measure
     // coverage from the guided search alone.
-    int initial = n;
-
     if (2 * n < SECTIONS) {
-        if (!initial)
+        if (!n)
             memset(sizes, 0, sizeof sizes);
 
         n = fit_strip(f, box, width, factor, film, target, pad, true, sizes, votes);
     }
 
-    f->sparse = 2 * (initial ? initial : n) < SECTIONS;
-
     if (!n)
         reject("inconsistent panorama landmarks");
+
+    // Use the support of the fitted camera. A successful guided search
+    // need not propagate a partial estimate through every window.
+    f->sparse = 2 * n < SECTIONS;
 
     return n;
 }
