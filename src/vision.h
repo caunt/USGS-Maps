@@ -185,6 +185,7 @@ void free_costs(Costs *costs);
 Matches shifts(Image film, Image target, const Costs *costs, double sigma, bool adaptive, float **peaks);
 Image optical_resolution(Image film, Image reference, int spacing, Image *softness);
 void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *result, RoadData *roads);
+Bounds observation_bounds(const Frame *frame, double padding);
 RoadData *roads(const Frame *frame);
 Point *road_motion(Frame *frame, RoadData *roads, bool fine);
 void final_exposure(Frame *frame, Point *delta);

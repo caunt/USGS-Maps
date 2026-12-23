@@ -4,6 +4,8 @@
 
 enum { LANE = 121, WIDE_LANE = 281, SLICES = 25 };
 
+enum { AREA_RADIUS = 2100 };
+
 typedef struct {
     int64_t key;
     Point center, normal;
@@ -62,4 +64,4 @@ struct RoadTest {
 
 double place_overlap(GEOSContextHandle_t g, const GEOSGeometry *poly, const GEOSGeometry *frame,
                      Camera *camera);
-void limits(double *values, int n, const char *where);
+void limits(double *values, int n, const char *where, Point center);

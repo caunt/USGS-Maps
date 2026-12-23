@@ -132,9 +132,22 @@ static bool image_support(const Observations *e, const int *valid, Indices regio
     bool spread = .5 * (xx + yy - hypot(xx - yy, 2 * xy)) / (n - 1) >= 300. * 300. && closest <= 1500.;
 
     if (spread)
-        limits(errors, n, "image area");
+        limits(errors, n, "image area", center);
 
     return spread && __builtin_popcount(quadrants) >= 3;
+}
+
+static int observations_in(const Evidence *e, int pass, int *index, Point *matches) {
+    const Observations *data = e->pass + pass;
+    int n = 0;
+
+    for (int i = 0; i < e->count; i++)
+        if (data->good[i]) {
+            index[n] = i;
+            matches[n++] = data->observed[i];
+        }
+
+    return n;
 }
 
 static void check_cells(const Frame *f, Areas areas, const Evidence *e, int pass,
@@ -144,14 +157,10 @@ static void check_cells(const Frame *f, Areas areas, const Evidence *e, int pass
     Point *matches = temporary((size_t)e->count, sizeof(Point));
     int *index = temporary((size_t)e->count, sizeof(int));
     double *errors = temporary((size_t)e->count, sizeof(double));
-    int n = 0;
+    int n = observations_in(e, pass, index, matches);
 
-    for (int i = 0; i < e->count; i++)
-        if (data->good[i]) {
-            index[n] = i;
-            matches[n] = data->observed[i];
-            errors[n++] = data->err[i];
-        }
+    for (int i = 0; i < n; i++)
+        errors[i] = data->err[index[i]];
 
     if (n < 30)
         reject("insufficient verified landmarks");
@@ -163,14 +172,14 @@ static void check_cells(const Frame *f, Areas areas, const Evidence *e, int pass
     for (int k = 0; k < areas.n; k++) {
         void *point = checkpoint();
         Point center = areas.centers[k];
-        Indices nearby = around(observations, center, 2100);
+        Indices nearby = around(observations, center, AREA_RADIUS);
         bool picture = image_support(data, index, nearby, center);
         bool road = check_streets(roads_data, center);
 
         if (!picture && !road)
             reject("%s area %d lacks independent support", f->film->id, k);
 
-        Indices patches_here = around(blocks, center, 2100);
+        Indices patches_here = around(blocks, center, AREA_RADIUS);
         Point motion = {0};
 
         if (local_peak(e, &patches_here, &motion)) {
@@ -185,7 +194,7 @@ static void check_cells(const Frame *f, Areas areas, const Evidence *e, int pass
                 local[j] = residual(f, p, add(p, motion));
             }
 
-            limits(local, nearby.n, "local image shift");
+            limits(local, nearby.n, "local image shift", center);
         }
 
         scores->cells++;
@@ -201,7 +210,80 @@ typedef struct {
     Evidence groups[3];
     Matches context[2];
     size_t capacity;
+    Areas areas;
+    int *owner;
 } Sample;
+
+// Enclose every possible observation from this core, including the
+// displacement search and both interpolated camera grids. A homography
+// with no pole in a rectangle has its extrema at the corners.
+Bounds observation_bounds(const Frame *frame, double padding) {
+    Bounds b = frame->core;
+    const Camera *c = &frame->camera;
+    const double *m = c->camera.v, *box = c->bounds;
+    double x0 = INFINITY, y0 = INFINITY, x1 = -INFINITY, y1 = -INFINITY;
+
+    for (int i = 0; i < 4; i++) {
+        Point p = pt((i & 1) ? b.right + padding : b.left - padding,
+                     (i & 2) ? b.bottom + padding : b.top - padding);
+
+        p = mul(add(p, pt(.5, .5)), .25);
+        if (!(m[6] * p.x + m[7] * p.y + m[8] > 0))
+            return (Bounds){-INFINITY, -INFINITY, INFINITY, INFINITY};
+
+        Point u = project(c->camera, p);
+        double sign = c->flip ? -1. : 1.;
+        double a = sign * atan((2 * u.x / c->span.x - 1.) * tan(c->theta));
+        double v = sign * (u.y / c->span.y - .5) / cos(.7 * c->theta);
+
+        x0 = fmin(x0, a);
+        x1 = fmax(x1, a);
+        y0 = fmin(y0, v);
+        y1 = fmax(y1, v);
+    }
+
+    // The vertical coordinate includes cos(angle). Its maximum can
+    // occur between corners, so include the full range up to one.
+    double low = cos(fmax(fabs(x0), fabs(x1)));
+    double cx = (box[0] + box[2]) * .5, cy = (box[1] + box[3]) * .5;
+    double dx = (box[2] - box[0]) / (2 * c->theta), dy = box[3] - box[1];
+
+    return (Bounds){(cx + dx * x0) * frame->scale.x, (cy + dy * fmin(y0, low * y0)) * frame->scale.y,
+                    (cx + dx * x1) * frame->scale.x, (cy + dy * fmax(y1, low * y1)) * frame->scale.y};
+}
+
+static double grid_limit(Grid g) {
+    double bound = 0;
+
+    if (g.v)
+        for (size_t i = 0; i < area(g.w, g.h); i++)
+            bound = fmax(bound, fmax(fabs(g.v[i].x), fabs(g.v[i].y)));
+
+    return bound;
+}
+
+// A failed image precision check is final even when a road is available.
+// Only run it early if no other window can supply any point in the circle.
+// All cells still go through the full photo and road checks before publication.
+static void check_interior(const Sample *w, int job) {
+    void *mark = checkpoint();
+    const Evidence *e = w->groups;
+    const Observations *data = e->pass;
+    int *index = temporary(e->count, sizeof(int));
+    Point *matches = temporary(e->count, sizeof(Point));
+    int n = observations_in(e, 0, index, matches);
+    Tree *tree = tree_build(matches, n);
+
+    for (int i = 0; i < w->areas.n; i++)
+        if (w->owner[i] == job) {
+            void *point = checkpoint();
+            Point center = w->areas.centers[i];
+            image_support(data, index, around(tree, center, AREA_RADIUS), center);
+            rewind_work(point);
+        }
+
+    rewind_work(mark);
+}
 
 static void sample_frame(int i, void *arg) {
     Sample *w = (Sample *)arg + i;
@@ -212,6 +294,9 @@ static void sample_frame(int i, void *arg) {
         w->part->reference = esri(w->part, 1.);
 
     image_checks(w->part, w->controls, w->groups, w->context);
+    if (w->owner)
+        check_interior(w, i);
+
     if (reload) {
         discard(w->part->reference.p);
         w->part->reference = (Image){0};
@@ -303,6 +388,29 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
 
     if (offset != capacity)
         reject("incomplete verification partition");
+
+    if (count > parallelism()) {
+        double padding = SIDE / 2 + 1 + grid_limit(f->camera.grid) + grid_limit(f->camera.base);
+        int *owner = temporary(areas.n, sizeof(int));
+
+        for (int k = 0; k < areas.n; k++)
+            owner[k] = -1;
+
+        for (int i = 0; i < count; i++) {
+            Bounds b = observation_bounds(windows + i, padding);
+
+            jobs[i].owner = owner;
+            jobs[i].areas = areas;
+
+            for (int k = 0; k < areas.n; k++) {
+                Point p = areas.centers[k];
+
+                if (p.x >= b.left - AREA_RADIUS && p.x <= b.right + AREA_RADIUS &&
+                    p.y >= b.top - AREA_RADIUS && p.y <= b.bottom + AREA_RADIUS)
+                    owner[k] = owner[k] == -1 ? i : -2;
+            }
+        }
+    }
 
     parallel_for(count, sample_frame, jobs);
 
