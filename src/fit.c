@@ -73,7 +73,8 @@ static void refine_detail(Frame *f) {
 
     log_line("%s matched %d fine and %d broad contours", f->film->id, fine.n, anchors.n);
     update_grid(g, delta);
-    rewind_work(mark);
+    rewind_keeping(mark, d);
+    f->trust = d;
 }
 
 // A complete search patch with its displacement halo fits in a pair
@@ -136,10 +137,15 @@ static bool measure_camera(Frame *f, bool first, bool detailed) {
     return reduce;
 }
 
+void start_window(Frame *f, bool first) {
+    measure_camera(f, first, f->panorama && fmax(f->scale.x, f->scale.y) < 5);
+    f->fitted = true;
+}
+
 void fit_window(Frame *f, bool first) {
     bool detailed = f->panorama && fmax(f->scale.x, f->scale.y) < 5;
 
-    bool reduce = measure_camera(f, first, detailed);
+    bool reduce = !f->fitted && measure_camera(f, first, detailed);
 
     if (f->panorama && f->w == f->extent.right - f->extent.left &&
         f->h == f->extent.bottom - f->extent.top) {
@@ -174,7 +180,12 @@ void fit_window(Frame *f, bool first) {
     // Terrain fitting and the final correction use the original grid.
     Image reduced = reduce ? reduce_image(f->reference, 2) : (Image){0};
 
-    for (int pass = 0; pass < 4; pass++) {
+    // On strips use one local terrain fit followed by one broad fit.
+    // The fine residual will be measured once, after the road adjustment.
+    int passes = f->panorama ? 2 : 4;
+
+    for (int i = 0; i < passes; i++) {
+        int pass = f->panorama ? 2 * i + 1 : i;
         void *mark = checkpoint();
         bool terrain = pass == 1 && f->panorama;
         int step = reduced.p && !terrain && pass < 3 ? 2 : 1;
@@ -193,12 +204,22 @@ void fit_window(Frame *f, bool first) {
             relief(f, ties, peak, delta);
 
         update_grid(g, delta);
-        rewind_work(mark);
+        if (detailed && pass == 3 && f->camera.camera.v[1] != 0) {
+            double *trust = temporary(area(g->w, g->h), sizeof(double));
+
+            proximity(&ties, g, trust);
+            rewind_keeping(mark, trust);
+            f->trust = trust;
+        } else
+            rewind_work(mark);
     }
 
     discard(reduced.p);
-    if (detailed)
+    if (detailed && !f->trust)
         refine_detail(f);
+
+    if (detailed && !f->detail.p)
+        f->detail = esri(f, .5);
 }
 
 static Point bound(Point d, double limit) {
@@ -212,15 +233,7 @@ void refine(Frame *f, Point *streets) {
     void *mark = checkpoint();
     Grid *g = &f->camera.grid;
     size_t n = area(g->w, g->h);
-    Image photo = render(f, .5, true), film, target;
-    Matches fine = contours(f, photo, &film, &target);
-
-    discard(photo.p);
-    discard(film.p);
-    discard(target.p);
-    double *trust = temporary(n, sizeof(double));
-
-    proximity(&fine, g, trust);
+    double *trust = f->trust;
     Image exact = render(f, 1, false);
     Costs wide = correlate(f->reference, exact, 10, BROAD, false, 10);
     Matches a = shifts(exact, f->reference, &wide, 12., false, NULL);
@@ -244,7 +257,7 @@ void refine(Frame *f, Point *streets) {
     }
 
     update_grid(&probe.camera.grid, shift);
-    film = render(&probe, 1, true);
+    Image film = render(&probe, 1, true);
     Costs c = measure(f->reference, film, 10, false, NULL);
     bool *keep = training_mask(&c);
     float *quality = quality_weights(film, f->reference, &c, keep);
@@ -273,9 +286,8 @@ void refine(Frame *f, Point *streets) {
 
 static Point *broad_motion(const Frame *f, Image photo, double radius) {
     void *mark = checkpoint();
-    Image softness;
-    Image target = optical_resolution(photo, f->reference, &softness);
-    Costs c = measure(target, photo, 10, false, NULL);
+    Image target = f->reference;
+    Costs c = correlate(target, photo, 10, WIDE, false, 10);
     Matches broad = shifts(photo, target, &c, radius, false, NULL);
 
     free_costs(&c);
@@ -286,16 +298,13 @@ static Point *broad_motion(const Frame *f, Image photo, double radius) {
     return motion;
 }
 
-static Matches fine_offsets(const Frame *f, Image photo, bool combined) {
+static Matches fine_offsets(const Frame *f, Image photo) {
     void *mark = checkpoint();
-    Image high = render(f, .5, false);
+    Image high = render(f, .5, true);
     Image reference = f->detail.p ? f->detail : esri(f, .5);
     Costs fine = correlate(reference, high, 5, CONTOUR, false, 20);
 
-    if (combined)
-        blend_scores(fine, reference, high, MEDIUM, .5f, .5f, NULL);
-
-    Matches samples = shifts(photo, f->reference, &fine, 2.5, false, NULL);
+    Matches samples = shifts(photo, f->reference, &fine, 3.4, false, NULL);
 
     rewind_keeping(mark, samples.a);
 
@@ -307,7 +316,7 @@ void refine_roads(Frame *f, Point *delta) {
     const Grid *g = &f->camera.grid;
     Image photo = render(f, 1, false);
     Point *broad = broad_motion(f, photo, 12.);
-    Matches samples = fine_offsets(f, photo, false);
+    Matches samples = fine_offsets(f, photo);
     Point *fine = smooth_motion(&samples, g, 52.);
 
     // Compare the two image estimates in metres. Use a half step from
@@ -352,7 +361,9 @@ void refine_skew(Frame *f, Point *delta) {
     void *mark = checkpoint();
     Image photo = render(f, 1, false);
     Point *across = broad_motion(f, photo, 6.);
-    Matches samples = fine_offsets(f, photo, true);
+    // A uniformly quantized sensor coordinate has variance pitch^2 / 12.
+    double variance = len2(f->scale) / 12.;
+    Matches samples = fine_offsets(f, photo);
 
     for (int i = 0; i < samples.n; i++)
         samples.a[i].d = mul(samples.a[i].d, 5);
@@ -383,7 +394,9 @@ void refine_skew(Frame *f, Point *delta) {
             double edge = boundary_weight(columns[x], y * GAP, 7 * PATCH);
             Point d = add(motion[k], mul(sub(wide, motion[k]), missing * edge));
 
-            delta[k] = bound(d, 7.);
+            double influence = len2(d) / (len2(d) + variance);
+
+            delta[k] = bound(mul(d, influence), 7.);
         }
     }
 

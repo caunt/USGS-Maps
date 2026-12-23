@@ -388,9 +388,27 @@ static int seam(const Sheet *a, const Sheet *b, bool right, enum Subject subject
     return n;
 }
 
+typedef struct {
+    Camera *cam;
+    int *order;
+    int votes[MAX_SHEETS * 2];
+    Matrix transform[MAX_SHEETS * 2];
+} Seams;
+
+static void compare_ends(int i, void *data) {
+    Seams *s = data;
+    int j = i / 2;
+
+    vl_rand_init(vl_get_rand());
+    void *mark = checkpoint();
+
+    s->votes[i] = seam(&s->cam->sheet[s->order[j]], &s->cam->sheet[s->order[j + 1]], i % 2, FILM,
+                       &s->transform[i]);
+    rewind_work(mark);
+}
+
 void join_sheets(Camera *c) {
     // Each worker builds randomized descriptor trees. Start each film from the same state.
-    vl_rand_init(vl_get_rand());
     if (c->n < 1)
         reject("no film sheets");
 
@@ -409,28 +427,29 @@ void join_sheets(Camera *c) {
 
     c->sheet[order[0]].transform = identity();
 
-    for (int j = 1; j < c->n; j++) {
-        Sheet *a = c->sheet + order[j - 1], *b = c->sheet + order[j];
-        int best = 0;
-        Matrix selected = identity();
+    Seams a = {.cam = c, .order = order};
 
-        for (int pass = 0; pass < 2 && !best; pass++)
-            for (int side = 0; side < 2; side++) {
+    parallel_for(2 * (c->n - 1), compare_ends, &a);
+
+    for (int j = 0; j < c->n - 1; j++) {
+        int i = 2 * j;
+
+        if (!a.votes[i] && !a.votes[i + 1]) {
+            for (int k = 0; k < 2; k++) {
                 void *mark = checkpoint();
-                Matrix fit = identity();
-                int n = seam(a, b, side != 0, pass ? FAINT_FILM : FILM, &fit);
 
-                if (n > best) {
-                    best = n;
-                    selected = fit;
-                }
-
+                a.votes[i + k] = seam(c->sheet + order[j], c->sheet + order[j + 1], k != 0, FAINT_FILM,
+                                      a.transform + i + k);
                 rewind_work(mark);
             }
+        }
 
-        if (!best)
-            reject("no verified overlap between sheets %d and %d", order[j - 1], order[j]);
+        if (a.votes[i + 1] > a.votes[i])
+            i++;
 
-        b->transform = compose(selected, a->transform);
+        if (!a.votes[i])
+            reject("no verified overlap between sheets %d and %d", order[j], order[j + 1]);
+
+        c->sheet[order[j + 1]].transform = compose(a.transform[i], c->sheet[order[j]].transform);
     }
 }

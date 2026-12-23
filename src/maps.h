@@ -1,6 +1,7 @@
 #pragma once
 #include <json-c/json.h>
 #include <math.h>
+#include <omp.h>
 #include <openssl/types.h>
 #include <sqlite3.h>
 #include <stdatomic.h>
@@ -129,6 +130,9 @@ static inline double length(Point a) {
 
 // Divide the CPU among the films currently doing numerical work.
 static inline int parallelism(void) {
+    if (omp_in_parallel())
+        return 1;
+
     int computing = atomic_load(&app.active) - atomic_load(&app.fetching);
     int threads = app.threads / (computing > 0 ? computing : 1);
 

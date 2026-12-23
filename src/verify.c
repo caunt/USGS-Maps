@@ -195,6 +195,48 @@ static void check_cells(const Frame *f, Areas areas, const Evidence *e, int pass
     rewind_work(mark);
 }
 
+typedef struct {
+    Frame *part;
+    Tree *controls;
+    Evidence groups[3];
+    Matches context[2];
+    size_t capacity;
+} Sample;
+
+static void sample_frame(int i, void *arg) {
+    Sample *w = (Sample *)arg + i;
+
+    bool reload = !w->part->reference.p;
+
+    if (reload)
+        w->part->reference = esri(w->part, 1.);
+
+    image_checks(w->part, w->controls, w->groups, w->context);
+    if (reload) {
+        discard(w->part->reference.p);
+        w->part->reference = (Image){0};
+    }
+}
+
+static void gather(Evidence *all, const Evidence *s, size_t count) {
+    size_t a = all->count, n = s->count;
+
+    if (n > count)
+        reject("verification capacity");
+
+    memmove(all->p + a, s->p, n * sizeof(Point));
+    memmove(all->xy + a, s->xy, n * sizeof(Point));
+    memmove(all->score + a * BINS, s->score, n * BINS * sizeof(float));
+
+    for (int j = 0; j < 2; j++) {
+        memmove(all->pass[j].good + a, s->pass[j].good, n * sizeof(bool));
+        memmove(all->pass[j].err + a, s->pass[j].err, n * sizeof(double));
+        memmove(all->pass[j].observed + a, s->pass[j].observed, n * sizeof(Point));
+    }
+
+    all->count += s->count;
+}
+
 void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *result, RoadData *lines) {
     size_t capacity = 0;
     int w = f->w / PATCH, h = f->h / PATCH;
@@ -219,15 +261,66 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
     for (int j = 0; j < 3; j++)
         evidence[j] = new_evidence(capacity);
 
+    // A reserved centre belongs to exactly one core. Give each worker
+    // disjoint storage, then compact valid observations in camera order.
+    Sample *jobs = temporary(count, sizeof(Sample));
+    size_t offset = 0;
+
     for (int i = 0; i < count; i++) {
-        Frame *part = windows + i;
+        Sample *job = jobs + i;
 
-        if (!part->reference.p)
-            part->reference = esri(part, 1.);
+        job->part = windows + i;
+        job->controls = controls;
+        Bounds core = job->part->core;
 
-        image_checks(part, controls, evidence, context);
-        discard(part->reference.p);
-        part->reference = (Image){0};
+        for (int y = 0; y < job->part->h / PATCH; y++)
+            for (int x = 0; x < job->part->w / PATCH; x++) {
+                Point pos = add(job->part->origin, pt(x * PATCH + 11.5, y * PATCH + 11.5));
+                if (pos.x >= core.left && pos.x < core.right && pos.y >= core.top && pos.y < core.bottom)
+                    job->capacity += reserved(x, y);
+            }
+
+        if (offset + job->capacity > capacity)
+            reject("invalid bounds");
+
+        for (int j = 0; j < 3; j++) {
+            Evidence *q = job->groups + j;
+
+            *q = evidence[j];
+            q->p += offset;
+            q->xy += offset;
+            q->score += offset * BINS;
+
+            for (int pass = 0; pass < 2; pass++) {
+                q->pass[pass].good += offset;
+                q->pass[pass].observed += offset;
+                q->pass[pass].err += offset;
+            }
+        }
+
+        offset += job->capacity;
+    }
+
+    if (offset != capacity)
+        reject("incomplete verification partition");
+
+    parallel_for(count, sample_frame, jobs);
+
+    for (int i = 0; i < count; i++) {
+        Sample *job = jobs + i;
+
+        for (int j = 0; j < 3; j++)
+            gather(evidence + j, job->groups + j, job->capacity);
+
+        for (int pidx = 0; pidx < 2; pidx++) {
+            Matches m = job->context[pidx];
+
+            for (int j = 0; j < m.n; j++)
+                add_match(context + pidx, m.a[j].p, m.a[j].d);
+        }
+
+        discard(windows[i].reference.p);
+        windows[i].reference = (Image){0};
     }
 
     Readings profiles = native_profiles(f, lines, false);

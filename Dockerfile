@@ -1,6 +1,6 @@
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS toolchain
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential pkg-config clang-format clang-tidy uncrustify ca-certificates \
+    build-essential pkg-config libomp-dev clang-format clang-tidy uncrustify ca-certificates \
     libarchive-dev libcriterion-dev libcurl4-openssl-dev libfftw3-dev libgdal-dev libgeos-dev \
     libjpeg62-turbo-dev libjson-c-dev liblapacke-dev libmicrohttpd-dev \
     libpng-dev libsqlite3-dev libssl-dev libvlfeat-dev && rm -rf /var/lib/apt/lists/*

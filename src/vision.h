@@ -35,6 +35,9 @@ typedef struct {
     bool panorama, sparse;
     Image reference, detail;
     struct FilmWindow **windows;
+    Image *sheets;
+    double *trust;
+    bool fitted;
     Matches controls;
 } Frame;
 
@@ -79,6 +82,7 @@ typedef struct RoadTest RoadTest;
 bool attempt(void (*fn)(void *), void *context);
 _Noreturn void reject(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
+void parallel_for(int n, void (*run)(int, void *), void *ctx);
 void *temporary(size_t count, size_t width);
 void *scratch_array(size_t count, size_t width);
 void discard(void *ptr);
@@ -143,6 +147,7 @@ Image read_sheet(const Sheet *s, Rect box, int w, int h);
 void join_sheets(Camera *camera);
 void locate(Frame *frame, Areas *areas);
 bool needs_finer_reference(Image map);
+void start_window(Frame *f, bool first);
 void fit_window(Frame *frame, bool first);
 void refine(Frame *frame, Point *streets);
 void refine_skew(Frame *frame, Point *delta);

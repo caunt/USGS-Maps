@@ -282,8 +282,16 @@ Image render(const Frame *f, double pitch, bool training) {
                 int x0 = 0, y0 = 0;
                 bool entire = area(sw, sh) <= 64000000 && imax(sw, sh) < 32767;
                 if (entire) {
-                    if (!full[piece].p)
-                        full[piece] = read_window(f->windows, s, 0, 0, s->w, s->h, sw, sh, sigma);
+                    if (!full[piece].p) {
+                        Image saved = f->sheets ? f->sheets[piece] : (Image){0};
+                        if (saved.w != sw || saved.h != sh)
+                            full[piece] = read_window(f->windows, s, 0, 0, s->w, s->h, sw, sh, sigma);
+                        else if (sigma > .1) {
+                            full[piece] = image(sw, sh);
+                            gaussian(saved, full[piece], sigma, 0, false);
+                        } else
+                            full[piece] = saved;
+                    }
 
                     patch = full[piece];
                 } else {

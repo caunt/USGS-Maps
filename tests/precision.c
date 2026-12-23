@@ -683,3 +683,42 @@ Test(image, blend_levels_preserves_interpolation_and_aliasing) {
     cr_assert_arr_eq(out.p, low.p, n * sizeof(float));
     rewind_work(NULL);
 }
+
+typedef struct {
+    int fail;
+    int *values[12];
+} Pieces;
+
+static void fit_piece(int index, void *arg) {
+    Pieces *pieces = arg;
+    int *item = temporary(1, sizeof(int));
+
+    *item = index;
+    pieces->values[index] = item;
+    if (index == pieces->fail)
+        reject("bad region %d", index);
+}
+
+static void check_pieces(void *arg) {
+    Pieces *pieces = arg;
+
+    parallel_for(12, fit_piece, pieces);
+
+    for (int i = 0; i < 12; i++) {
+        cr_assert_eq(*pieces->values[i], i);
+        discard(pieces->values[i]);
+    }
+}
+
+Test(registration, parallel_region_failure_rejects_the_whole_scan) {
+    app.threads = 4;
+    app.active = 1;
+    Pieces pieces = {.fail = 4};
+
+    cr_assert_not(attempt(check_pieces, &pieces));
+    cr_assert_str_eq(failure_reason(), "bad region 4");
+    cr_assert_null(checkpoint());
+    pieces.fail = -1;
+    cr_assert(attempt(check_pieces, &pieces));
+    cr_assert_null(checkpoint());
+}

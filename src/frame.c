@@ -308,6 +308,95 @@ void model_bounds(Frame *f, Bounds box) {
     f->h = (int)height;
 }
 
+// Long scanner strips include a black surround with reference dots and
+// lettering. Find the continuous exposed band in each vertical swath.
+// Calibrate the camera from median edges in the joined coordinate system.
+// The original per-sheet bounds still control rendering and coverage.
+static Bounds exposed_band(const Camera *camera, Bounds raw) {
+    int capacity = 0, used = 0;
+
+    for (int j = 0; j < camera->n; j++)
+        capacity += camera->sheet[j].w / 1024 + 2;
+
+    double *upper = temporary(capacity, sizeof(double)), *lower = temporary(capacity, sizeof(double));
+
+    for (int i = 0; i < camera->n; i++) {
+        const Sheet *s = camera->sheet + i;
+        Rect b = s->clip;
+        int w = b.right - b.left;
+
+        if (w < 512 || s->h < 512)
+            return raw;
+
+        Image preview = read_sheet(s, (Rect){b.left, 0, b.right, s->h}, w / 8, s->h / 8);
+        Matrix back = inverse(s->transform);
+        double dx = (double)w / preview.w, dy = (double)s->h / preview.h;
+        int minrun = imax(2, preview.h / 200);
+
+        for (int col = 0; col < preview.w; col += 128) {
+            int n = imin(128, preview.w - col), first = 0, after = preview.h;
+
+            if (n < 16)
+                continue;
+
+            int dark = 0;
+
+            for (int y = preview.h / 2; y >= 0; y--) {
+                int count = 0;
+
+                for (int k = 0; k < n; k++)
+                    count += *at(preview, col + k, y) <= 10;
+
+                dark = count * 2 >= n ? dark + 1 : 0;
+                if (dark >= minrun) {
+                    first = y + 1;
+                    break;
+                }
+            }
+
+            dark = 0;
+
+            for (int y = preview.h / 2; y < preview.h; y++) {
+                int count = 0;
+
+                for (int k = 0; k < n; k++)
+                    count += *at(preview, col + k, y) <= 10;
+
+                dark = count * 2 >= n ? dark + 1 : 0;
+                if (dark >= minrun) {
+                    after = y;
+                    break;
+                }
+            }
+
+            if (first > preview.h / 4 || after < 3 * preview.h / 4)
+                return raw;
+
+            double x = b.left + (col + .5 * n) * dx;
+
+            upper[used] = project(back, pt(x, fmax(b.top, first * dy))).y;
+            lower[used] = project(back, pt(x, fmin(b.bottom, after * dy))).y;
+            used++;
+        }
+
+        discard(preview.p);
+    }
+
+    if (!used)
+        return raw;
+
+    double top = percentile(upper, used, .5), bottom = percentile(lower, used, .5);
+
+    discard(upper);
+    discard(lower);
+    if (top < bottom) {
+        raw.top = fmax(raw.top, top);
+        raw.bottom = fmin(raw.bottom, bottom);
+    }
+
+    return raw;
+}
+
 void locate(Frame *f, Areas *areas) {
     Camera *c = &f->camera;
 
@@ -318,6 +407,15 @@ void locate(Frame *f, Areas *areas) {
     Bounds box = film_extent(c);
 
     initial_model(f, box);
+    if (f->panorama) {
+        void *mark = checkpoint();
+
+        box = exposed_band(c, box);
+        rewind_work(mark);
+        initial_model(f, box);
+        log_line("Optical gate %.1f to %.1f", box.top, box.bottom);
+    }
+
     if (!f->panorama) {
         for (int i = 0; i < c->n; i++) {
             Sheet *s = c->sheet + i;

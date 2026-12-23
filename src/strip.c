@@ -270,46 +270,72 @@ static Image strip_map(const Frame *frame, Point pad) {
 // The first sweep covers the entire map. When the peaks do not span
 // the film, project each section through the camera's scan angle and
 // sample the local scale more finely around that prediction.
+typedef struct {
+    Camera *camera;
+    Bounds box;
+    double width;
+    int factor, half;
+    Image film, target;
+    Point pad;
+    bool guided;
+    int *xs, *sizes;
+
+    Vote (*votes)[OPTIONS];
+} SectionFit;
+
+static void fit_section(int i, void *data) {
+    SectionFit *job = data;
+    Camera *c = job->camera;
+    Image film = job->film, target = job->target;
+    Bounds box = job->box;
+    double width = job->width, height = box.bottom - box.top, xspan = c->span.x * 4,
+           yspan = c->span.y * 4;
+    int factor = job->factor, half = job->half, *xs = job->xs, *sizes = job->sizes;
+    Point pad = job->pad;
+
+    Vote(*votes)[OPTIONS] = job->votes;
+    if (atomic_load(&app.stop))
+        reject("stopped");
+
+    void *mark = checkpoint();
+    Matcher *matcher = NULL;
+
+    if (!job->guided) {
+        matcher = new_matcher(target.w, target.h, 1);
+        matcher_set(matcher, target.p, target.w, count_pixels(target));
+    }
+
+    xs[i] = half + (film.w - 2 * half) * i / (SECTIONS - 1);
+    double theta = c->theta;
+    double angle =
+        ((xs[i] + .5) * DOWNSAMPLE * factor - (box.right - box.left) * .5) / width * 2 * theta;
+    double cosine = cos(angle);
+    // Differentiate the cylindrical projection at this film column.
+    // A partial strip can start anywhere in the missing film width.
+    Footprint view = {
+        .center = target.w * .5 + .5 * tan(angle) / tan(theta) * xspan / DOWNSAMPLE,
+        .dx = xspan * factor / width * theta / tan(theta) / (cosine * cosine),
+        .dy = yspan * factor / height * cos(.7 * theta) / cosine,
+        .radius = (2 * pad.x + (1. - (box.right - box.left) / width) * theta / sin(2 * theta) * xspan) /
+                  DOWNSAMPLE};
+
+    sizes[i] = search_section(matcher, target, film, xs[i], half, votes[i], view);
+
+    if (matcher)
+        close_matcher(matcher);
+
+    rewind_work(mark);
+}
+
 static int fit_strip(Camera *c, Bounds box, double width, int factor, Image film, Image target,
                      Point pad, bool guided) {
     double height = box.bottom - box.top, xspan = c->span.x * 4, yspan = c->span.y * 4;
     int half = (int)fmin(film.h * .39, film.w * .16);
     int xs[SECTIONS], sizes[SECTIONS];
     Vote votes[SECTIONS][OPTIONS] = {0};
-    Matcher *matcher = NULL;
+    SectionFit job = {c, box, width, factor, half, film, target, pad, guided, xs, sizes, votes};
 
-    if (!guided) {
-        matcher = new_matcher(target.w, target.h, 1);
-        matcher_set(matcher, target.p, target.w, count_pixels(target));
-    }
-
-    for (int i = 0; i < SECTIONS; i++) {
-        xs[i] = half + (film.w - 2 * half) * i / (SECTIONS - 1);
-        double theta = c->theta;
-        double angle =
-            ((xs[i] + .5) * DOWNSAMPLE * factor - (box.right - box.left) * .5) / width * 2 * theta;
-        double cosine = cos(angle);
-        // Differentiate the cylindrical projection at this film column.
-        // A partial strip can start anywhere in the missing film width.
-        Footprint view = {.center = target.w * .5 + .5 * tan(angle) / tan(theta) * xspan / DOWNSAMPLE,
-                          .dx = xspan * factor / width * theta / tan(theta) / (cosine * cosine),
-                          .dy = yspan * factor / height * cos(.7 * theta) / cosine,
-                          .radius = (2 * pad.x + (1. - (box.right - box.left) / width) * theta /
-                                                     sin(2 * theta) * xspan) /
-                                    DOWNSAMPLE};
-
-        sizes[i] = search_section(matcher, target, film, xs[i], half, votes[i], view);
-        if (atomic_load(&app.stop)) {
-            if (matcher)
-                close_matcher(matcher);
-
-            reject("stopped");
-        }
-    }
-
-    if (matcher)
-        close_matcher(matcher);
-
+    parallel_for(SECTIONS, fit_section, &job);
     double theta = c->theta, best = 0, start = 0;
     int n = 0, sign = 0, first = 0, last = 0;
     double design[SECTIONS * 2], right[SECTIONS * 2], ratios[SECTIONS];

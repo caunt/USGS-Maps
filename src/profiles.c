@@ -440,9 +440,33 @@ static double dehaze(Reading *r, Prediction prediction) {
     return agree(result[0], result[1]);
 }
 
+typedef struct {
+    Reading *v;
+    int n, chunks;
+    Ballot *votes;
+    Tree *tree;
+    double high, low;
+} ProfileWork;
+
+static void measure_chunk(int index, void *arg) {
+    ProfileWork *w = arg;
+    int stride = w->chunks;
+
+    for (int i = index; i < w->n; i += stride) {
+        Prediction p = predict(w->v, i, w->votes, w->tree);
+        Reading *r = w->v + i;
+
+        r->offset = measure_lane(r->view, p, r->optical, r);
+        if (!isfinite(r->offset) && r->mean > w->high && r->deviation < w->low)
+            r->offset = dehaze(r, p);
+    }
+}
+
 void road_centers(Reading *v, int n, Tree *tree) {
     Ballot *votes = temporary((size_t)n, sizeof(Ballot));
     double *means = temporary((size_t)n, sizeof(double)), *sigma = temporary((size_t)n, sizeof(double));
+
+#pragma omp parallel for num_threads(parallelism()) schedule(static)
 
     for (int i = 0; i < n; i++) {
         vote(v + i, votes + i);
@@ -457,14 +481,9 @@ void road_centers(Reading *v, int n, Tree *tree) {
 
     double high = typical + percentile(means, n, .5);
 
-    for (int i = 0; i < n; i++) {
-        Prediction p = predict(v, i, votes, tree);
+    ProfileWork work = {v, n, imin(n, parallelism() * 4), votes, tree, high, low};
 
-        v[i].offset = measure_lane(v[i].view, p, v[i].optical, v + i);
-        if (!isfinite(v[i].offset) && v[i].mean > high && v[i].deviation < low)
-            v[i].offset = dehaze(v + i, p);
-    }
-
+    parallel_for(work.chunks, measure_chunk, &work);
     discard(votes);
     discard(means);
     discard(sigma);

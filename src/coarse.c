@@ -52,7 +52,7 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
             *at(aligned, x, y) = sample(b, nearbyint(p.x * 32) / 32, nearbyint(p.y * 32) / 32);
         }
 
-    Matches pairs = patches(a, aligned, 10, .85 * 2 / 3);
+    Matches pairs = patches(a, aligned, step == 2 ? 23 : step == 4 ? 13 : 10, .85 * 2 / 3);
     int used = 0;
 
     for (int i = 0; i < pairs.n; i++) {

@@ -14,8 +14,7 @@ struct Block {
 };
 
 static _Thread_local Block *head;
-static _Thread_local jmp_buf failure;
-static _Thread_local bool working;
+static _Thread_local jmp_buf *failure;
 static _Thread_local char reason[256];
 
 const char *failure_reason(void) {
@@ -106,31 +105,120 @@ _Noreturn void reject(const char *format, ...) {
     va_start(args, format);
     vsnprintf(reason, sizeof reason, format, args);
     va_end(args);
-    if (!working) {
+    if (!failure) {
         log_line("%s", reason);
         abort();
     }
 
-    longjmp(failure, 1);
+    longjmp(*failure, 1);
 }
 
-bool attempt(void (*fn)(void *), void *context) {
-    if (working)
-        abort();
+static bool call(void (*fn)(void *), void *context) {
+    jmp_buf env;
+    jmp_buf *parent = failure;
 
-    working = true;
+    failure = &env;
     reason[0] = 0;
     volatile bool ok = false;
 
-    if (setjmp(failure) == 0) {
+    if (setjmp(env) == 0) {
         fn(context);
         ok = true;
     }
 
-    rewind_work(NULL);
-    working = false;
+    failure = parent;
 
     return ok;
+}
+
+bool attempt(void (*fn)(void *), void *context) {
+    if (failure)
+        abort();
+
+    bool ok = call(fn, context);
+
+    rewind_work(NULL);
+
+    return ok;
+}
+
+typedef struct {
+    void (*fn)(int, void *);
+    void *context;
+    int index;
+    Block *tail;
+    char error[256];
+} Task;
+
+static void start_task(void *arg) {
+    Task *job = arg;
+
+    job->fn(job->index, job->context);
+}
+
+// Each region owns a separate allocation chain until it rejoins its parent.
+void parallel_for(int n, void (*fn)(int, void *), void *ctx) {
+    int workers = imin(n, parallelism());
+
+    if (workers <= 1) {
+        for (int i = 0; i < n; i++)
+            fn(i, ctx);
+
+        return;
+    }
+
+    Task *jobs = temporary(n, sizeof(Task));
+    atomic_bool stopped = false;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(workers)
+
+    for (int i = 0; i < n; i++) {
+        if (atomic_load(&stopped))
+            continue;
+
+        Block *parent = head;
+
+        head = NULL;
+        Task *job = jobs + i;
+
+        job->fn = fn;
+        job->context = ctx;
+        job->index = i;
+        if (!call(start_task, job)) {
+            memcpy(job->error, reason, sizeof reason);
+            atomic_store(&stopped, true);
+        }
+
+        job->tail = head;
+        head = parent;
+    }
+
+    const char *error = NULL;
+
+    for (int i = 0; i < n; i++) {
+        Task *job = jobs + i;
+
+        if (job->error[0] && !error)
+            error = job->error;
+
+        if (!job->tail)
+            continue;
+
+        Block *first = job->tail;
+
+        while (first->previous)
+            first = first->previous;
+
+        first->previous = head;
+        if (head)
+            head->next = first;
+
+        head = job->tail;
+    }
+
+    if (error)
+        reject("%s", error);
+
+    discard(jobs);
 }
 
 void add_match(Matches *m, Point p, Point d) {

@@ -120,6 +120,12 @@ static void copy_region(const Frame *f, const Frame *part, const Point *src, Poi
         memcpy(dst + y * g.w, src + (y0 + y) * f->camera.grid.w + x0, (size_t)g.w * sizeof(Point));
 }
 
+static void fit_part(int i, void *data) {
+    Frame *part = (Frame *)data + i;
+
+    fit_window(part, i == 0);
+}
+
 static Frame *fit_all(Frame *f, int *count, double *weights) {
     bool whole =
         f->panorama && !f->sparse && imax(f->w, f->h) < 11000 && area(f->w, f->h) <= WINDOW * WINDOW;
@@ -153,18 +159,43 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
         part->core = (Bounds){f->origin.x + x.first, f->origin.y + y.first, f->origin.x + x.past,
                               f->origin.y + y.past};
         part->camera.grid = new_grid(part->w / GAP + 2, part->h / GAP + 2, part->origin, GAP);
-        // The coarse fit can use earlier controls in the overlap as a
-        // geometric constraint. Each window must still find its own matches.
-        log_line("%s window %d/%d", f->film->id, i + 1, n);
-        fit_window(part, i == 0);
-        if (!i) {
-            f->camera.camera = part->camera.camera;
-            f->camera.flip = part->camera.flip;
-            if (n == 1) {
-                f->origin = part->origin;
-                f->extent = part->extent;
-                f->camera.grid.origin = part->origin;
-                f->camera.base = part->camera.base;
+    }
+
+    // Calibrate the shared sweep first. Only sparse strips need control
+    // points from a previous region, so keep those fits sequential.
+    bool independent = f->panorama && !f->sparse && n > 1;
+
+    log_line("Fit %d windows", n);
+    if (independent) {
+        start_window(parts, true);
+        f->camera.camera = parts->camera.camera;
+        f->camera.flip = parts->camera.flip;
+
+        for (int i = 1; i < n; i++) {
+            parts[i].camera.camera = f->camera.camera;
+            parts[i].camera.flip = f->camera.flip;
+        }
+
+        parallel_for(n, fit_part, parts);
+    }
+
+    for (int i = 0; i < n; i++) {
+        Frame *part = parts + i;
+
+        if (!independent) {
+            part->controls = f->controls;
+            part->camera.camera = f->camera.camera;
+            part->camera.flip = f->camera.flip;
+            fit_window(part, i == 0);
+            if (!i) {
+                f->camera.camera = part->camera.camera;
+                f->camera.flip = part->camera.flip;
+                if (n == 1) {
+                    f->origin = part->origin;
+                    f->extent = part->extent;
+                    f->camera.grid.origin = part->origin;
+                    f->camera.base = part->camera.base;
+                }
             }
         }
 
@@ -205,30 +236,48 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
     return parts;
 }
 
+typedef struct {
+    Frame *f, *parts;
+    const Point *input;
+    Point **result;
+
+    void (*correction)(Frame *, Point *);
+} Adjust;
+
+static void adjust(int j, void *arg) {
+    Adjust *a = arg;
+    Frame *part = a->parts + j;
+    Grid *grid = &part->camera.grid;
+    size_t size = area(grid->w, grid->h);
+    Point *local = temporary(size, sizeof(Point));
+
+    grid->v = temporary(size, sizeof(Point));
+    copy_region(a->f, part, a->f->camera.grid.v, grid->v);
+    if (a->input)
+        copy_region(a->f, part, a->input, local);
+
+    a->correction(part, local);
+    discard(grid->v);
+    grid->v = NULL;
+    a->result[j] = local;
+}
+
 static void apply(Frame *f, Frame *parts, int count, const double *weights, const Point *input,
                   void (*correction)(Frame *, Point *)) {
     Grid *g = &f->camera.grid;
     size_t n = area(g->w, g->h);
     Point *delta = temporary(n, sizeof(Point));
+    Point **results = temporary(count, sizeof(Point *));
+    Adjust task = {f, parts, input, results, correction};
+
+    parallel_for(count, adjust, &task);
 
     for (int j = 0; j < count; j++) {
-        Frame *part = parts + j;
-        Grid *grid = &part->camera.grid;
-        size_t size = area(grid->w, grid->h);
-        Point *local = temporary(size, sizeof(Point));
-
-        grid->v = temporary(size, sizeof(Point));
-        copy_region(f, part, g->v, grid->v);
-        if (input)
-            copy_region(f, part, input, local);
-
-        correction(part, local);
-
-        combine(f, part, delta, local, NULL);
-        discard(grid->v);
-        grid->v = NULL;
-        discard(local);
+        combine(f, parts + j, delta, results[j], NULL);
+        discard(results[j]);
     }
+
+    discard(results);
 
     for (size_t i = 0; i < n; i++)
         delta[i] = mul(delta[i], 1. / (weights[i] * 10));
@@ -253,8 +302,17 @@ typedef struct {
     Film *film;
     Map *map;
     GDALDatasetH images[MAX_SHEETS];
-    struct FilmWindow *windows;
 } Run;
+
+static void read_scale(int i, void *arg) {
+    Frame *f = arg;
+    Sheet *s = f->camera.sheet + i;
+    int div = imax(1, (int)lrint(5. * s->h / (f->camera.span.y * 40)));
+    int w = imax(1, (int)lrint((double)s->w / div)), h = imax(1, (int)lrint((double)s->h / div));
+
+    if (area(w, h) <= 64000000 && imax(w, h) < 32767)
+        f->sheets[i] = read_sheet(s, (Rect){0, 0, s->w, s->h}, w, h);
+}
 
 static void solve(void *arg) {
     Run *run = arg;
@@ -274,7 +332,9 @@ static void solve(void *arg) {
     Areas areas = {0};
 
     locate(&f, &areas);
-    f.windows = &run->windows;
+    // The source scale is common to every window. Workers only read it.
+    f.sheets = temporary(f.camera.n, sizeof(Image));
+    parallel_for(f.camera.n, read_scale, &f);
     f.camera.grid = new_grid(f.w / GAP + 2, f.h / GAP + 2, f.origin, GAP);
     double *weights = temporary(area(f.camera.grid.w, f.camera.grid.h), sizeof(double));
     int count = 0;
@@ -316,8 +376,6 @@ Map *realign(Film *film) {
     Map *map = allocate(1, sizeof *map);
     Run run = {.film = film, .map = map};
     bool ok = attempt(solve, &run);
-
-    free_windows(run.windows);
 
     for (int i = 0; i < map->camera.n; i++)
         if (run.images[i])
