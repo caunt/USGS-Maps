@@ -35,6 +35,38 @@ Test(camera, inverse_projection) {
     cr_assert_lt(length(sub(lonlat(mercator(a)), a)), 1e-8);
 }
 
+Test(camera, follows_measured_shear_across_a_wide_view) {
+    Matrix true_pose = {{1.018, .008, -12, .004, .991, 7, 0, 0, 1}}, estimate_pose = identity();
+
+    enum { N = 96 };
+
+    Match samples[N];
+    bool mask[N] = {0};
+
+    for (int i = 0; i < N; i++) {
+        Point p = pt((i % 12) * 600, (i / 12) * 880);
+        Point measured = project(true_pose, p);
+
+        if (i % 8 == 0)
+            measured = add(measured, pt(120, -90));
+
+        samples[i] = (Match){p, measured};
+    }
+
+    Matches ties = {.n = N, .a = samples};
+
+    cr_assert_eq(camera_plane(ties, 6, &estimate_pose, mask), N - N / 8);
+
+    for (int i = 0; i < N; i++) {
+        Point p = samples[i].p;
+
+        cr_assert_eq(mask[i], i % 8 != 0);
+        cr_assert_lt(length(sub(project(estimate_pose, p), project(true_pose, p))), 1e-6);
+    }
+
+    rewind_work(NULL);
+}
+
 Test(correlation, assembly_matches_fft) {
     enum { N = 64 };
 

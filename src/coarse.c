@@ -373,7 +373,7 @@ void coarse(Frame *f, Image film, Image target, bool first) {
             for (int x = 0; x < g.w; x++)
                 delta[y * g.w + x] = project(transform, pt(x * GAP, y * GAP));
 
-        // A single similarity cannot capture curvature across a wide view.
+        // A single plane cannot capture curvature across a wide view.
         // Retain the spatially consistent part of the measured residuals.
         if (training_step(f) == 2 && ties.n >= 30) {
             for (int i = 0; i < ties.n; i++) {

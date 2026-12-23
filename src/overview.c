@@ -223,6 +223,41 @@ static Matches match_band(Image a, Image b, int width, int height, Matrix model,
     return pairs;
 }
 
+// Perspective can stretch the two axes differently across a wide region.
+// Charge the affine fit for its two additional parameters and compare
+// both models on all the same measurements, capping outliers at the
+// original inlier radius.
+int camera_plane(Matches pairs, double tolerance, Matrix *result, bool *mask) {
+    int count = robust_fit(pairs, SIMILARITY, tolerance, 5000, result, mask);
+    bool *inliers = temporary(pairs.n, sizeof(bool));
+    Matrix plane = identity();
+    int n = robust_fit(pairs, AFFINE, tolerance, 5000, &plane, inliers);
+    const double *m = plane.v;
+    double det = m[0] * m[4] - m[1] * m[3];
+
+    if (n >= 15 && n >= count && det > .5 && det < 1.65) {
+        double simple = 0, affine = 0;
+
+        for (int i = 0; count >= 15 && i < pairs.n; i++) {
+            Match match = pairs.a[i];
+
+            simple += fmin(tolerance * tolerance, len2(sub(project(*result, match.p), match.d)));
+            affine += fmin(tolerance * tolerance, len2(sub(project(plane, match.p), match.d)));
+        }
+
+        // Two coordinates per pair, with the Bayesian information penalty.
+        if (count < 15 || affine < simple * exp(-log(2. * pairs.n) / pairs.n)) {
+            *result = plane;
+            memcpy(mask, inliers, (size_t)pairs.n * sizeof(bool));
+            count = n;
+        }
+    }
+
+    discard(inliers);
+
+    return count;
+}
+
 Matches local_pose(const Frame *f, Image ref, Image film, Matrix *pose) {
     *pose = identity();
     if (imin(f->w, f->h) < 1800) {
@@ -276,7 +311,11 @@ Matches local_pose(const Frame *f, Image ref, Image film, Matrix *pose) {
         current = match_band(band(target, step), band(source, step), view.w, view.h, *pose, samples);
         bool *mask = temporary((size_t)current.n, sizeof(bool));
 
-        if (robust_fit(current, SIMILARITY, step * step * 6., 5000, pose, mask) < 15)
+        double tolerance = step * step * 6.;
+        int support = f->camera.base.v ? robust_fit(current, SIMILARITY, tolerance, 5000, pose, mask)
+                                       : camera_plane(current, tolerance, pose, mask);
+
+        if (support < 15)
             reject("inconsistent image landmarks (scale %d, %d candidates)", step, current.n);
 
         int n = 0;

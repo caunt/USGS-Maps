@@ -495,9 +495,17 @@ static double boundary_weight(Span span, int position, double radius) {
     return exp(-.5 * d * d);
 }
 
-void refine_skew(Frame *f, Point *delta) {
+void refine_skew(Frame *frame, Point *delta) {
+    Frame window = *frame;
+    Frame *f = &window;
     Grid *g = &f->camera.grid;
     void *mark = checkpoint();
+
+    // Large frames release their map windows between fitting stages.
+    // Load only for the duration of this correction.
+    if (!f->reference.p)
+        f->reference = esri(f, 1.);
+
     Image photo = render(f, 1, false);
     Point *across = broad_motion(f, photo, 6.);
     // Interpolated training coordinates have quantization variance pitch^2 / 12.

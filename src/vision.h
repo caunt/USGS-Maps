@@ -205,6 +205,7 @@ enum Model { SIMILARITY = 2, AFFINE = 3, HOMOGRAPHY = 4 };
 
 int robust_fit(Matches matches, enum Model kind, double tolerance, int iterations, Matrix *result,
                bool *mask);
+int camera_plane(Matches pairs, double tolerance, Matrix *result, bool *mask);
 
 enum Subject { GROUND, FILM, FAINT_FILM };
 
