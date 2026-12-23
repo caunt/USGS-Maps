@@ -379,10 +379,10 @@ static void solve(void *arg) {
     if (f.panorama && f.camera.camera.v[1] != 0)
         apply(&f, parts, count, weights, NULL, refine_skew);
 
-    // Constrain a coarse road profile only when a separate image drift
-    // measurement anchors the overall motion.
+    // A tilted sweep also has an independent drift estimate from the
+    // two training halves, even where fine contours disagree globally.
     bool fine = fmax(f.scale.x, f.scale.y) <= ROAD_SIGMA;
-    bool optical = f.refine_drift || f.rugged;
+    bool optical = f.refine_drift || f.rugged || tilted_sweep(&f);
 
     // Even a short strip can have local drift after applying the road fit.
     // Coarse roads with an optical fit already take this step in refine_ridges.
