@@ -639,7 +639,7 @@ void refine_skew(Frame *frame, Point *delta) {
 // Avoid applying the full motion twice where fine contours already
 // corrected the camera.
 static void exposure_motion(Frame *f, Point *delta, bool final) {
-    if (!f->refine_drift && (!f->rugged || !f->detail.p))
+    if (!f->detail.p)
         return;
 
     void *mark = checkpoint();
@@ -652,8 +652,19 @@ static void exposure_motion(Frame *f, Point *delta, bool final) {
 
     discard(base.values);
     discard(detail.symmetric);
-    Matches samples = shifts(photo, reference, &joint, 12., false, NULL);
+    bool split = !f->refine_drift && !f->rugged;
+    Matches samples =
+        split ? consistent_drift(&joint) : shifts(photo, reference, &joint, 12., false, NULL);
     Point *motion = smooth_motion(&samples, g, 85.);
+    double *distance = NULL;
+
+    if (split) {
+        // A tilted strip can lack global contour agreement. Only the
+        // locally confirmed residuals can drive an additional update.
+        distance = temporary(area(g->w, g->h), sizeof(double));
+        proximity(&samples, g, distance);
+    }
+
     Point *wide = NULL;
 
     if (final) {
@@ -669,6 +680,9 @@ static void exposure_motion(Frame *f, Point *delta, bool final) {
     for (int i = 0; i < g->w * g->h; i++) {
         Point d = mul(motion[i], 10.);
         double gain = len2(d) / (len2(d) + variance);
+
+        if (distance)
+            gain /= 1. + pow(distance[i] / 85., 4);
 
         delta[i] = mul(bound(d, 7.), (f->refine_drift ? .5 : 1.) * gain);
         if (wide) {

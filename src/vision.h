@@ -185,6 +185,7 @@ Costs measure(Image target, Image film, int pitch, bool held, DetailScores *deta
 Costs rescore(Costs grid, Image target, Image film, Descriptor mode);
 void free_costs(Costs *costs);
 Matches shifts(Image film, Image target, const Costs *costs, double sigma, bool adaptive, float **peaks);
+Matches consistent_drift(const Costs *c);
 Image optical_resolution(Image film, Image reference, int spacing, Image *softness);
 void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *result, RoadData *roads);
 Bounds observation_bounds(const Frame *frame, double padding);

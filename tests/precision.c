@@ -925,6 +925,46 @@ Test(registration, signed_peak_matches_the_full_score_surface) {
     }
 }
 
+Test(registration, residual_drift_needs_two_disjoint_training_groups) {
+    enum { W = 24, H = 20, N = W * H };
+
+    Costs cost = {.w = W,
+                  .h = H,
+                  .spacing = 1,
+                  .origins = temporary(N, sizeof(Point)),
+                  .values = temporary(N * BINS, sizeof(float))};
+
+    for (int i = 0; i < N; i++) {
+        int x = i % W, y = i / W;
+
+        cost.origins[i] = pt(x * PATCH, y * PATCH);
+        int shift = reserved(x, y) ? -4 : 1;
+
+        cost.values[i * BINS + CENTER + shift] = 1.f;
+    }
+
+    Matches good = consistent_drift(&cost);
+
+    cr_assert_geq(good.n, 30);
+
+    for (int i = 0; i < good.n; i++) {
+        Match m = good.a[i];
+
+        cr_assert_not(reserved((int)m.p.x / PATCH, (int)m.p.y / PATCH));
+        cr_assert_float_eq(m.d.x, 1., 1e-7);
+        cr_assert_float_eq(m.d.y, 0., 1e-7);
+    }
+
+    for (int i = 0; i < N; i++)
+        if ((i % W + i / W) % 2) {
+            cost.values[i * BINS + CENTER + 1] = 0.f;
+            cost.values[i * BINS + CENTER - 1] = 1.f;
+        }
+
+    cr_assert_eq(consistent_drift(&cost).n, 0);
+    rewind_work(NULL);
+}
+
 Test(registration, fallback_keeps_all_neighbours_in_the_estimate) {
     enum { W = 15, H = 36, N = W * H };
 

@@ -377,6 +377,30 @@ Shift *estimate(const Costs *c, const bool *use, double sigma, const float *reli
     return out;
 }
 
+// Measure drift separately on the two checkerboard halves of the training
+// patches. Neither half can use a reserved verification block.
+Matches consistent_drift(const Costs *c) {
+    void *mark = checkpoint();
+    bool *use = training_mask(c);
+    Shift *a = estimate(c, use, 6., NULL, false, 0, NULL);
+    Shift *b = estimate(c, use, 6., NULL, false, 1, NULL);
+    Matches m = {0};
+
+    for (int j = 0; j < c->h; j++)
+        for (int i = 0; i < c->w; i++) {
+            int k = j * c->w + i;
+            if (!a[k].ok || !b[k].ok || length(sub(a[k].d, b[k].d)) > .35)
+                continue;
+
+            Point p = add(c->origins[k], pt(11.5, 11.5));
+            add_match(&m, p, mul(add(a[k].d, b[k].d), .5));
+        }
+
+    rewind_keeping(mark, m.a);
+
+    return m;
+}
+
 Matches shifts(Image film, Image target, const Costs *c, double sigma, bool adaptive, float **peaks) {
     bool *use = training_mask(c);
     float *quality = quality_weights(film, target, c, use);

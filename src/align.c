@@ -383,11 +383,12 @@ static void solve(void *arg) {
     // measurement anchors the overall motion.
     bool fine = fmax(f.scale.x, f.scale.y) <= ROAD_SIGMA;
     bool optical = f.refine_drift || f.rugged;
+    bool tilted = !f.narrow && f.camera.camera.v[1] != 0;
+
+    if (parts[0].detail.p && (optical ? fine : tilted))
+        apply(&f, parts, count, weights, NULL, refine_exposure);
 
     if (parts[0].detail.p && (fine || optical)) {
-        if (fine && optical)
-            apply(&f, parts, count, weights, NULL, refine_exposure);
-
         // If the native spacing exceeds the road filter radius, constrain
         // residual shifts with linear features visible in both images.
         Point *residuals = road_motion(&f, lines, true);
