@@ -139,7 +139,7 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
     }
 
     bool whole =
-        f->panorama && !f->sparse && imax(f->w, f->h) < 11000 && area(f->w, f->h) <= WINDOW * WINDOW;
+        f->panorama && !f->guided && imax(f->w, f->h) < 11000 && area(f->w, f->h) <= WINDOW * WINDOW;
     int nx, ny;
     FitSpan *cols = fit_axis(f->w, f->h, whole, &nx), *rows = fit_axis(f->h, f->w, whole, &ny);
 
@@ -153,7 +153,7 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
             double radius = len2(pt(cols[x].offset, rows[y].offset));
             // A sparse strip can have a blank centre. Start the camera
             // fit at a measured section and follow its overlaps outward.
-            if (f->sparse) {
+            if (f->guided) {
                 Point middle =
                     pt(.5 * (cols[x].start + cols[x].end), .5 * (rows[y].start + rows[y].end));
                 radius = len2(sub(add(f->origin, middle), f->anchor));
@@ -182,7 +182,7 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
 
     // Calibrate the shared sweep first. Only sparse strips need control
     // points from a previous region, so keep those fits sequential.
-    bool independent = !f->sparse && n > 1;
+    bool independent = !f->guided && n > 1;
 
     log_line("%s fitting %d windows", f->film->id, n);
     if (independent) {
@@ -226,7 +226,7 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
 
         for (int j = 0; j < part->controls.n; j++) {
             Point p = part->controls.a[j].p;
-            Point displacement = f->sparse ? sample_grid(&part->camera.grid, p) : pt(0, 0);
+            Point displacement = f->guided ? sample_grid(&part->camera.grid, p) : pt(0, 0);
 
             add_match(&f->controls, p, displacement);
         }

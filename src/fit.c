@@ -266,8 +266,8 @@ static bool measure_camera(Frame *f, bool first, bool detailed) {
         return false;
     }
 
-    f->reference = detailed && f->sparse ? (Image){0} : esri(f, 1);
-    if (detailed && (f->sparse || needs_finer_reference(f->reference))) {
+    f->reference = detailed && f->guided ? (Image){0} : esri(f, 1);
+    if (detailed && (f->guided || needs_finer_reference(f->reference))) {
         // Use a single reference for the whole window. Downsample actual
         // fine imagery without changing the pixel support or accuracy tests.
         f->detail = esri(f, .5);
@@ -300,13 +300,13 @@ void start_window(Frame *f, bool first) {
 
 static void follow_terrain(Frame *f) {
     void *mark = checkpoint();
-    Texture reference = filter_texture(f->reference, true, f->sparse);
+    Texture reference = filter_texture(f->reference, true, f->guided);
 
     for (int step = 4; step >= 2; step /= 2) {
         void *band = checkpoint();
         Image photo = render(f, 1, true);
         Image target = texture_band(reference, step);
-        Image film = texture_band(filter_texture(photo, true, f->sparse), step);
+        Image film = texture_band(filter_texture(photo, true, f->guided), step);
         Matches ties = patches(target, film, PATCH / 2, .85 * 2 / 3);
         Matrix scale = resize_map(f->w, f->h, target.w, target.h);
         int n = 0;

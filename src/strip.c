@@ -505,10 +505,10 @@ int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Imag
     Vote votes[SECTIONS][2 * OPTIONS];
     int n = fit_strip(f, box, width, factor, film, target, pad, false, sizes, votes);
 
-    // Refine a sparse but coherent pose with the camera's local scale.
-    // If no pose was found, discard the unrelated peaks and measure
-    // coverage from the guided search alone.
-    if (2 * n < SECTIONS) {
+    // Matches found under a footprint prior still need overlap support
+    // when fitting the individual windows, even if the prior fills gaps.
+    f->guided = 2 * n < SECTIONS;
+    if (f->guided) {
         if (!n)
             memset(sizes, 0, sizeof sizes);
 
@@ -517,10 +517,6 @@ int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Imag
 
     if (!n)
         reject("inconsistent panorama landmarks");
-
-    // Use the support of the fitted camera. A successful guided search
-    // need not propagate a partial estimate through every window.
-    f->sparse = 2 * n < SECTIONS;
 
     return n;
 }
@@ -538,6 +534,7 @@ void find_strip(Frame *f, Bounds box, double width) {
     Image target = strip_map(f, pad);
     int n = match_strip(f, box, width, factor, film, target, pad);
 
-    log_line("%s panorama %d of %d sections", f->film->id, n, SECTIONS);
+    log_line("%s panorama %d of %d sections%s", f->film->id, n, SECTIONS,
+             f->guided ? " with footprint guidance" : "");
     rewind_work(mark);
 }

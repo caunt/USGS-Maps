@@ -244,7 +244,7 @@ void calibrate_sweep(Frame *f, Point *observed) {
 
     // On a long strip the columns can lean in opposite directions at the
     // two ends. Fit one perspective transform before estimating local motion.
-    bool weak = f->sparse || (f->rugged && f->shadows);
+    bool weak = f->guided || (f->rugged && f->shadows);
 
     if (width > f->w && (weak || fabs(gradient) * width / 4 > .198) &&
         fabs(gradient) * c->span.y < .198) {
@@ -308,13 +308,13 @@ void coarse(Frame *f, Image film, Image target, bool first) {
 
         // Sparse observations leave curvature outside the measured part
         // weakly constrained even on level ground.
-        s.limit_curvature = f->sparse || (f->rugged && f->shadows);
+        s.limit_curvature = f->guided || (f->rugged && f->shadows);
         if (f->rugged) {
             s.nadir = sub(mul(project(inverse(c->camera), mul(c->span, .5)), 4), f->origin);
             s.height_scale = tan(c->theta) / (2 * c->span.x);
         }
 
-        if (f->sparse && !first) {
+        if (f->guided && !first) {
             for (int i = 0; i < f->controls.n; i++) {
                 Match m = f->controls.a[i];
                 Point p = sub(m.p, f->origin);
@@ -330,8 +330,8 @@ void coarse(Frame *f, Image film, Image target, bool first) {
             seed_pose(&s, s.overlap, 16);
 
         // Filter the same training pixels once for all four scales.
-        Texture map_texture = filter_texture(target, true, f->sparse),
-                film_texture = filter_texture(film, true, f->sparse);
+        Texture map_texture = filter_texture(target, true, f->guided),
+                film_texture = filter_texture(film, true, f->guided);
 
         for (int step = 16; step >= 2; step /= 2) {
             void *band = checkpoint();
