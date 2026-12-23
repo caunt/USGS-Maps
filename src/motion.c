@@ -89,37 +89,57 @@ static inline void accumulate(float *restrict dst, const float *restrict src, fl
         dst[i] += src[i] * scale;
 }
 
-// Convolve all displacements with one spatial kernel. A row is scattered
-// once, then only real observations are gathered in the vertical pass.
+// Reduce four neighbouring score vectors per store, preserving the
+// accumulation order on both axes.
+static inline void accumulate_four(float *restrict dst, const float *a, const float *b, const float *c,
+                                   const float *d, const float *r, int n) {
+    for (int i = 0; i < n; i++) {
+        float v = dst[i] + a[i] * r[0];
+
+        v += b[i] * r[1];
+        v += c[i] * r[2];
+        dst[i] = v + d[i] * r[3];
+    }
+}
+
 static float *pool_rows(const Costs *c, const bool *use, const float *factors, const float *weights,
-                        int radius, int half, int bins) {
+                        int radius, int half, const bool *needed) {
     int w = c->w, h = c->h;
     int workers = parallelism();
-    size_t size = area(w, h) * bins;
+    size_t size = area(w, h) * BINS;
     float *tmp = temporary(size, sizeof(float));
 
-#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1 && bins > 1)
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1)
 
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
-            int i = y * w + x;
-            if (!use[i] || (half >= 0 && ((x + y) & 1) != half))
+            if (needed && !needed[y * w + x])
                 continue;
 
-            float value = factors ? factors[i] : 1;
-            if (value == 0)
-                continue;
+            float *out = tmp + ((size_t)y * w + x) * BINS;
+            const float *p[4];
+            float r[4];
+            int taps = 0;
 
-            if (bins == 1) {
-                for (int j = imax(0, x - radius); j <= imin(w - 1, x + radius); j++)
-                    tmp[y * w + j] += weights[j - x + radius] * value;
-            } else {
-                const float *v = c->values + (size_t)i * BINS;
+            for (int j = imax(0, x - radius); j <= imin(w - 1, x + radius); j++) {
+                int i = y * w + j;
+                if (!use[i] || (half >= 0 && ((j + y) & 1) != half))
+                    continue;
 
-                for (int j = imax(0, x - radius); j <= imin(w - 1, x + radius); j++)
-                    accumulate(tmp + ((size_t)y * w + j) * bins, v, weights[j - x + radius] * value,
-                               bins);
+                float value = factors ? factors[i] : 1;
+                if (value == 0)
+                    continue;
+
+                p[taps] = c->values + (size_t)i * BINS;
+                r[taps++] = weights[x - j + radius] * value;
+                if (taps == 4) {
+                    accumulate_four(out, p[0], p[1], p[2], p[3], r, BINS);
+                    taps = 0;
+                }
             }
+
+            for (int j = 0; j < taps; j++)
+                accumulate(out, p[j], r[j], BINS);
         }
 
     return tmp;
@@ -132,18 +152,11 @@ static inline void pool_column(const Costs *c, const float *tmp, const float *we
     int j = imax(0, y - radius), end = imin(h, y + radius + 1);
     size_t step = (size_t)w * bins;
 
-    // Accumulate four terms per store, with the same rounding order.
     for (; j + 3 < end; j += 4) {
         const float *restrict a = tmp + ((size_t)j * w + x) * bins;
         const float *r = weights + (j - y + radius);
 
-        for (int b = 0; b < bins; b++) {
-            float v = d[b] + a[b] * r[0];
-
-            v += a[step + b] * r[1];
-            v += a[2 * step + b] * r[2];
-            d[b] = v + a[3 * step + b] * r[3];
-        }
+        accumulate_four(d, a, a + step, a + 2 * step, a + 3 * step, r, bins);
     }
 
     for (; j < end; j++)
@@ -153,7 +166,19 @@ static inline void pool_column(const Costs *c, const float *tmp, const float *we
 static float *pool_mass(const Costs *c, const bool *use, const float *factors, const float *weights,
                         int radius, int half) {
     float *out = temporary(area(c->w, c->h), sizeof(float));
-    float *rows = pool_rows(c, use, factors, weights, radius, half, 1);
+    float *rows = temporary(area(c->w, c->h), sizeof(float));
+
+    for (int y = 0; y < c->h; y++)
+        for (int x = 0; x < c->w; x++) {
+            int i = y * c->w + x;
+            if (!use[i] || (half >= 0 && ((x + y) & 1) != half))
+                continue;
+
+            float value = factors ? factors[i] : 1;
+
+            for (int j = imax(0, x - radius); j <= imin(c->w - 1, x + radius); j++)
+                rows[y * c->w + j] += weights[j - x + radius] * value;
+        }
 
     for (int x = 0; x < c->w; x++)
         for (int y = 0; y < c->h; y++) {
@@ -176,7 +201,7 @@ float *reliability(const Costs *c, const bool *use, const float *quality) {
         double sigma = scales[pass];
         int r = (int)(sigma * 2.5 + .5);
         float *weights = kernel(sigma, r);
-        float *field = pool_rows(c, use, NULL, weights, r, -1, BINS);
+        float *field = pool_rows(c, use, NULL, weights, r, -1, NULL);
         float center = weights[r] * weights[r];
 
         int workers = parallelism();
@@ -298,7 +323,32 @@ Shift *estimate(const Costs *c, const bool *use, double sigma, const float *reli
 
     // An extra estimate is only used where the previous one was ambiguous.
     // Keep every input in the convolution, including already resolved neighbours.
-    float *field = pool_rows(c, use, reliable, weights, r, half, BINS);
+    bool *needed = NULL;
+
+    if (prior) {
+        // Only these horizontal results enter an unresolved vertical sum.
+        needed = temporary(n, sizeof(bool));
+
+        for (int x = 0; x < c->w; x++) {
+            int next = 0;
+
+            for (int y = 0; y < c->h; y++) {
+                int i = y * c->w + x;
+
+                if (!use[i] || prior[i].ok)
+                    continue;
+
+                next = imax(next, y - r);
+
+                while (next < c->h && next <= y + r) {
+                    needed[next * c->w + x] = true;
+                    next++;
+                }
+            }
+        }
+    }
+
+    float *field = pool_rows(c, use, reliable, weights, r, half, needed);
     int workers = parallelism();
 #pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1)
 

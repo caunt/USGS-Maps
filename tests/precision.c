@@ -852,7 +852,7 @@ Test(registration, signed_peak_matches_the_full_score_surface) {
 }
 
 Test(registration, fallback_keeps_all_neighbours_in_the_estimate) {
-    enum { W = 15, H = 11, N = W * H };
+    enum { W = 15, H = 36, N = W * H };
 
     Costs c = {.w = W, .h = H, .values = temporary(N * BINS, sizeof(float))};
     bool use[N];
@@ -862,7 +862,8 @@ Test(registration, fallback_keeps_all_neighbours_in_the_estimate) {
     for (int i = 0; i < N; i++) {
         use[i] = i % 11 != 0;
         quality[i] = .5f + .03f * (float)(i % 9);
-        previous[i].ok = i % 4 != 0;
+        // Keep a gap wider than the full filter between unresolved rows.
+        previous[i].ok = i % 4 != 0 || (i / W > 10 && i / W < H - 2);
 
         for (int j = 0; j < BINS; j++) {
             int x = j % SIDE - SIDE / 2, y = j / SIDE - SIDE / 2;
