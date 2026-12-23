@@ -761,7 +761,7 @@ Test(registration, signed_peak_matches_the_full_score_surface) {
             int x = (j % SIDE) - (peaks[test] % SIDE);
             int y = (j / SIDE) - (peaks[test] / SIDE);
 
-            raw[j] = 1.f / (1.f + x * x + y * y) + .003f * (float)((j * 5) % 19) - .19f;
+            raw[j] = 1.f / (float)(1 + x * x + y * y) + .003f * (float)((j * 5) % 19) - .19f;
         }
 
         if (test == 2)
