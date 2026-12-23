@@ -398,76 +398,125 @@ static int seam(const Sheet *a, const Sheet *b, bool right, enum Subject subject
 
 typedef struct {
     Camera *cam;
-    int *order;
-    int votes[MAX_SHEETS * 2];
-    Join links[MAX_SHEETS * 2];
+    int order[MAX_SHEETS], group[MAX_SHEETS], gap;
+    bool used[2 * MAX_SHEETS];
+    int votes[2 * MAX_SHEETS];
+    Join links[2 * MAX_SHEETS];
 } Seams;
+
+static bool available(const Seams *s, int i) {
+    int j = i / 2;
+
+    return s->group[j] != s->group[j + s->gap] && !s->used[i] && !s->used[(i ^ 1) + 2 * s->gap];
+}
 
 static void compare_ends(int i, void *data) {
     Seams *s = data;
     int j = i / 2;
 
+    s->votes[i] = 0;
+    if (!available(s, i))
+        return;
+
     vl_rand_init(vl_get_rand());
     void *mark = checkpoint();
 
-    s->votes[i] =
-        seam(&s->cam->sheet[s->order[j]], &s->cam->sheet[s->order[j + 1]], i % 2, FILM, &s->links[i]);
+    s->votes[i] = seam(s->cam->sheet + s->order[j], s->cam->sheet + s->order[j + s->gap], i % 2, FILM,
+                       &s->links[i]);
     rewind_work(mark);
 }
 
+// Each component is expressed in its first sheet's coordinates. A new
+// overlap transfers every sheet in the second component into that frame.
+static bool connect_sheets(Seams *s, int j) {
+    int k = j + s->gap, i = 2 * j;
+    Sheet *a = s->cam->sheet + s->order[j], *b = s->cam->sheet + s->order[k];
+
+    if (s->group[j] == s->group[k])
+        return false;
+
+    for (int side = i; side <= i + 1; side++)
+        if (!available(s, side))
+            s->votes[side] = 0;
+
+    if (!s->votes[i] && !s->votes[i + 1]) {
+        for (int side = i; side <= i + 1; side++) {
+            if (!available(s, side))
+                continue;
+
+            void *mark = checkpoint();
+
+            s->votes[side] = seam(a, b, side % 2, FAINT_FILM, &s->links[side]);
+            rewind_work(mark);
+        }
+    }
+
+    if (s->votes[i + 1] > s->votes[i])
+        i++;
+
+    if (!s->votes[i])
+        return false;
+
+    s->used[i] = true;
+    s->used[(i ^ 1) + 2 * s->gap] = true;
+    Join link = s->links[i];
+    Matrix move = compose(inverse(b->transform), compose(link.matrix, a->transform));
+    int src = s->group[k], dst = s->group[j];
+
+    if (src < dst) {
+        move = inverse(move);
+        src = s->group[j];
+        dst = s->group[k];
+    }
+
+    for (int p = 0; p < s->cam->n; p++)
+        if (s->group[p] == src) {
+            Sheet *part = s->cam->sheet + s->order[p];
+            part->transform = compose(part->transform, move);
+            s->group[p] = dst;
+        }
+
+    // Keep the full verified overlap and both outer edges of the negative.
+    Rect *left = i % 2 ? &a->clip : &b->clip;
+    Rect *right = i % 2 ? &b->clip : &a->clip;
+
+    left->right = imax(left->right, link.end);
+    right->left = imin(right->left, link.start);
+
+    return true;
+}
+
 void join_sheets(Camera *c) {
-    // Each worker builds randomized descriptor trees. Start each film from the same state.
-    if (c->n < 1)
+    if (c->n < 1 || c->n > MAX_SHEETS)
         reject("no film sheets");
 
-    int order[MAX_SHEETS];
+    Seams s = {.cam = c};
 
     for (int i = 0; i < c->n; i++) {
         int j = i;
 
-        while (j && strcasecmp(c->sheet[order[j - 1]].name, c->sheet[i].name) > 0) {
-            order[j] = order[j - 1];
+        while (j && strcasecmp(c->sheet[s.order[j - 1]].name, c->sheet[i].name) > 0) {
+            s.order[j] = s.order[j - 1];
             j--;
         }
 
-        order[j] = i;
+        s.order[j] = i;
+        s.group[i] = i;
+        c->sheet[i].transform = identity();
     }
 
-    c->sheet[order[0]].transform = identity();
+    // File names suggest neighbours but cannot establish physical order.
+    // Search farther only across unconnected components and unused ends.
+    int joins = 0;
 
-    Seams a = {.cam = c, .order = order};
+    for (s.gap = 1; s.gap < c->n && joins < c->n - 1; s.gap++) {
+        parallel_for(2 * (c->n - s.gap), compare_ends, &s);
 
-    parallel_for(2 * (c->n - 1), compare_ends, &a);
-
-    for (int j = 0; j < c->n - 1; j++) {
-        int i = 2 * j;
-
-        if (!a.votes[i] && !a.votes[i + 1]) {
-            for (int k = 0; k < 2; k++) {
-                void *mark = checkpoint();
-
-                a.votes[i + k] = seam(c->sheet + order[j], c->sheet + order[j + 1], k != 0, FAINT_FILM,
-                                      a.links + i + k);
-                rewind_work(mark);
-            }
-        }
-
-        if (a.votes[i + 1] > a.votes[i])
-            i++;
-
-        if (!a.votes[i])
-            reject("no verified overlap between sheets %d and %d", order[j], order[j + 1]);
-
-        Sheet *first = c->sheet + order[j], *next = c->sheet + order[j + 1];
-        Join link = a.links[i];
-
-        next->transform = compose(link.matrix, first->transform);
-        // A stored crop can end inside the photograph. Include every
-        // landmark verified on both sheets, preserving both outer edges.
-        Rect *left = i % 2 ? &first->clip : &next->clip;
-        Rect *right = i % 2 ? &next->clip : &first->clip;
-
-        left->right = imax(left->right, link.end);
-        right->left = imin(right->left, link.start);
+        for (int j = 0; j < c->n - s.gap; j++)
+            joins += connect_sheets(&s, j);
     }
+
+    for (int j = 1; j < c->n; j++)
+        if (s.group[j - 1] != s.group[j])
+            reject("no verified overlap between sheets %d and %d", s.order[j - 1], s.order[j]);
 }

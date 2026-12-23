@@ -60,6 +60,34 @@ Test(registration, faint_overlaps_require_distributed_evidence) {
     GDALDestroyDriverManager();
 }
 
+Test(registration, joins_out_of_order_sheets_through_their_exposed_ends) {
+    GDALAllRegister();
+    Sheet sheets[] = {{.path = "/vsimem/w.tif", .name = "w"},
+                      {.path = "/vsimem/x.tif", .name = "x"},
+                      {.path = "/vsimem/y.tif", .name = "y"},
+                      {.path = "/vsimem/z.tif", .name = "z"}};
+    const int positions[] = {0, 3, 2, 1};
+    Camera camera = {.n = 4, .sheet = sheets};
+
+    for (int i = 0; i < camera.n; i++) {
+        sheets[i].w = WIDTH;
+        sheets[i].h = HEIGHT;
+        sheets[i].clip = (Rect){0, 0, WIDTH, HEIGHT};
+        make_sheet(sheets + i, positions[i] * OFFSET, HEIGHT);
+    }
+
+    cr_assert(attempt(join, &camera), "%s", failure_reason());
+
+    for (int i = 0; i < camera.n; i++) {
+        Point p = pt(positions[i] * OFFSET + 400, 800);
+
+        cr_assert_lt(length(sub(project(sheets[i].transform, p), pt(400, 800))), 1.);
+        VSIUnlink(sheets[i].path);
+    }
+
+    GDALDestroyDriverManager();
+}
+
 static void sweep(void *arg) {
     bool pattern = *(const bool *)arg;
 
