@@ -15,6 +15,7 @@ typedef struct {
 
 static void measure_lines(Readings r, Line *lines, Point *centers, Point origin, double spacing) {
     int used = 0;
+    const Profile **profiles = scratch_array((size_t)r.measured, sizeof(*profiles));
 
     for (int j = 0; j < r.n;) {
         int end = j + 1;
@@ -35,25 +36,35 @@ static void measure_lines(Readings r, Line *lines, Point *centers, Point origin,
 
             Line *v = lines + used;
 
+            profiles[used] = o->profile;
             centers[used++] = mul(sub(o->way->center, origin), 1. / spacing);
             v->normal = o->way->normal;
             v->weight = (float)fmin(1, 2.25 / eligible);
-            float raw[LANE];
-            int best = 0;
-
-            for (int k = 0; k < LANE; k++) {
-                raw[k] = fmaxf(0, o->profile->line[k] - .1f);
-                if (o->profile->line[k] > o->profile->line[best])
-                    best = k;
-            }
-
-            filter_rows(raw, v->score, 1, LANE, ROAD_SIGMA / .5);
-            v->peak = (best - LANE / 2) * .5;
-            v->strength = v->weight * raw[best];
         }
 
         j = end;
     }
+
+#pragma omp parallel for schedule(static) num_threads(parallelism())
+
+    for (int j = 0; j < used; j++) {
+        Line *v = lines + j;
+        const float *profile = profiles[j]->line;
+        float raw[LANE];
+        int best = 0;
+
+        for (int k = 0; k < LANE; k++) {
+            raw[k] = fmaxf(0, profile[k] - .1f);
+            if (profile[k] > profile[best])
+                best = k;
+        }
+
+        filter_rows(raw, v->score, 1, LANE, ROAD_SIGMA / .5);
+        v->peak = (best - LANE / 2) * .5;
+        v->strength = v->weight * raw[best];
+    }
+
+    discard(profiles);
 }
 
 static Point camera_bias(const Line *lines, int used) {
@@ -81,16 +92,29 @@ static Point camera_bias(const Line *lines, int used) {
     return mul(common, fmax(0., 1 - spread / fmax(1e-8, length(common))));
 }
 
+typedef struct {
+    float *input, *output;
+    int w, h;
+    double sigma;
+} Votes;
+
+static void blur_vote(int j, void *arg) {
+    Votes *v = arg;
+    size_t offset = j * area(v->w, v->h);
+    Image src = {v->w, v->h, v->input + offset}, out = {v->w, v->h, v->output + offset};
+
+    gaussian(src, out, v->sigma, 0, true);
+}
+
 static void likelihood(float *total, int w, int h, double sigma, Point common, Point *moves,
                        double *power) {
     size_t n = area(w, h);
-    float *scores = temporary(n * VOTES, sizeof(float));
+    float *scores = scratch_array(n * VOTES, sizeof(float));
+    Votes work = {total, scores, w, h, sigma};
 
-    for (int j = 0; j < VOTES; j++) {
-        Image src = {w, h, total + j * n}, out = {w, h, scores + j * n};
+    parallel_for(VOTES, blur_vote, &work);
 
-        gaussian(src, out, sigma, 0, true);
-    }
+#pragma omp parallel for schedule(static) num_threads(parallelism())
 
     for (size_t i = 0; i < n; i++) {
         double result[VOTES], mean = 0, top = -INFINITY;
@@ -275,11 +299,11 @@ static void residual_field(Image evidence, const Line *lines, int n, const Point
         }
     }
 
-    for (int b = 0; b < VOTES; b++) {
-        Image a = {field.w, field.h, votes + b * cells};
+    Votes work = {votes, votes, field.w, field.h, sigma};
 
-        gaussian(a, a, sigma, 0, true);
-    }
+    parallel_for(VOTES, blur_vote, &work);
+
+#pragma omp parallel for schedule(static) num_threads(parallelism())
 
     for (size_t i = 0; i < cells; i++) {
         double score[VOTES], avg = 0, spread = 0;

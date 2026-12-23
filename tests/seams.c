@@ -280,6 +280,18 @@ Test(registration, native_correction_requires_independent_directions) {
     Point *threaded = road_motion(&f, &roads_here, true);
 
     cr_assert_arr_eq(crossing, threaded, area(f.camera.grid.w, f.camera.grid.h) * sizeof(Point));
+
+    for (int pass = 0; pass < 2; pass++) {
+        f.scale = pt(3, 3);
+        app.threads = 1;
+        Point *serial = road_motion(&f, &roads_here, pass != 0);
+
+        app.threads = 4;
+        Point *parallel_field = road_motion(&f, &roads_here, pass != 0);
+
+        cr_assert_arr_eq(serial, parallel_field, area(f.camera.grid.w, f.camera.grid.h) * sizeof(Point));
+    }
+
     rewind_work(NULL);
     VSIUnlink(sheet.path);
     GDALDestroyDriverManager();
