@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-Texture filter_texture(Image source, bool training) {
+Texture filter_texture(Image source, bool training, bool multiscale) {
     int w = source.w, h = source.h;
     Image x = image(w, h), mask = image(w, h);
 
@@ -18,14 +18,33 @@ Texture filter_texture(Image source, bool training) {
     gaussian(x, x, 1.15, 0, false);
     gaussian(mask, mass, 1.15, 0, false);
 
+    // Film grain can be stronger than the landscape at a single scale.
+    // For weak poses favour detail that also survives the next octave.
+    Image slow = {0}, support = {0};
+
+    if (multiscale) {
+        slow = image(w, h);
+        support = image(w, h);
+        gaussian(x, slow, 2.3, 0, false);
+        gaussian(mass, support, 2.3, 0, false);
+    }
+
     for (size_t i = 0; i < count_pixels(x); i++) {
         float valid = mask.p[i];
         float scale = mass.p[i] > .01f ? mass.p[i] : .01f;
         float detail = fabsf(source.p[i] * valid - x.p[i] * valid / scale);
 
+        if (multiscale) {
+            float broader = x.p[i] / scale - slow.p[i] / fmaxf(.01f, support.p[i]);
+
+            detail = sqrtf(detail * fabsf(broader));
+        }
+
         x.p[i] = detail < 30.f ? detail : 30.f;
     }
 
+    discard(slow.p);
+    discard(support.p);
     discard(mass.p);
 
     return (Texture){x, mask};
@@ -143,7 +162,7 @@ static int strongest(const void *a, const void *b) {
 }
 
 typedef struct {
-    double center, radius, dx, dy;
+    double center, radius, vertical, dx, dy;
 } Footprint;
 
 static int search_section(Matcher *global, Image ref, Image src, int x, int half, Vote *selected,
@@ -154,9 +173,9 @@ static int search_section(Matcher *global, Image ref, Image src, int x, int half
     for (int sign = 1; sign >= -1; sign -= 2) {
         Matcher *m = global;
         int left = 0, right = ref.w;
+        double center = sign > 0 ? view.center : ref.w - view.center;
 
         if (!global) {
-            double center = sign > 0 ? view.center : ref.w - view.center;
             double extent = view.radius + half * view.dx;
 
             left = imax(0, (int)floor(center - extent));
@@ -193,6 +212,19 @@ static int search_section(Matcher *global, Image ref, Image src, int x, int half
 
                     Image scores = image(right - left - w + 1, ref.h - h + 1);
                     matcher_scores(m, pattern.p, w, h, w, count_pixels(pattern), scores.p, true);
+
+                    // In a weak sweep several locations can have nearly
+                    // equal peaks. Use the footprint uncertainty on both
+                    // axes without narrowing the displacement search.
+                    if (!global)
+                        for (int v = 0; v < scores.h; v++) {
+                            double dy = (v + .5 * (h - ref.h)) / fmax(1., view.vertical);
+
+                            for (int u = 0; u < scores.w; u++) {
+                                double dx = (u + left + .5 * w - center) / fmax(1., view.radius);
+                                *at(scores, u, v) /= (float)(1. + dx * dx + dy * dy);
+                            }
+                        }
 
                     for (int rank = 0; rank < 2; rank++) {
                         int index = 0;
@@ -241,7 +273,7 @@ static int search_section(Matcher *global, Image ref, Image src, int x, int half
 
 static Image overview_band(Image source, bool training) {
     void *mark = checkpoint();
-    Image result = texture_band(filter_texture(source, training), DOWNSAMPLE);
+    Image result = texture_band(filter_texture(source, training, false), DOWNSAMPLE);
 
     rewind_keeping(mark, result.p);
 
@@ -318,6 +350,7 @@ static void fit_section(int i, void *data) {
     // A partial strip can start anywhere in the missing film width.
     Footprint view = {
         .center = target.w * .5 + .5 * tan(angle) / tan(theta) * xspan / DOWNSAMPLE,
+        .vertical = pad.y / DOWNSAMPLE,
         .dx = xspan * factor / width * theta / tan(theta) / (cosine * cosine),
         .dy = yspan * factor / height * cos(.7 * theta) / cosine,
         .radius = (2 * pad.x + (1. - (box.right - box.left) / width) * theta / sin(2 * theta) * xspan) /
@@ -407,6 +440,17 @@ static int fit_strip(Frame *f, Bounds box, double width, int factor, Image film,
 
                         if (support < 4 || last - first <= film.w * .44)
                             continue;
+
+                        // Penalize drift of the two endpoints relative to
+                        // the catalogue axes. As more sections agree, the
+                        // observations outweigh the footprint.
+                        if (guided) {
+                            double dx = (fabs(slope.x) - 1.) * xspan / fmax(1., 2 * pad.x);
+                            double dy = slope.y * xspan / fmax(1., 2 * pad.y);
+                            score /= 1. + (dx * dx + dy * dy) / support;
+                            if (score <= best)
+                                continue;
+                        }
 
                         best = score;
                         start = left;

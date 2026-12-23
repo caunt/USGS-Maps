@@ -225,13 +225,13 @@ void start_window(Frame *f, bool first) {
 
 static void follow_terrain(Frame *f) {
     void *mark = checkpoint();
-    Texture reference = filter_texture(f->reference, true);
+    Texture reference = filter_texture(f->reference, true, f->sparse);
 
     for (int step = 4; step >= 2; step /= 2) {
         void *band = checkpoint();
         Image photo = render(f, 1, true);
         Image target = texture_band(reference, step);
-        Image film = texture_band(filter_texture(photo, true), step);
+        Image film = texture_band(filter_texture(photo, true, f->sparse), step);
         Matches ties = patches(target, film, PATCH / 2, .85 * 2 / 3);
         Matrix scale = resize_map(f->w, f->h, target.w, target.h);
         int n = 0;

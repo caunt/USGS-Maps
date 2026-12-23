@@ -216,7 +216,7 @@ typedef struct {
     Image detail, mask;
 } Texture;
 
-Texture filter_texture(Image source, bool training);
+Texture filter_texture(Image source, bool training, bool multiscale);
 Image texture_band(Texture source, int step);
 
 Matrix resize_map(int w, int h, int out_w, int out_h);

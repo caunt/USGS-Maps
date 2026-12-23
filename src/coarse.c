@@ -306,10 +306,10 @@ void coarse(Frame *f, Image film, Image target, bool first) {
     if (f->panorama) {
         Sweep s = {.w = f->w, .h = f->h, .n = 8, .narrow = f->narrow, .heights = elevation(f, GAP)};
 
+        // Sparse observations leave curvature outside the measured part
+        // weakly constrained even on level ground.
+        s.limit_curvature = f->sparse || (f->rugged && f->shadows);
         if (f->rugged) {
-            // A dim or sparsely observed sweep can fit the wrong curvature
-            // outside the measured part of a window.
-            s.limit_curvature = f->sparse || f->shadows;
             s.nadir = sub(mul(project(inverse(c->camera), mul(c->span, .5)), 4), f->origin);
             s.height_scale = tan(c->theta) / (2 * c->span.x);
         }
@@ -330,7 +330,8 @@ void coarse(Frame *f, Image film, Image target, bool first) {
             seed_pose(&s, s.overlap, 16);
 
         // Filter the same training pixels once for all four scales.
-        Texture map_texture = filter_texture(target, true), film_texture = filter_texture(film, true);
+        Texture map_texture = filter_texture(target, true, f->sparse),
+                film_texture = filter_texture(film, true, f->sparse);
 
         for (int step = 16; step >= 2; step /= 2) {
             void *band = checkpoint();

@@ -815,12 +815,15 @@ Test(registration, every_texture_scale_excludes_reserved_pixels) {
             *at(b, x, y) = reserved(x / PATCH, y / PATCH) ? 255.f - v : v;
         }
 
-    Texture first = filter_texture(a, true), second = filter_texture(b, true);
+    for (int octave = 0; octave < 2; octave++) {
+        Texture first = filter_texture(a, true, octave != 0),
+                second = filter_texture(b, true, octave != 0);
 
-    for (int step = 16; step >= 2; step /= 2) {
-        Image u = texture_band(first, step), v = texture_band(second, step);
+        for (int step = 16; step >= 2; step /= 2) {
+            Image u = texture_band(first, step), v = texture_band(second, step);
 
-        cr_assert_arr_eq(u.p, v.p, count_pixels(u) * sizeof(float));
+            cr_assert_arr_eq(u.p, v.p, count_pixels(u) * sizeof(float));
+        }
     }
 
     rewind_work(NULL);
