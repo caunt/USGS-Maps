@@ -6,7 +6,7 @@ typedef struct {
     double position, strength;
 } LinePeak;
 
-static LinePeak line_position(Image im, Point p, Point n) {
+static LinePeak line_position(Image im, Point p, Point n, int polarity) {
     const LinePeak missing = {0};
     double a[17] = {0}, b[17] = {0}, score[17] = {0};
     Point t = pt(n.y, -n.x);
@@ -43,7 +43,7 @@ static LinePeak line_position(Image im, Point p, Point n) {
         }
     }
 
-    if (sign < 0 || peak <= 3 || peak >= 13 || score[peak] < 4)
+    if (sign != polarity || peak <= 3 || peak >= 13 || score[peak] < 4)
         return missing;
 
     double second = 0;
@@ -62,9 +62,9 @@ static LinePeak line_position(Image im, Point p, Point n) {
     return (LinePeak){peak - 8 + dx, s - second};
 }
 
-// Find a bright linear feature and its normal at 5 m resolution. The
+// Find a linear feature and its contrast polarity at 5 m resolution. The
 // ten-pixel margin keeps every sample inside the training block.
-static bool ridge_normal(Image ref, int i, int j, Point *center, Point *normal) {
+static int ridge_normal(Image ref, int i, int j, Point *center, Point *normal) {
     const int nx[] = {3, 3, 2, 1, 0, -1, -2, -3}, ny[] = {0, 1, 2, 3, 3, 3, 2, 1};
     int left = i * GAP, top = j * GAP;
     int lo = imax(left, (4 * PATCH) * (i / 8) + 10),
@@ -73,6 +73,7 @@ static bool ridge_normal(Image ref, int i, int j, Point *center, Point *normal) 
         v = imin(top + GAP, imin(ref.h - 10, (4 * PATCH) * (j / 8 + 1) - 10));
     double best = 0;
     Point p = {0}, axis = {0};
+    int polarity = 0;
 
     for (int y = u; y < v; y += 2)
         for (int x = lo; x < hi; x += 2) {
@@ -83,27 +84,33 @@ static bool ridge_normal(Image ref, int i, int j, Point *center, Point *normal) 
             for (int k = 0; k < 8; k++) {
                 int dn = ny[k] * ref.w + nx[k], dt = nx[k] * ref.w - ny[k];
                 double l = s[0] - s[-dn], r = s[0] - s[dn];
-                // A point can have strong contrast on both sides. A line
-                // must also extend past the centre in a tangent direction.
-                if (l <= 0 || r <= 0 || fmax(s[dt], s[-dt]) <= fmin(s[dn], s[-dn]))
+                if (l * r <= 0)
                     continue;
 
-                double response = fmin(l, r) - .5 * fabs(s[dt] - s[-dt]);
+                int sign = l > 0 ? 1 : -1;
+                // A point can have strong contrast on both sides. A line
+                // must also extend past the centre in a tangent direction.
+                if (sign > 0 ? fmax(s[dt], s[-dt]) <= fmin(s[dn], s[-dn])
+                             : fmin(s[dt], s[-dt]) >= fmax(s[dn], s[-dn]))
+                    continue;
+
+                double response = fmin(fabs(l), fabs(r)) - .5 * fabs(s[dt] - s[-dt]);
                 if (response > best) {
                     best = response;
                     p = pt(x, y);
                     axis = pt(nx[k], ny[k]);
+                    polarity = sign;
                 }
             }
         }
 
     if (best < 6)
-        return false;
+        return 0;
 
     *center = p;
     *normal = mul(axis, 1. / length(axis));
 
-    return true;
+    return polarity;
 }
 
 enum { XX, YY, XY, BX, BY, SS, CHANNELS };
@@ -133,7 +140,11 @@ static void sample_lines(Frame *f, Image *moments, const Point *prior, double un
     for (int j = 0; j < ref.h / GAP; j++)
         for (int i = 0; i < ref.w / GAP; i++) {
             Point p, n;
-            if (reserved(i / 4, j / 4) || !ridge_normal(ref, i, j, &p, &n))
+            if (reserved(i / 4, j / 4))
+                continue;
+
+            int polarity = ridge_normal(ref, i, j, &p, &n);
+            if (!polarity)
                 continue;
 
             int x = (int)lrint(p.x / (2 * GAP)), y = (int)lrint(p.y / (2 * GAP));
@@ -142,11 +153,11 @@ static void sample_lines(Frame *f, Image *moments, const Point *prior, double un
             if (!uncertainty && projection == 0.)
                 continue;
 
-            LinePeak a = line_position(ref, p, n);
+            LinePeak a = line_position(ref, p, n, polarity);
             if (!a.strength || fabs(a.position) > 1.5)
                 continue;
 
-            LinePeak b = line_position(scan, p, n);
+            LinePeak b = line_position(scan, p, n, polarity);
             if (!b.strength)
                 continue;
 

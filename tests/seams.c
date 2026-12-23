@@ -588,7 +588,7 @@ Test(registration, repeated_windows_preserve_fractional_crops_and_camera_updates
 
 // At five metres per sample these ridges are ten metres apart.
 // Only the middle block is available for fitting.
-static Point ridge_shift(int column, double prior) {
+static Point ridge_shift(int column, double prior, bool dark_map, bool dark_film) {
     enum { N = 288, SIDE_NODES = 14 };
 
     Sheet sheet = {.w = N, .h = N, .clip = {0, 0, N, N}, .transform = identity()};
@@ -609,8 +609,8 @@ static Point ridge_shift(int column, double prior) {
     for (int y = 0; y < N; y++)
         for (int x = 0; x < N; x++) {
             bool line = y > 10 && y < 85;
-            *at(film, x, y) = line && x == column + 2 ? 210 : 35;
-            *at(f.detail, x, y) = line && x == column ? 210 : 35;
+            *at(film, x, y) = (line && x == column + 2) != dark_film ? 210 : 35;
+            *at(f.detail, x, y) = (line && x == column) != dark_map ? 210 : 35;
         }
 
     Point d[SIDE_NODES * SIDE_NODES];
@@ -627,18 +627,29 @@ static Point ridge_shift(int column, double prior) {
 }
 
 Test(registration, only_corrects_ridges_when_the_training_measurements_agree) {
-    Point shift = ridge_shift(144, 10);
+    Point shift = ridge_shift(144, 10, false, false);
 
     cr_assert_gt(shift.x, 0.);
     cr_assert_leq(shift.x, 10.);
     cr_assert_float_eq(shift.y, 0., .01, "motion %.5f %.5f", shift.x, shift.y);
-    cr_assert_eq(length(ridge_shift(144, -10)), 0.);
-    cr_assert_eq(length(ridge_shift(48, 10)), 0.);
+    cr_assert_eq(length(ridge_shift(144, -10, false, false)), 0.);
+    cr_assert_eq(length(ridge_shift(48, 10, false, false)), 0.);
+}
+
+Test(registration, dark_lines_need_the_same_polarity_and_independent_motion) {
+    Point dark = ridge_shift(144, 10, true, true);
+
+    cr_assert_gt(dark.x, 0.);
+    cr_assert_leq(dark.x, 10.);
+    cr_assert_eq(length(ridge_shift(144, 10, true, false)), 0.);
+    cr_assert_eq(length(ridge_shift(144, 10, false, true)), 0.);
+    cr_assert_eq(length(ridge_shift(144, -10, true, true)), 0.);
+    cr_assert_eq(length(ridge_shift(48, 10, true, true)), 0.);
 }
 
 Test(registration, one_direction_without_an_anchor_does_not_move_the_camera) {
-    cr_assert_eq(length(ridge_shift(144, 0)), 0.);
-    cr_assert_lt(length(ridge_shift(144, .1)), .1);
+    cr_assert_eq(length(ridge_shift(144, 0, false, false)), 0.);
+    cr_assert_lt(length(ridge_shift(144, .1, false, false)), .1);
 }
 
 // At this spacing a map sample covers two sensor pixels on each axis.
