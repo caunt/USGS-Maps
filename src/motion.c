@@ -377,28 +377,54 @@ Shift *estimate(const Costs *c, const bool *use, double sigma, const float *reli
     return out;
 }
 
-// Measure drift separately on the two checkerboard halves of the training
-// patches. Neither half can use a reserved verification block.
+// Two disjoint groups of training patches have to find the same peak.
+// Keep the existing observations and never use a verification block.
+static void confirm_peaks(const Costs *c, const bool *use, Shift *chosen, bool residual) {
+    void *mark = checkpoint();
+    double radius = residual ? 6. : 3.4;
+    Shift *a = estimate(c, use, radius, NULL, false, 0, chosen);
+    Shift *b = estimate(c, use, radius, NULL, false, 1, chosen);
+
+    for (size_t k = 0; k < area(c->w, c->h); k++) {
+        if (chosen[k].ok || !a[k].ok || !b[k].ok || length(sub(a[k].d, b[k].d)) > .35)
+            continue;
+
+        Point drift = mul(add(a[k].d, b[k].d), .5);
+
+        if (residual) {
+            // With two measurements the squared difference divided by
+            // four estimates the noise power in their mean.
+            double noise = .25 * len2(sub(a[k].d, b[k].d));
+
+            drift = mul(drift, fmax(0., 1. - noise / fmax(1e-12, len2(drift))));
+        } else {
+            // A new control also needs positive local image evidence.
+            int x = (int)lrint(drift.x), y = (int)lrint(drift.y);
+
+            if (c->values[k * BINS + (size_t)(CENTER + y * SIDE + x)] <= 0)
+                continue;
+        }
+
+        chosen[k] =
+            (Shift){drift, fminf(a[k].peak, b[k].peak), fminf(a[k].separation, b[k].separation), true};
+    }
+
+    rewind_work(mark);
+}
+
 Matches consistent_drift(const Costs *c) {
     void *mark = checkpoint();
     bool *use = training_mask(c);
-    Shift *a = estimate(c, use, 6., NULL, false, 0, NULL);
-    Shift *b = estimate(c, use, 6., NULL, false, 1, NULL);
+    Shift *chosen = temporary(area(c->w, c->h), sizeof(Shift));
+
+    confirm_peaks(c, use, chosen, true);
     Matches m = {0};
 
     for (int j = 0; j < c->h; j++)
         for (int i = 0; i < c->w; i++) {
             int k = j * c->w + i;
-            if (!a[k].ok || !b[k].ok || length(sub(a[k].d, b[k].d)) > .35)
-                continue;
-
-            Point p = add(c->origins[k], pt(11.5, 11.5));
-            Point drift = mul(add(a[k].d, b[k].d), .5);
-            // With two measurements the squared difference divided by
-            // four estimates the noise power in their mean.
-            double noise = .25 * len2(sub(a[k].d, b[k].d));
-            double gain = fmax(0., 1. - noise / fmax(1e-12, len2(drift)));
-            add_match(&m, p, mul(drift, gain));
+            if (chosen[k].ok)
+                add_match(&m, add(c->origins[k], pt(11.5, 11.5)), chosen[k].d);
         }
 
     rewind_keeping(mark, m.a);
@@ -443,6 +469,16 @@ Matches shifts(Image film, Image target, const Costs *c, double sigma, bool adap
         discard(local);
         discard(mid);
     }
+
+    // If the field cannot supply a full neighbourhood for interpolation,
+    // look for additional corroborated controls on a smaller footprint.
+    int available = 0;
+
+    for (size_t k = 0; k < area(c->w, c->h) && available < NEAREST_CONTROLS; k++)
+        available += chosen[k].ok;
+
+    if (available < NEAREST_CONTROLS)
+        confirm_peaks(c, use, chosen, false);
 
     Matches m = {0};
     int stride = PATCH * c->spacing;

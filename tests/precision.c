@@ -925,6 +925,48 @@ Test(registration, signed_peak_matches_the_full_score_surface) {
     }
 }
 
+static void sparse_controls(void *arg) {
+    // The larger kernel reaches beyond the image. There are exactly
+    // 32 usable blocks plus 16 reserved blocks in this footprint.
+    enum { W = 6, H = 8, N = W * H };
+
+    bool conflict = *(const bool *)arg;
+    Image film = image(W * PATCH, H * PATCH);
+    Costs c = {.w = W,
+               .h = H,
+               .spacing = 1,
+               .origins = temporary(N, sizeof(Point)),
+               .values = temporary(N * BINS, sizeof(float))};
+
+    for (int k = 0; k < N; k++) {
+        int x = k % W, y = k / W;
+
+        c.origins[k] = pt(x * PATCH, y * PATCH);
+        int dx = reserved(x, y) || (conflict && (x + y) % 2) ? -3 : 3;
+
+        c.values[k * BINS + CENTER + dx] = 1.f;
+    }
+
+    Matches m = shifts(film, film, &c, 10., false, NULL);
+
+    cr_assert_geq(m.n, 30);
+
+    for (int k = 0; k < m.n; k++) {
+        Point p = m.a[k].p;
+
+        cr_assert_not(reserved((int)p.x / PATCH, (int)p.y / PATCH));
+        cr_assert_float_eq(m.a[k].d.x, 3., 1e-6);
+    }
+}
+
+Test(registration, confirms_sparse_landmarks_only_when_both_groups_agree) {
+    bool conflict = false;
+
+    cr_assert(attempt(sparse_controls, &conflict), "%s", failure_reason());
+    conflict = true;
+    cr_assert_not(attempt(sparse_controls, &conflict));
+}
+
 Test(registration, residual_drift_needs_two_disjoint_training_groups) {
     enum { W = 24, H = 20, N = W * H };
 
