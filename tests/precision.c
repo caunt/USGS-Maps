@@ -752,6 +752,35 @@ Test(image, strided_blur_uses_only_the_selected_tile) {
     rewind_work(NULL);
 }
 
+Test(registration, signed_peak_matches_the_full_score_surface) {
+    float raw[BINS], transformed[BINS];
+    const int peaks[] = {0, CENTER, SIDE + 1, BINS - 1};
+
+    for (int test = 0; test < 4; test++) {
+        for (int j = 0; j < BINS; j++) {
+            int x = (j % SIDE) - (peaks[test] % SIDE);
+            int y = (j / SIDE) - (peaks[test] / SIDE);
+
+            raw[j] = 1.f / (1.f + x * x + y * y) + .003f * (float)((j * 5) % 19) - .19f;
+        }
+
+        if (test == 2)
+            raw[CENTER] = raw[peaks[test]];
+
+        for (int j = 0; j < BINS; j++)
+            transformed[j] = copysignf(cbrtf(raw[j] * raw[j]), raw[j]);
+
+        Shift full = locate_peak(transformed, .5, 25, false);
+        Shift quick = locate_peak(raw, .5, 25, true);
+
+        cr_assert_eq(full.ok, quick.ok);
+        cr_assert_eq(full.peak, quick.peak);
+        cr_assert_eq(full.separation, quick.separation);
+        cr_assert_eq(full.d.x, quick.d.x);
+        cr_assert_eq(full.d.y, quick.d.y);
+    }
+}
+
 Test(registration, fallback_keeps_all_neighbours_in_the_estimate) {
     enum { W = 15, H = 11, N = W * H };
 

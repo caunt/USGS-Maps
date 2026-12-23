@@ -221,12 +221,29 @@ float *reliability(const Costs *c, const bool *use, const float *quality) {
     return result;
 }
 
-Shift locate_peak(const float *v, double support, double effective) {
-    int k = 0;
+static inline float response(float x, bool powered) {
+    return powered ? copysignf(cbrtf(x * x), x) : x;
+}
 
-    for (int j = 1; j < BINS; j++)
-        if (v[j] > v[k])
+// Signed power preserves ordering. Transform record highs to retain the
+// first maximum when scores round to a tie, then just the peak's 3x3
+// neighbourhood and its strongest competitor.
+Shift locate_peak(const float *v, double support, double effective, bool powered) {
+    int k = 0;
+    float raw = v[0], highest = response(raw, powered);
+
+    for (int j = 1; j < BINS; j++) {
+        if (v[j] <= raw)
+            continue;
+
+        raw = v[j];
+        float value = response(raw, powered);
+
+        if (value > highest) {
             k = j;
+            highest = value;
+        }
+    }
 
     int x = k % SIDE, y = k / SIDE;
     bool legal = x > 0 && y > 0 && x < SIDE - 1 && y < SIDE - 1;
@@ -234,20 +251,25 @@ Shift locate_peak(const float *v, double support, double effective) {
     x = imax(1, imin(SIDE - 2, x));
     y = imax(1, imin(SIDE - 2, y));
     k = y * SIDE + x;
-    double peak = v[k];
-    double a = 2 * peak - v[k - 1] - v[k + 1], b = 2 * peak - v[k - SIDE] - v[k + SIDE];
-    double cross = .25 * (v[k - SIDE + 1] + v[k + SIDE - 1] - v[k - SIDE - 1] - v[k + SIDE + 1]);
-    double dx = .5 * (v[k + 1] - v[k - 1]), dy = .5 * (v[k + SIDE] - v[k - SIDE]);
+    float p[9];
+
+    for (int j = 0; j < 9; j++)
+        p[j] = response(v[k + (j / 3 - 1) * SIDE + j % 3 - 1], powered);
+
+    double peak = p[4];
+    double a = 2 * peak - p[3] - p[5], b = 2 * peak - p[1] - p[7];
+    double cross = .25 * (p[2] + p[6] - p[0] - p[8]);
+    double dx = .5 * (p[5] - p[3]), dy = .5 * (p[7] - p[1]);
     double det = a * b - cross * cross;
     double u = (b * dx - cross * dy) / fmax(1e-7, det), t = (a * dy - cross * dx) / fmax(1e-7, det);
-    double rival = -2;
+    float rival = -INFINITY;
 
     for (int j = 0; j < SIDE; j++)
         for (int i = 0; i < SIDE; i++)
             if (v[j * SIDE + i] > rival && (i - x) * (i - x) + (j - y) * (j - y) > 16)
                 rival = v[j * SIDE + i];
 
-    double separation = peak - rival;
+    double separation = peak - fmax(-2., response(rival, powered));
     bool ok = legal && fabs(u) < .98 && fabs(t) < .98 && det > 1e-7 && peak > .095 && separation > .03 &&
               det / (a + b + 1e-8) > .0035 && support > .055 && effective >= 8;
 
@@ -294,15 +316,10 @@ Shift *estimate(const Costs *c, const bool *use, double sigma, const float *reli
             pool_column(c, field, weights, r, x, y, BINS, v);
             float scale = fmaxf(1e-5f, mass[i]);
 
-            for (int j = 0; j < BINS; j++) {
-                float a = v[j] / scale;
-                if (powered)
-                    a = copysignf(cbrtf(a * a), a);
+            for (int j = 0; j < BINS; j++)
+                v[j] /= scale;
 
-                v[j] = a;
-            }
-
-            out[i] = locate_peak(v, support[i], effective);
+            out[i] = locate_peak(v, support[i], effective, powered);
         }
 
     rewind_work(mark);
