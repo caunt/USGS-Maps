@@ -376,6 +376,7 @@ Image esri(const Frame *f, double pitch) {
     Image dst = image(w, h);
 
     map_region(f, dst, 0, 0, w, h, pitch);
+    match_aperture(dst, fmin(f->scale.x, f->scale.y) / (10. * pitch));
 
     return dst;
 }

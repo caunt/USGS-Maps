@@ -1,6 +1,45 @@
 #include "vision.h"
 #include <string.h>
 
+// A film pixel integrates over its footprint (variance 1/12). Bilinear
+// reconstruction contributes another 1/6. Match the excess variance on
+// the map grid, retaining every sample location and every missing pixel.
+void match_aperture(Image map, double ratio) {
+    if (!(ratio > 1.))
+        return;
+
+    double sigma = .5 * sqrt(ratio * ratio - 1.);
+    size_t n = count_pixels(map);
+    size_t i = 0;
+
+    while (i < n && map.p[i] > 1.f)
+        i++;
+
+    if (i == n) {
+        gaussian(map, map, sigma, 0, false);
+
+        return;
+    }
+
+    void *mark = checkpoint();
+    Image valid = image(map.w, map.h), signal = image(map.w, map.h);
+
+    for (i = 0; i < n; i++)
+        if (map.p[i] > 1.f) {
+            valid.p[i] = 1.f;
+            signal.p[i] = map.p[i];
+        }
+
+    gaussian(signal, signal, sigma, 0, false);
+    gaussian(valid, valid, sigma, 0, false);
+
+    for (i = 0; i < n; i++)
+        if (map.p[i] > 1.f)
+            map.p[i] = signal.p[i] / valid.p[i];
+
+    rewind_work(mark);
+}
+
 void smooth_coverage(Image source, Image dest, double sigma) {
     gaussian(source, dest, sigma, 0, true);
 }

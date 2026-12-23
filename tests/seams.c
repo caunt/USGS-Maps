@@ -319,6 +319,92 @@ Test(registration, coarse_training_keeps_the_verification_grid_separate) {
     cr_assert_eq(training_step(&f), 1);
 }
 
+// Observe the same texture through a 70 m detector and a 10 m map.
+// A two-cell translation must still fail the ordinary precision limits.
+static void coarse_exposure(void *arg) {
+    enum { W = 1008, H = 672, SCALE = 7 };
+
+    Image map = image(W, H);
+    unsigned seed = 7;
+
+    for (size_t i = 0; i < count_pixels(map); i++) {
+        seed = 1664525U * seed + 1013904223U;
+        map.p[i] = 24.f + (float)(seed >> 24) * .8f;
+    }
+
+    gaussian(map, map, 1.5, 0, false);
+    Image original = reduce_image(map, SCALE);
+    Sheet sheet = {.w = original.w,
+                   .h = original.h,
+                   .clip = {0, 0, original.w, original.h},
+                   .transform = identity()};
+
+    match_aperture(map, SCALE);
+    Frame f = {.w = W,
+               .h = H,
+               .core = {0, 0, W, H},
+               .sheets = &original,
+               .reference = map,
+               .scale = {10 * SCALE, 10 * SCALE},
+               .ground = {{10, 0, 0, 0, 10, 0, 0, 0, 1}},
+               .camera = {.sheet = &sheet,
+                          .n = 1,
+                          .theta = .0001,
+                          .span = {W / 4, H / 4},
+                          .bounds = {-.5, -.5, original.w - .5, original.h - .5},
+                          .camera = identity()}};
+
+    f.camera.camera.v[2] = *(const double *)arg / 4;
+    Point control = {-500, -500};
+    Tree *controls = tree_build(&control, 1);
+    Evidence groups[3];
+    Matches streets[2] = {0};
+
+    for (int j = 0; j < 3; j++)
+        groups[j] = new_evidence(area(W / PATCH, H / PATCH));
+
+    image_checks(&f, controls, groups, streets);
+
+    for (int j = 0; j < 3; j++)
+        for (int pass = 0; pass < 2; pass++) {
+            Observations v = groups[j].pass[pass];
+            int n = 0;
+
+            for (int i = 0; i < groups[j].count; i++)
+                if (v.good[i])
+                    v.err[n++] = v.err[i];
+
+            cr_assert_geq(n, 30);
+            limits(v.err, n, "detector");
+        }
+}
+
+Test(registration, matches_area_samples_without_hiding_a_shift) {
+    double offset = 0.;
+
+    cr_assert(attempt(coarse_exposure, &offset), "%s", failure_reason());
+    offset = 2.;
+    cr_assert_not(attempt(coarse_exposure, &offset));
+}
+
+Test(registration, aperture_preserves_reference_gaps_and_finer_resolution) {
+    Image a = image(48, 48);
+
+    for (size_t i = 0; i < count_pixels(a); i++)
+        a.p[i] = 42.f;
+
+    *at(a, 12, 12) = 0;
+    *at(a, 16, 16) = 1;
+    match_aperture(a, .5);
+    cr_assert_eq(*at(a, 12, 12), 0);
+    cr_assert_eq(*at(a, 13, 12), 42);
+    match_aperture(a, 6);
+    cr_assert_eq(*at(a, 12, 12), 0);
+    cr_assert_eq(*at(a, 16, 16), 1);
+    cr_assert_float_eq(*at(a, 13, 12), 42, .001);
+    rewind_work(NULL);
+}
+
 static void check_twice(void *arg) {
     Frame *frame = arg;
     Point control = {-500, -500};
