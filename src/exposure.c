@@ -3,11 +3,11 @@
 // A scanner may continue long past the end of the exposure. Require a
 // straight transition over almost the full sheet height and a uniformly
 // black margin. Retain two preview columns outside the first image pixels.
-int blank_margin(Image im, bool right) {
+static int edge_width(Image im, bool right, int start) {
     double *edges = temporary((size_t)im.h, sizeof(double));
 
     for (int y = 0; y < im.h; y++) {
-        int x = 0;
+        int x = start;
 
         while (x < im.w && *at(im, right ? im.w - 1 - x : x, y) < 10)
             x++;
@@ -18,14 +18,14 @@ int blank_margin(Image im, bool right) {
     int lo = (int)floor(percentile(edges, im.h, .05)), hi = (int)ceil(percentile(edges, im.h, .95));
 
     discard(edges);
-    if (lo < imax(5, im.w / 100) || hi >= im.w - 1 || hi - lo > imax(3, im.w / 100))
+    if (lo - start < imax(5, im.w / 100) || hi >= im.w - 1 || hi - lo > imax(3, im.w / 100))
         return 0;
 
     int width = lo - 2;
     size_t light = 0;
 
     for (int y = 0; y < im.h; y++)
-        for (int i = 0; i < width; i++)
+        for (int i = start; i < width; i++)
             light += *at(im, right ? im.w - 1 - i : i, y) > 5;
 
     int into = imin(im.w - 1, hi + 2), lit = 0;
@@ -33,7 +33,32 @@ int blank_margin(Image im, bool right) {
     for (int y = 0; y < im.h; y++)
         lit += *at(im, right ? im.w - 1 - into : into, y) > 10;
 
-    return light * 200 <= area(width, im.h) && lit * 5 >= im.h * 4 ? width : 0;
+    return light * 200 <= area(width - start, im.h) && lit * 5 >= im.h * 4 ? width : 0;
+}
+
+int blank_margin(Image im, bool right) {
+    int width = edge_width(im, right, 0);
+
+    // A calibration wedge may have a straight edge of its own. Follow
+    // the photograph out from the center to the nearest verified gutter.
+    int first = 0;
+
+    for (int i = 0; i < im.w / 2; i++) {
+        int bright = 0;
+
+        for (int y = 0; y < im.h; y++)
+            bright += *at(im, right ? im.w - 1 - i : i, y) > 5;
+
+        if (bright * 200 <= im.h)
+            continue;
+
+        if (first && i - first >= imax(5, im.w / 100))
+            width = imax(width, edge_width(im, right, first));
+
+        first = i + 1;
+    }
+
+    return width;
 }
 
 // A scanner border can contain white text, black emulsion or interference

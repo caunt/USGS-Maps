@@ -41,12 +41,17 @@ Test(registration, faint_overlaps_require_distributed_evidence) {
                       {.path = "/vsimem/b.tif", .name = "b", .w = WIDTH, .h = HEIGHT}};
     Camera camera = {.n = 2, .sheet = sheets};
 
+    sheets[0].clip = (Rect){16, 0, OFFSET, HEIGHT};
+    sheets[1].clip = (Rect){WIDTH - OFFSET, 0, WIDTH - 16, HEIGHT};
     make_sheet(sheets, 0, HEIGHT);
     make_sheet(sheets + 1, OFFSET, HEIGHT);
     cr_assert(attempt(join, &camera), "%s", failure_reason());
     Point actual = project(sheets[1].transform, pt(OFFSET + 400, 800));
 
     cr_assert_lt(length(sub(actual, pt(400, 800))), .2);
+    cr_assert_gt(sheets[0].clip.right, OFFSET + sheets[1].clip.left);
+    cr_assert_eq(sheets[0].clip.left, 16);
+    cr_assert_eq(sheets[1].clip.right, WIDTH - 16);
     make_sheet(sheets + 1, OFFSET, HEIGHT / 6);
     cr_assert_not(attempt(join, &camera));
     cr_assert_str_eq(failure_reason(), "no verified overlap between sheets 0 and 1");
@@ -126,6 +131,19 @@ Test(registration, detects_only_a_straight_unexposed_margin) {
 
     cr_assert_eq(blank_margin(preview, true), 0);
     discard(preview.p);
+}
+
+Test(registration, finds_the_main_exposure_beyond_a_detached_wedge) {
+    Image a = image(480, 120);
+
+    for (int y = 0; y < a.h; y++)
+        for (int x = 0; x < a.w; x++)
+            if (x < 340 || (x > 390 + y / 3 && x < 448) || x >= 470)
+                *at(a, x, y) = 120;
+
+    cr_assert_eq(blank_margin(a, true), 138);
+    cr_assert_eq(blank_margin(a, false), 0);
+    discard(a.p);
 }
 
 Test(registration, native_correction_requires_independent_directions) {

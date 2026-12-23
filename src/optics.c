@@ -361,6 +361,26 @@ Evidence new_evidence(size_t capacity) {
     return e;
 }
 
+Costs joint_scores(Costs base, DetailScores detail) {
+    size_t blocks = area(base.w, base.h);
+    Costs joint = base;
+
+    joint.values = detail.corners;
+
+    for (size_t i = 0; i < blocks; i++) {
+        if (joint.origins[i].x < 0)
+            continue;
+
+        for (int j = 0; j < BINS; j++) {
+            size_t k = i * BINS + j;
+
+            joint.values[k] = .5f * joint.values[k] + .25f * (base.values[k] + detail.symmetric[k]);
+        }
+    }
+
+    return joint;
+}
+
 void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matches streets[2]) {
     Image film = render(f, 1, false), soft;
     Image target = optical_resolution(film, f->reference, &soft);
@@ -389,20 +409,7 @@ void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matc
 
     float *quality = quality_weights(film, target, &base, eligible);
 
-    Costs joint = base;
-
-    joint.values = detail.corners;
-
-    for (size_t i = 0; i < blocks; i++) {
-        if (joint.origins[i].x < 0)
-            continue;
-
-        for (int j = 0; j < BINS; j++) {
-            size_t k = i * BINS + j;
-
-            joint.values[k] = .5f * joint.values[k] + .25f * (base.values[k] + detail.symmetric[k]);
-        }
-    }
+    Costs joint = joint_scores(base, detail);
 
     balance(base, strength, true);
     evaluate(f, eligible, quality, base, NULL, NULL, streets);

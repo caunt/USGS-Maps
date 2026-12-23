@@ -41,6 +41,30 @@ static Matches contours(const Frame *f, Image photo, Image *film, Image *target)
     return ties;
 }
 
+// Both sets are ordered by patch row, then column, in the 10 m grid.
+// Count a missing fine measurement as a disagreement. Require the two
+// scales to agree within 5 m on half the anchors and 10 m on four fifths.
+bool consistent_contours(Matches fine, Matches anchors) {
+    int j = 0, close = 0, supported = 0;
+
+    for (int i = 0; i < anchors.n && j < fine.n; i++) {
+        Point p = anchors.a[i].p;
+
+        while (j < fine.n && (fine.a[j].p.y < p.y || (fine.a[j].p.y == p.y && fine.a[j].p.x < p.x)))
+            j++;
+
+        if (j == fine.n || fine.a[j].p.x != p.x || fine.a[j].p.y != p.y)
+            continue;
+
+        double error = 10 * length(sub(fine.a[j].d, anchors.a[i].d));
+
+        close += error <= 5;
+        supported += error <= 10;
+    }
+
+    return anchors.n > 0 && 2 * close >= anchors.n && 5 * supported >= 4 * anchors.n;
+}
+
 static void refine_detail(Frame *f) {
     Grid *g = &f->camera.grid;
 
@@ -60,6 +84,16 @@ static void refine_detail(Frame *f) {
     for (int i = 0; i < fine.n; i++)
         fine.a[i].d = mul(fine.a[i].d, .5);
 
+    if (f->trust) {
+        if (!consistent_contours(fine, anchors)) {
+            rewind_work(mark);
+
+            return;
+        }
+
+        f->refine_drift = true;
+    }
+
     double *d = temporary(area(g->w, g->h), sizeof(double));
 
     proximity(&fine, g, d);
@@ -73,8 +107,12 @@ static void refine_detail(Frame *f) {
 
     log_line("%s matched %d fine and %d broad contours", f->film->id, fine.n, anchors.n);
     update_grid(g, delta);
-    rewind_keeping(mark, d);
-    f->trust = d;
+    // Keep the broad support estimate when measuring fine contours
+    // after a wide sweep. It also covers gaps between fine matches.
+    if (!f->trust)
+        f->trust = d;
+
+    rewind_keeping(mark, f->trust);
 }
 
 // A complete search patch with its displacement halo fits in a pair
@@ -215,11 +253,8 @@ void fit_window(Frame *f, bool first) {
     }
 
     discard(reduced.p);
-    if (detailed && !f->trust)
+    if (detailed)
         refine_detail(f);
-
-    if (detailed && !f->detail.p)
-        f->detail = esri(f, .5);
 }
 
 static Point bound(Point d, double limit) {
@@ -414,6 +449,36 @@ void refine_skew(Frame *f, Point *delta) {
 
             delta[k] = bound(mul(d, influence), 7.);
         }
+    }
+
+    rewind_work(mark);
+}
+
+// Measure remaining drift on training blocks after the road and tilt fits.
+// A half step limits feedback and sensor quantization damps small shifts.
+void refine_exposure(Frame *f, Point *delta) {
+    if (!f->refine_drift)
+        return;
+
+    void *mark = checkpoint();
+    const Grid *g = &f->camera.grid;
+    Image photo = render(f, 1, false), softness;
+    Image reference = optical_resolution(photo, f->reference, &softness);
+    DetailScores detail;
+    Costs base = measure(reference, photo, 10, false, &detail);
+    Costs joint = joint_scores(base, detail);
+
+    discard(base.values);
+    discard(detail.symmetric);
+    Matches samples = shifts(photo, reference, &joint, 12., false, NULL);
+    Point *motion = smooth_motion(&samples, g, 85.);
+    double variance = len2(f->scale) / 12.;
+
+    for (int i = 0; i < g->w * g->h; i++) {
+        Point d = mul(motion[i], 10.);
+        double gain = len2(d) / (len2(d) + variance);
+
+        delta[i] = mul(bound(d, 7.), .5 * gain);
     }
 
     rewind_work(mark);

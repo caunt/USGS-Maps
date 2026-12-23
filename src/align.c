@@ -203,6 +203,7 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
             }
         }
 
+        f->refine_drift |= part->refine_drift;
         if (f->camera.flip != part->camera.flip)
             reject("inconsistent camera orientation");
 
@@ -350,6 +351,9 @@ static void solve(void *arg) {
     discard(streets);
     if (f.panorama && f.camera.camera.v[1] != 0)
         apply(&f, parts, count, weights, NULL, refine_skew);
+
+    if (f.refine_drift)
+        apply(&f, parts, count, weights, NULL, refine_exposure);
 
     // A second measurement of the native road ridge requires at least
     // one image sample per 1.5 m filter radius.

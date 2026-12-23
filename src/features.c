@@ -316,7 +316,12 @@ static void track(Matches *full, Image source, Image dest, Point p, Point expect
         add_match(full, project(a, p), project(b, q));
 }
 
-static int seam(const Sheet *a, const Sheet *b, bool right, enum Subject subject, Matrix *matrix) {
+typedef struct {
+    Matrix matrix;
+    int start, end;
+} Join;
+
+static int seam(const Sheet *a, const Sheet *b, bool right, enum Subject subject, Join *join) {
     Image source = crop_end(a, right, 3), dest = crop_end(b, !right, 3);
     Image u = reduce_image(source, 3), v = reduce_image(dest, 3);
     Matches links = landmarks(u, v, subject);
@@ -368,12 +373,15 @@ static int seam(const Sheet *a, const Sheet *b, bool right, enum Subject subject
         return 0;
 
     double low = INFINITY, high = -INFINITY;
+    int start = (right ? b : a)->w, end = 0;
     double *errors = temporary((size_t)n, sizeof(double));
     int j = 0;
 
     for (int i = 0; i < full.n; i++)
         if (mask[i]) {
             Match m = full.a[i];
+            start = imin(start, (int)floor(right ? m.d.x : m.p.x));
+            end = imax(end, (int)floor(right ? m.p.x : m.d.x) + 1);
             low = fmin(low, m.p.y);
             high = fmax(high, m.p.y);
             errors[j++] = length(sub(project(fit, m.p), m.d));
@@ -383,7 +391,7 @@ static int seam(const Sheet *a, const Sheet *b, bool right, enum Subject subject
         fabs(hypot(fit.v[0], fit.v[3]) - 1) > .035 || fabs(fit.v[1]) > .04)
         return 0;
 
-    *matrix = fit;
+    *join = (Join){fit, start, end};
 
     return n;
 }
@@ -392,7 +400,7 @@ typedef struct {
     Camera *cam;
     int *order;
     int votes[MAX_SHEETS * 2];
-    Matrix transform[MAX_SHEETS * 2];
+    Join links[MAX_SHEETS * 2];
 } Seams;
 
 static void compare_ends(int i, void *data) {
@@ -402,8 +410,8 @@ static void compare_ends(int i, void *data) {
     vl_rand_init(vl_get_rand());
     void *mark = checkpoint();
 
-    s->votes[i] = seam(&s->cam->sheet[s->order[j]], &s->cam->sheet[s->order[j + 1]], i % 2, FILM,
-                       &s->transform[i]);
+    s->votes[i] =
+        seam(&s->cam->sheet[s->order[j]], &s->cam->sheet[s->order[j + 1]], i % 2, FILM, &s->links[i]);
     rewind_work(mark);
 }
 
@@ -439,7 +447,7 @@ void join_sheets(Camera *c) {
                 void *mark = checkpoint();
 
                 a.votes[i + k] = seam(c->sheet + order[j], c->sheet + order[j + 1], k != 0, FAINT_FILM,
-                                      a.transform + i + k);
+                                      a.links + i + k);
                 rewind_work(mark);
             }
         }
@@ -450,6 +458,16 @@ void join_sheets(Camera *c) {
         if (!a.votes[i])
             reject("no verified overlap between sheets %d and %d", order[j], order[j + 1]);
 
-        c->sheet[order[j + 1]].transform = compose(a.transform[i], c->sheet[order[j]].transform);
+        Sheet *first = c->sheet + order[j], *next = c->sheet + order[j + 1];
+        Join link = a.links[i];
+
+        next->transform = compose(link.matrix, first->transform);
+        // A stored crop can end inside the photograph. Include every
+        // landmark verified on both sheets, preserving both outer edges.
+        Rect *left = i % 2 ? &first->clip : &next->clip;
+        Rect *right = i % 2 ? &next->clip : &first->clip;
+
+        left->right = imax(left->right, link.end);
+        right->left = imin(right->left, link.start);
     }
 }

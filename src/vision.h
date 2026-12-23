@@ -37,7 +37,7 @@ typedef struct {
     struct FilmWindow **windows;
     Image *sheets;
     double *trust;
-    bool reduced;
+    bool reduced, refine_drift;
     Matches controls;
 } Frame;
 
@@ -147,9 +147,11 @@ Image read_sheet(const Sheet *s, Rect box, int w, int h);
 void join_sheets(Camera *camera);
 void locate(Frame *frame, Areas *areas);
 bool needs_finer_reference(Image map);
+bool consistent_contours(Matches fine, Matches anchors);
 void start_window(Frame *f, bool first);
 void fit_window(Frame *frame, bool first);
 void refine(Frame *frame, Point *streets);
+void refine_exposure(Frame *frame, Point *delta);
 void refine_skew(Frame *frame, Point *delta);
 void refine_roads(Frame *frame, Point *delta);
 
@@ -168,6 +170,7 @@ typedef struct {
 
 void blend_scores(Costs c, Image target, Image film, Descriptor mode, float keep, float add_weight,
                   DetailScores *details);
+Costs joint_scores(Costs base, DetailScores detail);
 Costs measure(Image target, Image film, int pitch, bool held, DetailScores *details);
 Costs rescore(Costs grid, Image target, Image film, Descriptor mode);
 void free_costs(Costs *costs);

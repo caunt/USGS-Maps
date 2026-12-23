@@ -3,6 +3,28 @@
 #include <stdlib.h>
 #include <string.h>
 
+Test(registration, missing_and_displaced_contours_count_against_agreement) {
+    Matches broad = {0}, fine = {0};
+
+    cr_assert_not(consistent_contours(fine, broad));
+
+    for (int i = 0; i < 10; i++) {
+        Point p = pt((i % 5) * PATCH, (i / 5) * PATCH);
+
+        add_match(&broad, p, pt(0, 0));
+        if (i != 2 && i != 8)
+            add_match(&fine, p, pt(i < 6 ? .5 : 1., 0));
+    }
+
+    cr_assert(consistent_contours(fine, broad));
+    fine.a[0].d.x = .51;
+    cr_assert_not(consistent_contours(fine, broad));
+    fine.a[0].d.x = .5;
+    fine.a[7].d.x = 1.01;
+    cr_assert_not(consistent_contours(fine, broad));
+    rewind_work(NULL);
+}
+
 Test(camera, inverse_projection) {
     Matrix m = {{.98, .23, 510., -.11, 1.4, -343., .00002, .00001, 1}};
     Point p = pt(850, 472);
