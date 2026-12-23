@@ -314,6 +314,9 @@ Image render(const Frame *f, double pitch, bool training) {
     Point *points = temporary(BLOCK * BLOCK, sizeof(Point)),
           *local = temporary(BLOCK * BLOCK, sizeof(Point));
     bool have = false;
+    int order[MAX_SHEETS];
+
+    sheet_order(cam, order, true);
 
     for (int y = 0; y < h; y += BLOCK)
         for (int x = 0; x < w; x += BLOCK) {
@@ -328,7 +331,8 @@ Image render(const Frame *f, double pitch, bool training) {
             if (cam->n > 1)
                 tile = extent(points, incomplete);
 
-            for (int piece = 0; piece < cam->n && incomplete; piece++) {
+            for (int index = 0; index < cam->n && incomplete; index++) {
+                int piece = order[index];
                 const Sheet *s = cam->sheet + piece;
                 if (cam->n > 1 && !intersects(s, tile))
                     continue;

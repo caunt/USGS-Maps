@@ -42,7 +42,12 @@ typedef struct {
     Rect clip;
     double dots_per_m;
     Matrix transform;
+    int clarity;
 } Sheet;
+
+static inline double sheet_weight(const Sheet *s, double x) {
+    return s->clarity + fmin(x - s->clip.left, s->clip.right - x) / s->w;
+}
 
 typedef struct {
     Matrix axis, camera;

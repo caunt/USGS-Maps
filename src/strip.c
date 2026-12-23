@@ -96,8 +96,12 @@ static Image panorama(const Camera *c, Bounds box, int factor) {
     global.v[2] += box.left;
     global.v[5] += box.top;
 
+    int order[MAX_SHEETS];
+
+    sheet_order(c, order, false);
+
     for (int i = 0; i < c->n; i++) {
-        const Sheet *s = c->sheet + i;
+        const Sheet *s = c->sheet + order[i];
         Rect b = s->clip;
         int dx = b.right - b.left, dy = b.bottom - b.top;
         int nx = (int)lrint((double)dx / factor), ny = (int)lrint((double)dy / factor);

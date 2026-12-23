@@ -60,6 +60,48 @@ Test(registration, faint_overlaps_require_distributed_evidence) {
     GDALDestroyDriverManager();
 }
 
+Test(registration, preserves_detail_in_overlapping_exposures) {
+    GDALAllRegister();
+    Sheet sheets[] = {{.path = "/vsimem/a.tif", .name = "a"}, {.path = "/vsimem/b.tif", .name = "b"}};
+    Camera camera = {.n = 2, .sheet = sheets};
+
+    for (int i = 0; i < camera.n; i++) {
+        sheets[i].w = WIDTH;
+        sheets[i].h = HEIGHT;
+        sheets[i].clip = (Rect){0, 0, WIDTH, HEIGHT};
+        make_sheet(sheets + i, i * OFFSET, HEIGHT);
+    }
+
+    // The first copy loses detail at its right edge, inside the common footprint.
+    GDALDatasetH ds = GDALOpen(sheets[0].path, GA_Update);
+
+    cr_assert_not_null(ds);
+    float black[162] = {0};
+
+    for (int y = 0; y < HEIGHT; y++)
+        cr_assert_eq(GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Write, WIDTH - 162, y, 162, 1, black, 162,
+                                  1, GDT_Float32, 0, 0),
+                     CE_None);
+
+    GDALClose(ds);
+    cr_assert(attempt(join, &camera), "%s", failure_reason());
+    Point p = project(sheets[1].transform, pt(WIDTH - 100, 800));
+
+    cr_assert_lt(length(sub(p, pt(WIDTH - OFFSET - 100, 800))), 1.);
+    cr_assert_gt(sheet_weight(sheets + 1, 10), sheet_weight(sheets, OFFSET + 10));
+    int order[2];
+
+    sheet_order(&camera, order, true);
+    cr_assert_eq(order[0], 1);
+    sheet_order(&camera, order, false);
+    cr_assert_eq(order[1], 1);
+    cr_assert_eq(sheets[0].clip.left, 0);
+    cr_assert_eq(sheets[1].clip.right, WIDTH);
+    VSIUnlink(sheets[0].path);
+    VSIUnlink(sheets[1].path);
+    GDALDestroyDriverManager();
+}
+
 Test(registration, joins_out_of_order_sheets_through_their_exposed_ends) {
     GDALAllRegister();
     Sheet sheets[] = {{.path = "/vsimem/w.tif", .name = "w"},
@@ -82,6 +124,7 @@ Test(registration, joins_out_of_order_sheets_through_their_exposed_ends) {
         Point p = pt(positions[i] * OFFSET + 400, 800);
 
         cr_assert_lt(length(sub(project(sheets[i].transform, p), pt(400, 800))), 1.);
+        cr_assert_eq(sheets[i].clarity, 0);
         VSIUnlink(sheets[i].path);
     }
 

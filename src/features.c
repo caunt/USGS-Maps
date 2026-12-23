@@ -318,8 +318,60 @@ static void track(Matches *full, Image source, Image dest, Point p, Point expect
 
 typedef struct {
     Matrix matrix;
-    int start, end;
+    int start, end, difference;
 } Join;
+
+// Compare the same part of the negative in the two original scans.
+// A clipped sample only counts against a sheet when its neighbour
+// preserved a measurable grey level at that location.
+static int exposure_difference(Image a, Image b, Matrix left, Matrix right, Matrix fit, Rect first,
+                               Rect next) {
+    Matrix to_other = compose(inverse(right), compose(fit, left));
+    int lost = 0, count = 0;
+
+    for (int y = 0; y < a.h; y += 8)
+        for (int x = 0; x < a.w; x += 8) {
+            Point p = project(left, pt(x, y)), q = project(fit, p);
+            if (p.x < first.left || p.x >= first.right || p.y < first.top || p.y >= first.bottom ||
+                q.x < next.left || q.x >= next.right || q.y < next.top || q.y >= next.bottom)
+                continue;
+
+            Point r = project(to_other, pt(x, y));
+            int u = (int)lrint(r.x), v = (int)lrint(r.y);
+            if (u < 0 || u >= b.w || v < 0 || v >= b.h)
+                continue;
+
+            float x1 = *at(a, x, y), x2 = *at(b, u, v);
+            lost += (x1 <= 1 || x1 >= 254) - (x2 <= 1 || x2 >= 254);
+            count++;
+        }
+
+    // A difference smaller than the patch support tolerance is a tie.
+    if (100 * abs(lost) <= count)
+        return 0;
+
+    return lost > 0 ? 1 : -1;
+}
+
+// Filling a blank canvas reads the clearer sheet first. Compositing by
+// replacement reads it last. Preserve the input order for equal exposures.
+void sheet_order(const Camera *c, int *order, bool fill) {
+    for (int i = 0; i < c->n; i++) {
+        int j = i;
+
+        while (j > 0) {
+            int diff = c->sheet[i].clarity - c->sheet[order[j - 1]].clarity;
+
+            if (fill ? diff <= 0 : diff >= 0)
+                break;
+
+            order[j] = order[j - 1];
+            j--;
+        }
+
+        order[j] = i;
+    }
+}
 
 static int seam(const Sheet *a, const Sheet *b, bool right, enum Subject subject, Join *join) {
     Image source = crop_end(a, right, 3), dest = crop_end(b, !right, 3);
@@ -391,7 +443,8 @@ static int seam(const Sheet *a, const Sheet *b, bool right, enum Subject subject
         fabs(hypot(fit.v[0], fit.v[3]) - 1) > .035 || fabs(fit.v[1]) > .04)
         return 0;
 
-    *join = (Join){fit, start, end};
+    *join = (Join){fit, start, end,
+                   exposure_difference(source, dest, a_scale, b_scale, fit, a->clip, b->clip)};
 
     return n;
 }
@@ -461,10 +514,12 @@ static bool connect_sheets(Seams *s, int j) {
     s->used[(i ^ 1) + 2 * s->gap] = true;
     Join link = s->links[i];
     Matrix move = compose(inverse(b->transform), compose(link.matrix, a->transform));
+    int gain = a->clarity + link.difference - b->clarity;
     int src = s->group[k], dst = s->group[j];
 
     if (src < dst) {
         move = inverse(move);
+        gain = -gain;
         src = s->group[j];
         dst = s->group[k];
     }
@@ -473,6 +528,7 @@ static bool connect_sheets(Seams *s, int j) {
         if (s->group[p] == src) {
             Sheet *part = s->cam->sheet + s->order[p];
             part->transform = compose(part->transform, move);
+            part->clarity += gain;
             s->group[p] = dst;
         }
 
@@ -503,6 +559,7 @@ void join_sheets(Camera *c) {
         s.order[j] = i;
         s.group[i] = i;
         c->sheet[i].transform = identity();
+        c->sheet[i].clarity = 0;
     }
 
     // File names suggest neighbours but cannot establish physical order.
@@ -516,7 +573,15 @@ void join_sheets(Camera *c) {
             joins += connect_sheets(&s, j);
     }
 
-    for (int j = 1; j < c->n; j++)
+    int minimum = 0;
+
+    for (int j = 1; j < c->n; j++) {
         if (s.group[j - 1] != s.group[j])
             reject("no verified overlap between sheets %d and %d", s.order[j - 1], s.order[j]);
+
+        minimum = imin(minimum, c->sheet[s.order[j]].clarity);
+    }
+
+    for (int j = 0; j < c->n; j++)
+        c->sheet[j].clarity -= minimum;
 }

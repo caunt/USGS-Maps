@@ -147,6 +147,7 @@ Point terrain_tile(Point location);
 Image elevation(const Frame *frame, int gap);
 Image read_sheet(const Sheet *s, Rect box, int w, int h);
 void join_sheets(Camera *camera);
+void sheet_order(const Camera *c, int *order, bool fill);
 void locate(Frame *frame, Areas *areas);
 bool underexposed(Image film);
 bool needs_finer_reference(Image map);

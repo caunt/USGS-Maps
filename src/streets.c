@@ -328,9 +328,9 @@ Readings native_profiles(const Frame *f, RoadData *data, bool training) {
             double margin = fmin(p.x - s->clip.left, s->clip.right - p.x);
 
             if (margin > 30 && p.y >= s->clip.top + 30 && p.y < s->clip.bottom - 30 &&
-                margin / s->w > obs.margin) {
+                sheet_weight(s, p.x) > obs.margin) {
                 obs.sheet = i;
-                obs.margin = margin / s->w;
+                obs.margin = sheet_weight(s, p.x);
                 best = p;
             }
         }

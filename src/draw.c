@@ -78,7 +78,7 @@ static void draw(const Sheet *s, const Point *grid, Pixel *pixels, float *priori
                 continue;
 
             double col = (qx + .5) * w / tw + x0 - .5, row = (qy + .5) * h / th + y0 - .5;
-            double weight = fmin(col - s->clip.left, s->clip.right - col) / s->w;
+            double weight = sheet_weight(s, col);
             int dst = y * TILE + x;
             if (col < s->clip.left || col >= s->clip.right - 1 || row < s->clip.top ||
                 row >= s->clip.bottom - 1 || weight <= priority[dst])
