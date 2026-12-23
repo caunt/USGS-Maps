@@ -21,7 +21,7 @@ static Image detail_level(Image im, Image valid, Image mass) {
     return focus;
 }
 
-Image optical_resolution(Image film, Image target, Image *softness) {
+Image optical_resolution(Image film, Image target, int spacing, Image *softness) {
     int w = film.w / PATCH, h = film.h / PATCH;
     Image output = image(film.w, film.h);
 
@@ -31,7 +31,7 @@ Image optical_resolution(Image film, Image target, Image *softness) {
 
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
-            if (reserved(x, y))
+            if (reserved(x * spacing, y * spacing))
                 continue;
 
             bool full = true;
@@ -383,7 +383,7 @@ Costs joint_scores(Costs base, DetailScores detail) {
 
 void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matches streets[2]) {
     Image film = render(f, 1, false), soft;
-    Image target = optical_resolution(film, f->reference, &soft);
+    Image target = optical_resolution(film, f->reference, 1, &soft);
     Image strength = structure(film), corners = structure(target);
 
     for (size_t i = 0; i < count_pixels(strength); i++)

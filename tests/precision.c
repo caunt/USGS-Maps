@@ -121,6 +121,33 @@ Test(accuracy, enforces_both_precision_limits) {
     cr_assert_not(attempt(check, upper));
 }
 
+Test(accuracy, coarse_focus_ignores_verification_blocks) {
+    Image target = image(12 * PATCH, 12 * PATCH), film = image(target.w, target.h);
+    unsigned state = 6;
+
+    for (size_t i = 0; i < count_pixels(target); i++) {
+        state = state * 1664525u + 1013904223u;
+        target.p[i] = 20.f + (float)(state >> 24) * .8f;
+    }
+
+    gaussian(target, film, 1.2, 0, false);
+    Image before, after;
+    Image a = optical_resolution(film, target, 2, &before);
+
+    cr_assert_gt(*at(before, 4, 4), 0);
+
+    for (int y = 0; y < film.h; y++)
+        for (int x = 0; x < film.w; x++)
+            if (reserved(2 * (x / PATCH), 2 * (y / PATCH)))
+                *at(film, x, y) = *at(target, x, y);
+
+    Image b = optical_resolution(film, target, 2, &after);
+
+    cr_assert_arr_eq(before.p, after.p, count_pixels(before) * sizeof(float));
+    cr_assert_arr_eq(a.p, b.p, count_pixels(a) * sizeof(float));
+    rewind_work(NULL);
+}
+
 static void shifted_image(void *unused) {
     Image reference = image(1008, 480), film = image(1008, 480);
     unsigned seed = 9;

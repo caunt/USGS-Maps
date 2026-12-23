@@ -270,10 +270,20 @@ void fit_window(Frame *f, bool first) {
         int step = early ? 2 : pitch;
         Image ref = early ? reduced : f->reference;
         Image photo = render(f, step, step == 1);
+
+        if (pitch > 1 && pass == 3) {
+            Image softness;
+
+            ref = optical_resolution(photo, ref, step, &softness);
+            discard(softness.p);
+        }
+
         Costs c = pass == 0 || pass == 3 ? measure(ref, photo, 10 * step, false, NULL)
                                          : fine_match(ref, photo, 10 * step);
         float *peak = NULL;
-        Matches ties = shifts(photo, ref, &c, pass == 3 ? 12. : 4., false, terrain ? &peak : NULL);
+        // Keep the final neighbourhood at 2.88 km on either sampling grid.
+        double sigma = pass == 3 ? 12. / c.spacing : 4.;
+        Matches ties = shifts(photo, ref, &c, sigma, pitch > 1 && pass < 3, terrain ? &peak : NULL);
 
         free_costs(&c);
         // Keep the same neighbourhood in patch units as the grid spacing changes.
@@ -374,7 +384,7 @@ void refine(Frame *f, Point *streets) {
 static Point *broad_motion(const Frame *f, Image photo, double radius) {
     void *mark = checkpoint();
     Image soft;
-    Image target = f->narrow ? optical_resolution(photo, f->reference, &soft) : f->reference;
+    Image target = f->narrow ? optical_resolution(photo, f->reference, 1, &soft) : f->reference;
     Costs c = f->narrow ? measure(target, photo, 10, false, NULL)
                         : correlate(target, photo, 10, WIDE, false, 10);
     Matches broad = shifts(photo, target, &c, radius, false, NULL);
@@ -510,7 +520,7 @@ static void exposure_motion(Frame *f, Point *delta, bool final) {
     void *mark = checkpoint();
     const Grid *g = &f->camera.grid;
     Image photo = render(f, 1, false), softness;
-    Image reference = optical_resolution(photo, f->reference, &softness);
+    Image reference = optical_resolution(photo, f->reference, 1, &softness);
     DetailScores detail;
     Costs base = measure(reference, photo, 10, false, &detail);
     Costs joint = joint_scores(base, detail);

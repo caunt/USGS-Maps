@@ -330,7 +330,7 @@ Matches shifts(Image film, Image target, const Costs *c, double sigma, bool adap
     // A wide window may combine opposite local motions, especially at the
     // ends of a large exposure. Resolve ambiguous peaks only when two
     // narrower, independently supported estimates agree to subpixel accuracy.
-    if (sigma >= 12) {
+    if (sigma * c->spacing >= 12) {
         Shift *mid = estimate(c, use, sigma * 2 / 3, weights, false, -1, chosen);
         Shift *local = estimate(c, use, sigma / 2, weights, false, -1, chosen);
 
