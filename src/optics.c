@@ -263,11 +263,10 @@ double residual(const Frame *f, Point p, Point q) {
            cosh(project(f->ground, p).y / EARTH);
 }
 
-static Shift *resolve(const bool *use, int count, const float *quality, Costs c, const Costs *sharp,
-                      bool powered) {
+static Shift *resolve(const Frame *f, const bool *use, int count, const float *quality,
+                      const float *reliable, Costs c, const Costs *sharp, bool powered) {
     void *mark = checkpoint();
     size_t n = area(c.w, c.h);
-    float *reliable = reliability(&c, use, quality);
     Shift *broad = estimate(&c, use, 12, reliable, powered, -1, NULL);
     Shift *left = estimate(&c, use, 3.4, NULL, powered, 0, NULL),
           *right = estimate(&c, use, 3.4, NULL, powered, 1, NULL);
@@ -297,8 +296,20 @@ static Shift *resolve(const bool *use, int count, const float *quality, Costs c,
             }
     }
 
-    if (resolved < 30)
-        reject("insufficient independent matches");
+    if (resolved < 30) {
+        double peak = 0, separation = 0;
+
+        for (size_t i = 0; i < n; i++)
+            if (use[i]) {
+                peak += broad[i].peak;
+                separation += broad[i].separation;
+            }
+
+        reject(
+            "insufficient independent matches (%d/%d %s at %.0f,%.0f, mean peak %.3f separation %.3f)",
+            resolved, count, powered ? "image" : "road context", f->origin.x, f->origin.y, peak / count,
+            separation / count);
+    }
 
     rewind_keeping(mark, broad);
 
@@ -326,12 +337,15 @@ static void evaluate(const Frame *f, const bool *eligible, const float *quality,
     }
 
     if (count < 30)
-        reject("too few independent image blocks");
+        reject("too few independent image blocks (%d at %.0f,%.0f)", count, f->origin.x, f->origin.y);
 
     Shift *moves[2];
+    float *reliable = reliability(&c, use, quality);
 
     for (int pass = 0; pass < 2; pass++)
-        moves[pass] = resolve(use, count, quality, c, sharp, out != NULL);
+        moves[pass] = resolve(f, use, count, quality, reliable, c, sharp, out != NULL);
+
+    discard(reliable);
 
     for (size_t i = 0; i < n; i++) {
         if (!use[i])
