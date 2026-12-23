@@ -212,6 +212,7 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
         }
 
         f->refine_drift |= part->refine_drift;
+        f->shadows |= part->shadows;
         if (f->camera.flip != part->camera.flip)
             reject("inconsistent camera orientation");
 
@@ -269,14 +270,15 @@ static void adjust(int j, void *arg) {
     if (a->input)
         copy_region(a->f, part, a->input, local);
 
+    part->road_evidence = a->f->road_evidence;
     a->correction(part, local);
     discard(grid->v);
     grid->v = NULL;
     a->result[j] = local;
 }
 
-static void apply(Frame *f, Frame *parts, int count, const double *weights, const Point *input,
-                  void (*correction)(Frame *, Point *)) {
+static Point *adjustment(Frame *f, Frame *parts, int count, const double *weights, const Point *input,
+                         void (*correction)(Frame *, Point *)) {
     Grid *g = &f->camera.grid;
     size_t n = area(g->w, g->h);
     Point *delta = temporary(n, sizeof(Point));
@@ -295,7 +297,14 @@ static void apply(Frame *f, Frame *parts, int count, const double *weights, cons
     for (size_t i = 0; i < n; i++)
         delta[i] = mul(delta[i], 1. / (weights[i] * 10));
 
-    update_grid(g, delta);
+    return delta;
+}
+
+static void apply(Frame *f, Frame *parts, int count, const double *weights, const Point *input,
+                  void (*correction)(Frame *, Point *)) {
+    Point *delta = adjustment(f, parts, count, weights, input, correction);
+
+    update_grid(&f->camera.grid, delta);
     discard(delta);
 }
 
@@ -360,16 +369,27 @@ static void solve(void *arg) {
     if (f.panorama && f.camera.camera.v[1] != 0)
         apply(&f, parts, count, weights, NULL, refine_skew);
 
-    if (f.refine_drift || (f.rugged && parts[0].detail.p))
-        apply(&f, parts, count, weights, NULL, refine_exposure);
+    // Constrain a coarse road profile only when a separate image drift
+    // measurement anchors the overall motion.
+    bool fine = fmax(f.scale.x, f.scale.y) <= ROAD_SIGMA;
+    bool optical = f.refine_drift || f.rugged;
 
-    // A second measurement of the native road ridge requires at least
-    // one image sample per 1.5 m filter radius.
-    if (parts[0].detail.p && fmax(f.scale.x, f.scale.y) <= ROAD_SIGMA) {
+    if (parts[0].detail.p && (fine || optical)) {
+        if (fine && optical)
+            apply(&f, parts, count, weights, NULL, refine_exposure);
+
+        // If the native spacing exceeds the road filter radius, constrain
+        // residual shifts with linear features visible in both images.
         Point *residuals = road_motion(&f, lines, true);
 
-        apply(&f, parts, count, weights, residuals, refine_roads);
+        apply(&f, parts, count, weights, residuals, fine ? refine_roads : refine_ridges);
         discard(residuals);
+        if (!fine && f.rugged && f.shadows) {
+            Point *image_motion = adjustment(&f, parts, count, weights, NULL, final_exposure);
+
+            constrain_lines(&f, lines, image_motion);
+            discard(image_motion);
+        }
     }
 
     discard(weights);

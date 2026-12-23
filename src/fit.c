@@ -153,6 +153,31 @@ bool needs_finer_reference(Image map) {
     return gap;
 }
 
+// Use the unaltered negative for the camera fit. A training patch with
+// most samples in the lowest two bits identifies real shadow texture.
+// Empty scanner borders do not count.
+bool underexposed(Image film) {
+    for (int j = 0; j < film.h / PATCH; j++)
+        for (int i = 0; i < film.w / PATCH; i++) {
+            if (reserved(i, j))
+                continue;
+
+            int dim = 0;
+
+            for (int y = 0; y < PATCH; y++) {
+                const float *p = at(film, i * PATCH, j * PATCH + y);
+
+                for (int x = 0; x < PATCH; x++)
+                    dim += p[x] > 0 && p[x] < 4;
+            }
+
+            if (dim > PATCH * PATCH / 2)
+                return true;
+        }
+
+    return false;
+}
+
 static bool measure_camera(Frame *f, bool first, bool detailed) {
     f->reference = detailed && f->sparse ? (Image){0} : esri(f, 1);
     if (detailed && (f->sparse || needs_finer_reference(f->reference))) {
@@ -163,8 +188,10 @@ static bool measure_camera(Frame *f, bool first, bool detailed) {
         f->reference = reduce_image(f->detail, 2);
     }
 
+    f->shadows = false;
     Image initial = render(f, 1, true);
 
+    f->shadows = detailed && underexposed(initial);
     coarse(f, initial, f->reference, first);
     // Keep the dense grid where missing coverage already limits landmarks.
     bool reduce = fmin(f->scale.x, f->scale.y) >= 20 && !needs_finer_reference(initial) &&
@@ -462,7 +489,7 @@ void refine_skew(Frame *f, Point *delta) {
 // Measure remaining drift on training blocks after the road and tilt fits.
 // Avoid applying the full motion twice where fine contours already
 // corrected the camera.
-void refine_exposure(Frame *f, Point *delta) {
+static void exposure_motion(Frame *f, Point *delta, bool final) {
     if (!f->refine_drift && (!f->rugged || !f->detail.p))
         return;
 
@@ -478,6 +505,16 @@ void refine_exposure(Frame *f, Point *delta) {
     discard(detail.symmetric);
     Matches samples = shifts(photo, reference, &joint, 12., false, NULL);
     Point *motion = smooth_motion(&samples, g, 85.);
+    Point *wide = NULL;
+
+    if (final) {
+        // Where the local fit is below the source sampling uncertainty,
+        // anchor it with a displacement measured over a larger footprint.
+        Matches support = shifts(photo, reference, &joint, 18., false, NULL);
+
+        wide = smooth_motion(&support, g, 1.5 * 85.);
+    }
+
     double variance = len2(f->scale) / 12.;
 
     for (int i = 0; i < g->w * g->h; i++) {
@@ -485,7 +522,29 @@ void refine_exposure(Frame *f, Point *delta) {
         double gain = len2(d) / (len2(d) + variance);
 
         delta[i] = mul(bound(d, 7.), (f->refine_drift ? .5 : 1.) * gain);
+        if (wide) {
+            // Near the physical aperture a broad correlation window
+            // loses its outer support. Estimate the remaining motion
+            // there without treating internal tile joins as film edges.
+            Point p = add(g->origin, pt((i % g->w) * g->gap, (i / g->w) * g->gap));
+            Point film = scan_point(&f->camera, p);
+            const double *box = f->camera.bounds;
+            double dx = fmin(film.x - box[0], box[2] - film.x) * f->scale.x;
+            double dy = fmin(film.y - box[1], box[3] - film.y) * f->scale.y;
+            double radius = fmax(0., fmin(dx, dy)) / (12. * PATCH * 10.);
+            Point correction = add(delta[i], mul(bound(mul(wide[i], 10.), 7.), 1. - gain));
+
+            delta[i] = mul(correction, exp(-.5 * radius * radius));
+        }
     }
 
     rewind_work(mark);
+}
+
+void refine_exposure(Frame *f, Point *delta) {
+    exposure_motion(f, delta, false);
+}
+
+void final_exposure(Frame *f, Point *delta) {
+    exposure_motion(f, delta, true);
 }

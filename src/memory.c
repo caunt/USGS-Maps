@@ -16,6 +16,12 @@ struct Block {
 static _Thread_local Block *head;
 static _Thread_local jmp_buf *failure;
 static _Thread_local char reason[256];
+static _Thread_local const atomic_bool *group_failed;
+
+// A failed window makes the remaining work on this scan unnecessary.
+bool scan_stopped(void) {
+    return atomic_load(&app.stop) || (group_failed && atomic_load(group_failed));
+}
 
 const char *failure_reason(void) {
     return reason;
@@ -176,18 +182,21 @@ void parallel_for(int n, void (*fn)(int, void *), void *ctx) {
             continue;
 
         Block *parent = head;
+        const atomic_bool *outer = group_failed;
 
+        group_failed = &stopped;
         head = NULL;
         Task *job = jobs + i;
 
         job->fn = fn;
         job->context = ctx;
         job->index = i;
-        if (!call(start_task, job)) {
+        // Only report the cause, even when other workers notice it first
+        // in a tile fetch or a correlation batch.
+        if (!call(start_task, job) && !atomic_exchange(&stopped, true))
             memcpy(job->error, reason, sizeof reason);
-            atomic_store(&stopped, true);
-        }
 
+        group_failed = outer;
         job->tail = head;
         head = parent;
     }

@@ -249,9 +249,88 @@ static void vote_lines(const Line *lines, int count, const Point *centers, Grid 
         }
 }
 
-Point *road_motion(const Frame *f, RoadData *data, bool fine) {
+// Measure the regional likelihood of a remaining displacement. Use the
+// entire road response, including secondary peaks.
+static void residual_field(Image evidence, const Line *lines, int n, const Point *centers, Grid field,
+                           double spacing) {
+    size_t cells = area(field.w, field.h);
+    double sigma = 150. / spacing;
+    float *votes = temporary(cells * VOTES, sizeof(float));
+
+    for (int j = 0; j < n; j++) {
+        int i = (int)lrint(centers[j].x), k = (int)lrint(centers[j].y);
+
+        if (i < 0 || k < 0 || i >= field.w || k >= field.h)
+            continue;
+
+        const Line *l = lines + j;
+
+        for (int b = 0; b < VOTES; b++) {
+            double z = dot2(l->normal, bin(b)) * 2 + LANE / 2;
+            int whole = (int)z;
+            double val = l->score[whole] + (z - whole) * (l->score[whole + 1] - l->score[whole]);
+
+            votes[b * cells + k * field.w + i] =
+                (float)(votes[b * cells + k * field.w + i] + sqrt(l->weight) * val);
+        }
+    }
+
+    for (int b = 0; b < VOTES; b++) {
+        Image a = {field.w, field.h, votes + b * cells};
+
+        gaussian(a, a, sigma, 0, true);
+    }
+
+    for (size_t i = 0; i < cells; i++) {
+        double score[VOTES], avg = 0, spread = 0;
+        int peak = 0;
+
+        for (int b = 0; b < VOTES; b++) {
+            score[b] = votes[b * cells + i] * 2 * M_PI * sigma * sigma;
+            avg += score[b];
+            spread += score[b] * score[b];
+            if (score[b] > score[peak])
+                peak = b;
+        }
+
+        avg /= VOTES;
+        spread = sqrt(fmax(0, spread / VOTES - avg * avg));
+        Point best = bin(peak), sum = {0};
+        double norm = 0;
+
+        for (int b = 0; b < VOTES; b++) {
+            double weight = exp((score[b] - score[peak]) / fmax(.25, spread * .25));
+
+            sum = add(sum, mul(bin(b), weight));
+            norm += weight;
+        }
+
+        double difference = score[peak] - score[VOTES / 2];
+        double gain = clamp(difference / (1. + spread), 0, 1);
+
+        // A distinct central response is evidence for keeping the current
+        // pose. The absence of a profile supplies no such evidence.
+        if (evidence.p) {
+            double central = fmax(0., score[VOTES / 2] - avg);
+            double probability = exp(-difference / fmax(.25, spread * .25));
+
+            evidence.p[i] = (float)(-expm1(-central) * probability);
+        }
+
+        if (len2(best) > 0)
+            field.v[i] = mul(sum, gain / norm);
+    }
+
+    discard(votes);
+}
+
+Point *road_motion(Frame *f, RoadData *data, bool fine) {
     Grid g = f->camera.grid;
     Point *out = temporary(area(g.w, g.h), sizeof(Point));
+
+    if (fine && fmax(f->scale.x, f->scale.y) > ROAD_SIGMA)
+        f->road_evidence = image((g.w + 2) / 3 + 1, (g.h + 2) / 3 + 1);
+
     void *mark = checkpoint();
     Readings r = native_profiles(f, data, true);
 
@@ -264,7 +343,9 @@ Point *road_motion(const Frame *f, RoadData *data, bool fine) {
     Point *centers = temporary((size_t)r.measured, sizeof(Point));
 
     measure_lines(r, lines, centers, f->origin, spacing);
-    if (fine)
+    if (fine && fmax(f->scale.x, f->scale.y) > ROAD_SIGMA)
+        residual_field(f->road_evidence, lines, r.measured, centers, field, spacing);
+    else if (fine)
         refine_lines(lines, r.measured, centers, field, spacing);
     else
         vote_lines(lines, r.measured, centers, field, spacing);
@@ -276,4 +357,101 @@ Point *road_motion(const Frame *f, RoadData *data, bool fine) {
     rewind_work(mark);
 
     return out;
+}
+
+// The pooled displacement is well constrained across a valley road but
+// poorly determined along it. Fit only the measured normal component.
+typedef struct {
+    double xx, xy, yy, bx, by;
+} AxisFit;
+
+void constrain_lines(Frame *f, RoadData *data, const Point *prior) {
+    void *mark = checkpoint();
+    Grid *g = &f->camera.grid;
+    double spacing = g->gap * 3;
+    Readings r = native_profiles(f, data, true);
+    Grid field = new_grid((g->w + 2) / 3 + 1, (g->h + 2) / 3 + 1, pt(0, 0), 3);
+    Line *lines = temporary(r.measured, sizeof(Line));
+    Point *centers = temporary(r.measured, sizeof(Point));
+
+    measure_lines(r, lines, centers, f->origin, spacing);
+    residual_field((Image){0}, lines, r.measured, centers, field, spacing);
+    size_t n = area(g->w, g->h);
+    AxisFit *fit = temporary(n, sizeof(AxisFit));
+    double along = 150. / g->gap, across = 2.;
+    int reach = (int)ceil(3 * along);
+
+    for (int i = 0; i < r.measured; i++) {
+        Line *l = lines + i;
+        Point p = mul(centers[i], 3), nrm = l->normal;
+        double predicted = dot2(sample_grid(&field, p), nrm);
+        double pos = LANE / 2 + predicted * 2.;
+        int first = imax(1, (int)ceil(pos - 6 * ROAD_SIGMA));
+        int last = imin(LANE - 2, (int)floor(pos + 6 * ROAD_SIGMA));
+        int peak = first;
+
+        for (int k = first + 1; k <= last; k++)
+            if (l->score[k] > l->score[peak])
+                peak = k;
+
+        double center = l->score[LANE / 2], response = l->score[peak];
+        const int zero = LANE / 2, distance = (int)(6 * ROAD_SIGMA);
+        // Stationary features are observations too. A distinct central
+        // response resists displacement from a neighbouring parallel way.
+        double stationary =
+            fmax(0., center - .5 * (l->score[zero - distance] + l->score[zero + distance]));
+        double curvature = 2 * response - l->score[peak - 1] - l->score[peak + 1];
+        double estimate = 0, confidence = 0;
+
+        if (peak != first && peak != last && response > center && curvature > 0) {
+            estimate =
+                .5 * (peak - LANE / 2 + .5 * (l->score[peak + 1] - l->score[peak - 1]) / curvature);
+            double mismatch = (predicted - estimate) / ROAD_SIGMA;
+
+            if (estimate * predicted > 0)
+                confidence = (response - center) / (1 + mismatch * mismatch);
+        }
+
+        if (confidence + stationary == 0.)
+            continue;
+
+        estimate *= confidence / (confidence + stationary);
+        confidence = (confidence + stationary) * sqrt(l->weight);
+        int x0 = imax(0, (int)p.x - reach), x1 = imin(g->w - 1, (int)p.x + reach);
+        int y0 = imax(0, (int)p.y - reach), y1 = imin(g->h - 1, (int)p.y + reach);
+
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++) {
+                Point d = sub(pt(x, y), p);
+                double u = dot2(d, nrm) / across, v = (d.x * nrm.y - d.y * nrm.x) / along;
+                if (u * u + v * v > 9.)
+                    continue;
+
+                double w = confidence * exp(-.5 * (u * u + v * v));
+                AxisFit *q = fit + y * g->w + x;
+                q->xx += w * nrm.x * nrm.x;
+                q->xy += w * nrm.x * nrm.y;
+                q->yy += w * nrm.y * nrm.y;
+                q->bx += w * nrm.x * estimate;
+                q->by += w * nrm.y * estimate;
+            }
+    }
+
+    Point *delta = temporary(n, sizeof(Point));
+
+    for (size_t i = 0; i < n; i++) {
+        AxisFit q = fit[i];
+
+        q.xx += 1.;
+        q.yy += 1.;
+        q.bx += 10. * prior[i].x;
+        q.by += 10. * prior[i].y;
+        double det = q.xx * q.yy - q.xy * q.xy;
+        Point correction = pt((q.yy * q.bx - q.xy * q.by) / det, (q.xx * q.by - q.xy * q.bx) / det);
+
+        delta[i] = mul(correction, .1 / sqrt(1. + len2(correction) / 25.));
+    }
+
+    update_grid(g, delta);
+    rewind_work(mark);
 }

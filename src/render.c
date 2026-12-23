@@ -216,6 +216,89 @@ static bool intersects(const Sheet *s, Bounds b) {
     return outside == 0;
 }
 
+// Integrate light over the sampling footprint in quantized shadows.
+// Keep unexposed pixels at zero and taper to the original intensities
+// by the fourth grey level.
+static void shadow_detail(Image photo) {
+    Image power = image(photo.w, photo.h);
+
+    for (size_t i = 0; i < count_pixels(photo); i++)
+        power.p[i] = photo.p[i] * photo.p[i];
+
+    gaussian(power, power, .75, 0, false);
+
+    for (size_t i = 0; i < count_pixels(photo); i++) {
+        float v = photo.p[i];
+
+        if (v <= 0 || v >= 4.f)
+            continue;
+
+        float square = v * v, relative = square / 16.f;
+        float energy = fminf(16.f, power.p[i]);
+
+        photo.p[i] = sqrtf(square + (energy - square) * (1.f - relative * relative));
+    }
+
+    discard(power.p);
+}
+
+// Estimate how much of the surrounding negative is quantized to the first
+// two bits using the training grid. Do not amplify well-exposed fields when
+// just a small part of the window lies in deep shadow.
+static void recover_shadows(Image im, double pitch) {
+    void *mark = checkpoint();
+    int size = (int)lrint(PATCH / pitch);
+    int w = im.w / size, h = im.h / size;
+
+    if (w < 1 || h < 1)
+        return;
+
+    Image dark = image(w, h), valid = image(w, h);
+
+    for (int j = 0; j < h; j++)
+        for (int i = 0; i < w; i++) {
+            if (reserved(i, j))
+                continue;
+
+            int count = 0, low = 0;
+
+            for (int k = 0; k < size; k++) {
+                const float *row = at(im, i * size, j * size + k);
+
+                for (int u = 0; u < size; u++) {
+                    count += row[u] > 0;
+                    low += row[u] > 0 && row[u] < 4;
+                }
+            }
+
+            *at(dark, i, j) = (float)low;
+            *at(valid, i, j) = (float)count;
+        }
+
+    gaussian(valid, valid, 3.4, 0, true);
+    gaussian(dark, dark, 3.4, 0, true);
+
+    // Convert the mean number of quantized samples per profile to the
+    // probability of at least one hit under a Poisson model.
+    for (size_t i = 0; i < count_pixels(dark); i++)
+        dark.p[i] = -expm1f(-(float)size * dark.p[i] / fmaxf(1.f, valid.p[i]));
+
+    // The Anscombe transform stabilizes low photon counts. Preserve the
+    // scanner black level, missing pixels and the white endpoint.
+    const float zero = sqrtf(.375f);
+    const float scale = 254.f / (sqrtf(254.f + .375f) - zero);
+    Image tone = image(im.w, im.h);
+
+    for (size_t j = 0; j < count_pixels(im); j++) {
+        float v = im.p[j];
+
+        tone.p[j] = v <= 1.f ? v : 1.f + scale * (sqrtf(v - 1.f + .375f) - zero);
+    }
+
+    blend_levels(dark, im, im, im, tone);
+    rewind_work(mark);
+}
+
 Image render(const Frame *f, double pitch, bool training) {
     int w = (int)ceil(f->w / pitch), h = (int)ceil(f->h / pitch);
     Image out = image(w, h);
@@ -234,7 +317,7 @@ Image render(const Frame *f, double pitch, bool training) {
 
     for (int y = 0; y < h; y += BLOCK)
         for (int x = 0; x < w; x += BLOCK) {
-            if (atomic_load(&app.stop))
+            if (scan_stopped())
                 reject("stopped");
 
             int width = imin(w - x, BLOCK), height = imin(h - y, BLOCK);
@@ -328,6 +411,12 @@ Image render(const Frame *f, double pitch, bool training) {
         }
 
     rewind_work(start);
+    if (f->shadows && pitch <= 1.)
+        shadow_detail(out);
+
+    if (f->rugged && f->shadows && pitch <= 1.)
+        recover_shadows(out, pitch);
+
     if (!have)
         reject("no photograph in projected frame");
 

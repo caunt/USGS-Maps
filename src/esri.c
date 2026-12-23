@@ -126,7 +126,11 @@ static void blit(unsigned char *dst, int pitch, const unsigned char *pixels) {
 static long fetch(CURL *curl, Bytes *data, const char *url, unsigned char *gray) {
     curl_easy_setopt(curl, CURLOPT_URL, url);
 
-    for (int i = 0; i < 3 && !atomic_load(&app.stop); i++) {
+    enum { ATTEMPTS = 5 };
+
+    for (int i = 0; i < ATTEMPTS && !scan_stopped(); i++) {
+        // Reopen a failed connection, retaining normal reuse for subsequent tiles.
+        curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, i ? 1L : 0L);
         data->used = 0;
         CURLcode answer = curl_easy_perform(curl);
         long status = 0;
@@ -135,11 +139,14 @@ static long fetch(CURL *curl, Bytes *data, const char *url, unsigned char *gray)
         if (answer == CURLE_OK && (status == 404 || (status == 200 && decode(data, gray))))
             return status;
 
-        if (i < 2) {
+        if (status >= 400 && status < 500 && status != 408 && status != 429)
+            return 0;
+
+        if (i + 1 < ATTEMPTS) {
             curl_off_t after = 0;
 
             curl_easy_getinfo(curl, CURLINFO_RETRY_AFTER, &after);
-            if (after > 30)
+            if (after > 30 || scan_stopped())
                 return 0;
 
             sleep(after > 0 ? (unsigned)after : 1u << i);
@@ -244,7 +251,7 @@ static void *fill(void *arg) {
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &b);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "USGS-Maps/1");
 
-    while (!atomic_load(&m->failed) && !atomic_load(&app.stop)) {
+    while (!atomic_load(&m->failed) && !scan_stopped()) {
         int i = atomic_fetch_add(&m->next, 1);
 
         if (i >= m->count)
@@ -334,7 +341,7 @@ static void map_region(const Frame *f, Image dst, int left, int top, int w, int 
     if (serial)
         atomic_fetch_sub(&app.fetching, 1);
 
-    if (atomic_load(&app.stop) || atomic_load(&mosaic.failed))
+    if (scan_stopped() || atomic_load(&mosaic.failed))
         reject("incomplete reference imagery");
 
     int stride = mosaic.width * TILE_PX;

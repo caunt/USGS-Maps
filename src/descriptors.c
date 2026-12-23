@@ -303,96 +303,121 @@ Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held,
 
 // Different descriptors on the same image pair have identical patch support,
 // including when the order of the two images is reversed.
+enum { BATCH = 36 };
+
+typedef struct {
+    Costs cost;
+    Image target, film;
+    Descriptor mode;
+    float keep, add_weight;
+    DetailScores *details;
+} Batch;
+
+static void score_batch(int index, void *context) {
+    const Batch *batch = context;
+    Costs c = batch->cost;
+    Image film = batch->film, target = batch->target;
+    DetailScores *details = batch->details;
+    Descriptor mode = batch->mode;
+    float keep = batch->keep, add_weight = batch->add_weight;
+    int n = c.patch, reach = c.reach, edge = reach + 20, cols = c.w, rows = c.h;
+    int blocks = (cols + BATCH - 1) / BATCH;
+    int i = index % blocks * BATCH, j = index / blocks * BATCH;
+
+    if (scan_stopped())
+        reject("stopped");
+
+    int left = imax(0, i * n - edge), top = imax(0, j * n - edge);
+    int w = imin(film.w, (i + BATCH) * n + edge) - left, h = imin(film.h, (j + BATCH) * n + edge) - top;
+    int hits = 0, xy[BATCH * BATCH * 2], positions[BATCH * BATCH];
+
+    for (int y = j; y < imin(rows, j + BATCH); y++)
+        for (int x = i; x < imin(cols, i + BATCH); x++) {
+            int idx = y * cols + x;
+            Point p = c.origins[idx];
+            if (p.x < 0)
+                continue;
+
+            int u = (int)p.x - left + 2, v = (int)p.y - top + 2;
+            if (u < reach || v < reach || u + n - 4 + reach > w || v + n - 4 + reach > h)
+                reject("invalid patch support");
+
+            xy[2 * hits] = u;
+            xy[2 * hits + 1] = v;
+            positions[hits++] = idx;
+        }
+
+    if (!hits)
+        return;
+
+    void *mark = checkpoint();
+    Tile map = {at(target, left, top), target.w}, scan = {at(film, left, top), film.w};
+    Image a = describe(map, w, h, mode), b = describe(scan, w, h, mode);
+    float *values = scratch_array((size_t)BINS * hits, sizeof(float));
+
+    if (n == 24 && reach == 10)
+        correlate20(values, b.p, a.p, h, w, xy, hits);
+    else
+        correlation_fft(values, b.p, a.p, w, h, xy, hits, n - 4, SIDE / 2, 3);
+
+    float *reverse = NULL;
+
+    if (details) {
+        // Preserve the unblended precise scores for the two-way check.
+        reverse = scratch_array((size_t)BINS * hits, sizeof(float));
+        correlate20(reverse, a.p, b.p, h, w, xy, hits);
+    }
+
+    // Combine each tile while the new scores are still in cache.
+    for (int k = 0; k < hits; k++) {
+        size_t base = (size_t)positions[k] * BINS;
+        float *dst = c.values + base;
+        const float *src = values + (size_t)k * BINS;
+
+        if (details)
+            for (int u = 0; u < BINS; u++)
+                details->symmetric[base + u] = .5f * (src[u] + reverse[(k + 1) * BINS - 1 - u]);
+
+        if (keep == 0 && add_weight == 1)
+            memcpy(dst, src, BINS * sizeof(float));
+        else if (keep == add_weight) {
+            for (int u = 0; u < BINS; u++)
+                dst[u] = keep * (dst[u] + src[u]);
+        } else {
+            for (int u = 0; u < BINS; u++)
+                dst[u] = keep * dst[u] + add_weight * src[u];
+        }
+    }
+
+    if (details) {
+        discard(reverse);
+        emphasize(map, a, CORNER);
+        emphasize(scan, b, CORNER);
+        correlate20(values, b.p, a.p, h, w, xy, hits);
+
+        for (int k = 0; k < hits; k++)
+            memcpy(details->corners + (size_t)positions[k] * BINS, values + (size_t)k * BINS,
+                   BINS * sizeof(float));
+    }
+
+    rewind_work(mark);
+}
+
 void blend_scores(Costs c, Image target, Image film, Descriptor mode, float keep, float add_weight,
                   DetailScores *details) {
-    int n = c.patch, reach = c.reach, edge = reach + 20, cols = c.w, rows = c.h;
-    size_t total = area(cols, rows);
+    size_t total = area(c.w, c.h);
 
     if (details) {
         details->symmetric = temporary(total * BINS, sizeof(float));
         details->corners = temporary(total * BINS, sizeof(float));
     }
 
-    enum { BATCH = 36 };
+    // A patch belongs to one batch, including its reverse and corner
+    // measurements. Share the worker pool with the outer camera windows.
+    Batch work = {c, target, film, mode, keep, add_weight, details};
+    int nx = (c.w + BATCH - 1) / BATCH, ny = (c.h + BATCH - 1) / BATCH;
 
-    for (int j = 0; j < rows; j += BATCH)
-        for (int i = 0; i < cols; i += BATCH) {
-            if (atomic_load(&app.stop))
-                reject("stopped");
-
-            int left = imax(0, i * n - edge), top = imax(0, j * n - edge);
-            int w = imin(film.w, (i + BATCH) * n + edge) - left,
-                h = imin(film.h, (j + BATCH) * n + edge) - top;
-            int hits = 0, xy[BATCH * BATCH * 2], positions[BATCH * BATCH];
-
-            for (int y = j; y < imin(rows, j + BATCH); y++)
-                for (int x = i; x < imin(cols, i + BATCH); x++) {
-                    int idx = y * cols + x;
-                    Point p = c.origins[idx];
-                    if (p.x < 0)
-                        continue;
-
-                    int u = (int)p.x - left + 2, v = (int)p.y - top + 2;
-                    if (u < reach || v < reach || u + n - 4 + reach > w || v + n - 4 + reach > h)
-                        reject("invalid patch support");
-
-                    xy[2 * hits] = u;
-                    xy[2 * hits + 1] = v;
-                    positions[hits++] = idx;
-                }
-
-            if (!hits)
-                continue;
-
-            void *mark = checkpoint();
-            Tile map = {at(target, left, top), target.w}, scan = {at(film, left, top), film.w};
-            Image a = describe(map, w, h, mode), b = describe(scan, w, h, mode);
-            float *values = scratch_array((size_t)BINS * hits, sizeof(float));
-            if (n == 24 && reach == 10)
-                correlate20(values, b.p, a.p, h, w, xy, hits);
-            else
-                correlation_fft(values, b.p, a.p, w, h, xy, hits, n - 4, SIDE / 2, 3);
-
-            float *reverse = NULL;
-            if (details) {
-                // Preserve the unblended precise scores for the two-way check.
-                reverse = scratch_array((size_t)BINS * hits, sizeof(float));
-                correlate20(reverse, a.p, b.p, h, w, xy, hits);
-            }
-
-            // Combine each tile while the new scores are still in cache.
-            for (int k = 0; k < hits; k++) {
-                size_t base = (size_t)positions[k] * BINS;
-                float *dst = c.values + base;
-                const float *src = values + (size_t)k * BINS;
-                if (details)
-                    for (int u = 0; u < BINS; u++)
-                        details->symmetric[base + u] = .5f * (src[u] + reverse[(k + 1) * BINS - 1 - u]);
-
-                if (keep == 0 && add_weight == 1)
-                    memcpy(dst, src, BINS * sizeof(float));
-                else if (keep == add_weight) {
-                    for (int u = 0; u < BINS; u++)
-                        dst[u] = keep * (dst[u] + src[u]);
-                } else {
-                    for (int u = 0; u < BINS; u++)
-                        dst[u] = keep * dst[u] + add_weight * src[u];
-                }
-            }
-
-            if (details) {
-                discard(reverse);
-                emphasize(map, a, CORNER);
-                emphasize(scan, b, CORNER);
-                correlate20(values, b.p, a.p, h, w, xy, hits);
-
-                for (int k = 0; k < hits; k++)
-                    memcpy(details->corners + (size_t)positions[k] * BINS, values + (size_t)k * BINS,
-                           BINS * sizeof(float));
-            }
-
-            rewind_work(mark);
-        }
+    parallel_for(nx * ny, score_batch, &work);
 }
 
 Costs rescore(Costs grid, Image target, Image film, Descriptor mode) {

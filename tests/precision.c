@@ -122,7 +122,7 @@ Test(accuracy, enforces_both_precision_limits) {
 }
 
 static void shifted_image(void *unused) {
-    Image reference = image(720, 480), film = image(720, 480);
+    Image reference = image(1008, 480), film = image(1008, 480);
     unsigned seed = 9;
 
     for (size_t i = 0; i < count_pixels(reference); i++) {
@@ -168,7 +168,12 @@ static void shifted_image(void *unused) {
     cr_assert_lt(q[2], .3);
 
     DetailScores detail;
+
+    app.threads = 2;
+    app.active = 1;
     Costs held = measure(reference, film, 10, true, &detail);
+
+    app.threads = 1;
     Costs a = correlate(reference, film, 10, PRECISE, true, 10);
     Costs b = correlate(film, reference, 10, PRECISE, true, 10);
     Costs narrow = correlate(reference, film, 10, NARROW, true, 10);

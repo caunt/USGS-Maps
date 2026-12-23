@@ -33,11 +33,11 @@ typedef struct {
     Point origin;
     Bounds core, extent;
     bool panorama, sparse, narrow;
-    Image reference, detail;
+    Image reference, detail, road_evidence;
     struct FilmWindow **windows;
     Image *sheets;
     double *trust;
-    bool reduced, refine_drift, rugged;
+    bool reduced, refine_drift, rugged, shadows;
     Matches controls;
 } Frame;
 
@@ -82,6 +82,7 @@ typedef struct RoadTest RoadTest;
 bool attempt(void (*fn)(void *), void *context);
 _Noreturn void reject(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
+bool scan_stopped(void);
 void parallel_for(int n, void (*run)(int, void *), void *ctx);
 void *temporary(size_t count, size_t width);
 void *scratch_array(size_t count, size_t width);
@@ -147,6 +148,7 @@ Image elevation(const Frame *frame, int gap);
 Image read_sheet(const Sheet *s, Rect box, int w, int h);
 void join_sheets(Camera *camera);
 void locate(Frame *frame, Areas *areas);
+bool underexposed(Image film);
 bool needs_finer_reference(Image map);
 bool consistent_contours(Matches fine, Matches anchors);
 void start_window(Frame *f, bool first);
@@ -155,6 +157,7 @@ void refine(Frame *frame, Point *streets);
 void refine_exposure(Frame *frame, Point *delta);
 void refine_skew(Frame *frame, Point *delta);
 void refine_roads(Frame *frame, Point *delta);
+void refine_ridges(Frame *frame, Point *delta);
 
 void match_template(Image a, Image b, Image result, int channels);
 Matches patches(Image target, Image source, int stride, double support);
@@ -179,7 +182,9 @@ Matches shifts(Image film, Image target, const Costs *costs, double sigma, bool 
 Image optical_resolution(Image film, Image reference, Image *softness);
 void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *result, RoadData *roads);
 RoadData *roads(const Frame *frame);
-Point *road_motion(const Frame *frame, RoadData *roads, bool fine);
+Point *road_motion(Frame *frame, RoadData *roads, bool fine);
+void final_exposure(Frame *frame, Point *delta);
+void constrain_lines(Frame *frame, RoadData *roads, const Point *prior);
 bool check_streets(const RoadTest *test, Point center);
 void check_places(const Frame *frame, Map *map, const RoadTest *test, Scores *scores, int phase);
 void road_scores(RoadTest *test, Scores *s);
@@ -212,7 +217,7 @@ void align_overview(Frame *f);
 void model_bounds(Frame *f, Bounds box);
 Point aperture_origin(const Frame *f);
 
-int match_strip(Camera *c, Bounds box, double width, int factor, Image film, Image target, Point pad);
+int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Image target, Point pad);
 void find_strip(Frame *f, Bounds box, double full_width);
 Bounds film_extent(const Camera *c);
 

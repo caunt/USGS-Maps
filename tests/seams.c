@@ -88,7 +88,10 @@ static void sweep(void *arg) {
             }
     }
 
-    int n = match_strip(&c, box, box.right, 1, film, map, pt(PAD * 16, PAD * 16));
+    Frame frame = {.camera = c};
+    int n = match_strip(&frame, box, box.right, 1, film, map, pt(PAD * 16, PAD * 16));
+
+    c = frame.camera;
 
     cr_assert_geq(n, 4);
     cr_assert(c.flip);
@@ -357,4 +360,152 @@ Test(registration, repeated_windows_preserve_fractional_crops_and_camera_updates
     VSIUnlink(sheets[0].path);
     VSIUnlink(sheets[1].path);
     GDALDestroyDriverManager();
+}
+
+// At five metres per sample these ridges are ten metres apart.
+// Only the middle block is available for fitting.
+static Point ridge_shift(int column, double prior) {
+    enum { N = 288, SIDE_NODES = 14 };
+
+    Sheet sheet = {.w = N, .h = N, .clip = {0, 0, N, N}, .transform = identity()};
+    Image film = image(N, N);
+    Frame f = {.w = N / 2,
+               .h = N / 2,
+               .scale = {5, 5},
+               .detail = image(N, N),
+               .sheets = &film,
+               .camera = {.sheet = &sheet,
+                          .n = 1,
+                          .theta = .0001,
+                          .span = {36, 36},
+                          .bounds = {-.5, -.5, N - .5, N - .5},
+                          .camera = identity(),
+                          .grid = new_grid(SIDE_NODES, SIDE_NODES, pt(0, 0), GAP)}};
+
+    for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++) {
+            bool line = y > 10 && y < 85;
+            *at(film, x, y) = line && x == column + 2 ? 210 : 35;
+            *at(f.detail, x, y) = line && x == column ? 210 : 35;
+        }
+
+    Point d[SIDE_NODES * SIDE_NODES];
+
+    for (int i = 0; i < SIDE_NODES * SIDE_NODES; i++)
+        d[i] = pt(prior, 0);
+
+    refine_ridges(&f, d);
+    Point value = d[2 * SIDE_NODES + column / (2 * GAP)];
+
+    rewind_work(NULL);
+
+    return value;
+}
+
+Test(registration, only_corrects_ridges_when_the_training_measurements_agree) {
+    Point shift = ridge_shift(144, 10);
+
+    cr_assert_gt(shift.x, 0.);
+    cr_assert_leq(shift.x, 10.);
+    cr_assert_float_eq(shift.y, 0., .01, "motion %.5f %.5f", shift.x, shift.y);
+    cr_assert_eq(length(ridge_shift(144, -10)), 0.);
+    cr_assert_eq(length(ridge_shift(48, 10)), 0.);
+}
+
+Test(registration, one_direction_without_an_anchor_does_not_move_the_camera) {
+    cr_assert_eq(length(ridge_shift(144, 0)), 0.);
+    cr_assert_lt(length(ridge_shift(144, .1)), .1);
+}
+
+// At this spacing a map sample covers two sensor pixels on each axis.
+Test(registration, shadow_reconstruction_keeps_blank_and_exposed_regions) {
+    enum { W = 96, H = 48 };
+
+    Sheet sheet = {.w = W, .h = H, .clip = {0, 0, W, H}, .transform = identity()};
+    Image film = image(W, H);
+    Frame f = {.w = W / 2,
+               .h = H / 2,
+               .scale = {5, 5},
+               .sheets = &film,
+               .camera = {.sheet = &sheet,
+                          .n = 1,
+                          .theta = .0001,
+                          .span = {12, 6},
+                          .bounds = {-.5, -.5, W - .5, H - .5},
+                          .camera = identity()}};
+
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            *at(film, x, y) = x < 32 ? 0.f : x < 64 ? (x % 4 < 2 ? 1.f : 3.f) : 120.f;
+
+    f.shadows = true;
+    Image photo = render(&f, 1., false);
+
+    for (int y = 1; y < photo.h - 1; y++) {
+        cr_assert_eq(*at(photo, 6, y), 0.f);
+        cr_assert_gt(*at(photo, 22, y), 1.f);
+        cr_assert_lt(*at(photo, 22, y), 4.f);
+        cr_assert_float_eq(*at(photo, 41, y), 120.f, .001f);
+    }
+
+    rewind_work(NULL);
+}
+
+Test(registration, dark_exposure_requires_training_signal) {
+    Image photo = image(4 * PATCH, 2 * PATCH);
+
+    cr_assert_not(underexposed(photo));
+
+    for (int y = 0; y < PATCH; y++)
+        for (int x = 0; x < PATCH; x++)
+            *at(photo, x, y) = 2;
+
+    cr_assert_not(underexposed(photo));
+
+    for (int y = 0; y < PATCH; y++)
+        for (int x = 2 * PATCH; x < 3 * PATCH; x++)
+            *at(photo, x, y) = 2;
+
+    cr_assert(underexposed(photo));
+    rewind_work(NULL);
+}
+
+// Both cameras see the same reserved dark block. Only the second exposure
+// has evidence of quantized shadows outside the verification region.
+Test(registration, shadow_contrast_requires_local_training_evidence) {
+    enum { W = 288, H = 96 };
+
+    Sheet sheet = {.w = W, .h = H, .clip = {0, 0, W, H}, .transform = identity()};
+    Image film = image(W, H);
+    Frame f = {.w = W / 2,
+               .h = H / 2,
+               .scale = {5, 5},
+               .sheets = &film,
+               .shadows = true,
+               .rugged = true,
+               .camera = {.sheet = &sheet,
+                          .n = 1,
+                          .theta = .0001,
+                          .span = {36, 12},
+                          .bounds = {-.5, -.5, W - .5, H - .5},
+                          .camera = identity()}};
+
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            *at(film, x, y) = x < 48 ? 2.f : x < 96 ? 0.f : 180.f;
+
+    Image first = render(&f, 1., false);
+
+    cr_assert_float_eq(*at(first, 12, 10), 2., .001);
+
+    for (int y = 0; y < H; y++)
+        for (int x = 112; x < 174; x++)
+            *at(film, x, y) = 2.f;
+
+    Image second = render(&f, 1., false);
+
+    cr_assert_gt(*at(second, 12, 10), *at(first, 12, 10));
+    cr_assert_eq(*at(second, 38, 10), 0.f);
+    cr_assert_lt(*at(second, 12, 10), *at(second, 120, 10));
+    rewind_work(NULL);
 }

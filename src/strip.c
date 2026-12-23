@@ -280,7 +280,7 @@ typedef struct {
     bool guided;
     int *xs, *sizes;
 
-    Vote (*votes)[OPTIONS];
+    Vote (*votes)[2 * OPTIONS];
 } SectionFit;
 
 static void fit_section(int i, void *data) {
@@ -293,7 +293,7 @@ static void fit_section(int i, void *data) {
     int factor = job->factor, half = job->half, *xs = job->xs, *sizes = job->sizes;
     Point pad = job->pad;
 
-    Vote(*votes)[OPTIONS] = job->votes;
+    Vote(*votes)[2 * OPTIONS] = job->votes;
     if (atomic_load(&app.stop))
         reject("stopped");
 
@@ -319,7 +319,7 @@ static void fit_section(int i, void *data) {
         .radius = (2 * pad.x + (1. - (box.right - box.left) / width) * theta / sin(2 * theta) * xspan) /
                   DOWNSAMPLE};
 
-    sizes[i] = search_section(matcher, target, film, xs[i], half, votes[i], view);
+    sizes[i] += search_section(matcher, target, film, xs[i], half, votes[i] + sizes[i], view);
 
     if (matcher)
         close_matcher(matcher);
@@ -328,11 +328,10 @@ static void fit_section(int i, void *data) {
 }
 
 static int fit_strip(Camera *c, Bounds box, double width, int factor, Image film, Image target,
-                     Point pad, bool guided) {
+                     Point pad, bool guided, int sizes[SECTIONS], Vote votes[SECTIONS][2 * OPTIONS]) {
     double height = box.bottom - box.top, xspan = c->span.x * 4, yspan = c->span.y * 4;
     int half = (int)fmin(film.h * .39, film.w * .16);
-    int xs[SECTIONS], sizes[SECTIONS];
-    Vote votes[SECTIONS][OPTIONS] = {0};
+    int xs[SECTIONS];
     SectionFit job = {c, box, width, factor, half, film, target, pad, guided, xs, sizes, votes};
 
     parallel_for(SECTIONS, fit_section, &job);
@@ -436,11 +435,25 @@ static int fit_strip(Camera *c, Bounds box, double width, int factor, Image film
     return n;
 }
 
-int match_strip(Camera *c, Bounds box, double width, int factor, Image film, Image target, Point pad) {
-    int n = fit_strip(c, box, width, factor, film, target, pad, false);
+int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Image target, Point pad) {
+    Camera *c = &f->camera;
+    int sizes[SECTIONS] = {0};
+    Vote votes[SECTIONS][2 * OPTIONS];
+    int n = fit_strip(c, box, width, factor, film, target, pad, false, sizes, votes);
 
-    if (!n)
-        n = fit_strip(c, box, width, factor, film, target, pad, true);
+    // Refine a sparse but coherent pose with the camera's local scale.
+    // If no pose was found, discard the unrelated peaks and measure
+    // coverage from the guided search alone.
+    int initial = n;
+
+    if (2 * n < SECTIONS) {
+        if (!initial)
+            memset(sizes, 0, sizeof sizes);
+
+        n = fit_strip(c, box, width, factor, film, target, pad, true, sizes, votes);
+    }
+
+    f->sparse = 2 * (initial ? initial : n) < SECTIONS;
 
     if (!n)
         reject("inconsistent panorama landmarks");
@@ -459,9 +472,8 @@ void find_strip(Frame *f, Bounds box, double width) {
     discard(initial.p);
     Point pad = pt(ceil(.06 * xspan / 144) * 144, ceil(.9 * yspan / 144) * 144);
     Image target = strip_map(f, pad);
-    int n = match_strip(c, box, width, factor, film, target, pad);
+    int n = match_strip(f, box, width, factor, film, target, pad);
 
-    f->sparse = 2 * n < SECTIONS;
     log_line("%s panorama %d of %d sections", f->film->id, n, SECTIONS);
     rewind_work(mark);
 }

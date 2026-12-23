@@ -3,7 +3,7 @@
 
 typedef struct {
     int w, h, n, candidates;
-    bool narrow;
+    bool narrow, limit_curvature;
     double coefficients[22];
     Image heights;
     Point nadir;
@@ -43,6 +43,29 @@ static Point predict(const Sweep *s, Point p) {
     }
 
     return add(p, move);
+}
+
+static bool seed_pose(Sweep *s, Matches pairs, int step) {
+    if (pairs.n < 20)
+        return false;
+
+    bool *mask = temporary((size_t)pairs.n, sizeof(bool));
+    Matrix fit = identity();
+
+    if (robust_fit(pairs, AFFINE, 2 * step, 5000, &fit, mask) < 15)
+        return false;
+
+    Point mid = pt(.5 * s->w, .5 * s->h);
+    Point shift = sub(project(fit, mid), mid);
+
+    s->coefficients[0] = shift.x;
+    s->coefficients[1] = shift.y;
+    s->coefficients[2] = (fit.v[0] - 1) * mid.x;
+    s->coefficients[3] = fit.v[3] * mid.x;
+    s->coefficients[4] = fit.v[1] * mid.y;
+    s->coefficients[5] = (fit.v[4] - 1) * mid.y;
+
+    return true;
 }
 
 static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) {
@@ -94,28 +117,16 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
     if (pairs.n < 20)
         reject("too few independent strip landmarks");
 
-    if (initial) {
-        bool *mask = temporary((size_t)pairs.n, sizeof(bool));
-        Matrix fit = identity();
-
-        if (robust_fit(pairs, AFFINE, 2 * step, 5000, &fit, mask) < 15)
-            reject("inconsistent image landmarks");
-
-        Point mid = pt(.5 * s->w, .5 * s->h);
-        Point shift = sub(project(fit, mid), mid);
-
-        s->coefficients[0] = shift.x;
-        s->coefficients[1] = shift.y;
-        s->coefficients[2] = (fit.v[0] - 1) * mid.x;
-        s->coefficients[3] = fit.v[3] * mid.x;
-        s->coefficients[4] = fit.v[1] * mid.y;
-        s->coefficients[5] = (fit.v[4] - 1) * mid.y;
-    }
+    if (initial && !seed_pose(s, pairs, step))
+        reject("inconsistent image landmarks");
 
     // Sample overlap controls at the same density as this level. They
     // regularize the fit without contributing to landmark counts.
     int every = (step / 2) * (step / 2);
     int regularizers = (s->overlap.n + every - 1) / every, total = pairs.n + regularizers;
+    int bend = s->limit_curvature ? 5 : 0;
+
+    total += bend;
     bool rays = s->height_scale > 0 && s->n > 8;
     // The cross-track angle comes from the sweep. Along-track tilt is
     // unknown, so leave its constant height coefficient free.
@@ -125,7 +136,7 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
     double *x = temporary(total, sizeof(double)), *y = temporary(total, sizeof(double));
     double *weight = temporary(total, sizeof(double));
 
-    for (int i = 0; i < total; i++) {
+    for (int i = 0; i < pairs.n + regularizers; i++) {
         Match m = i < pairs.n ? pairs.a[i] : s->overlap.a[(i - pairs.n) * every];
         double basis[11];
 
@@ -140,6 +151,18 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
         }
 
         weight[i] = 1;
+    }
+
+    // Average squared curvature of the polynomial on [-1,1]^2. Penalize
+    // bending more on the coarse levels and leave translation and tilt free.
+    const double curvature[] = {4, 2, 4, 12, 4};
+
+    for (int j = 0; j < bend; j++) {
+        int i = pairs.n + regularizers + j;
+
+        across[i * horizontal + 3 + j] = 1;
+        along[i * vertical + 3 + j] = 1;
+        weight[i] = sqrt(curvature[j]) * step / 32.;
     }
 
     const double widths[] = {3, 1.5, 1, .75};
@@ -282,6 +305,9 @@ void coarse(Frame *f, Image film, Image target, bool first) {
         Sweep s = {.w = f->w, .h = f->h, .n = 8, .narrow = f->narrow, .heights = elevation(f, GAP)};
 
         if (f->rugged) {
+            // A dim or sparsely observed sweep can fit the wrong curvature
+            // outside the measured part of a window.
+            s.limit_curvature = f->sparse || f->shadows;
             s.nadir = sub(mul(project(inverse(c->camera), mul(c->span, .5)), 4), f->origin);
             s.height_scale = tan(c->theta) / (2 * c->span.x);
         }
@@ -295,6 +321,11 @@ void coarse(Frame *f, Image film, Image target, bool first) {
                     add_match(&s.overlap, p, add(p, m.d));
             }
         }
+
+        // Centre the next search on the projection fitted in the overlap.
+        // The new window still has to supply its own inliers at each scale.
+        if (s.height_scale > 0 && s.overlap.n)
+            seed_pose(&s, s.overlap, 16);
 
         // Filter the same training pixels once for all four scales.
         Texture map_texture = filter_texture(target, true), film_texture = filter_texture(film, true);
