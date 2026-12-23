@@ -340,7 +340,7 @@ static int fit_strip(Camera *c, Bounds box, double width, int factor, Image film
 
     parallel_for(SECTIONS, fit_section, &job);
     double theta = c->theta, best = 0, start = 0;
-    int n = 0, sign = 0, first = 0, last = 0;
+    int n = 0, sign = 0;
     double design[SECTIONS * 2], right[SECTIONS * 2], ratios[SECTIONS];
 
     for (int phase = 0; phase < 5; phase++) {
@@ -393,6 +393,20 @@ static int fit_strip(Camera *c, Bounds box, double width, int factor, Image film
                         if (score <= best)
                             continue;
 
+                        // A high contrast cluster on one end cannot establish
+                        // a pose. Rank only candidates that span the film.
+                        int support = 0, first = film.w, last = 0;
+
+                        for (int t = 0; t < SECTIONS; t++)
+                            if (picks[t] >= 0) {
+                                first = imin(first, xs[t]);
+                                last = xs[t];
+                                support++;
+                            }
+
+                        if (support < 4 || last - first <= film.w * .44)
+                            continue;
+
                         best = score;
                         start = left;
                         sign = u.sign;
@@ -401,10 +415,6 @@ static int fit_strip(Camera *c, Bounds box, double width, int factor, Image film
                         for (int t = 0; t < SECTIONS; t++)
                             if (picks[t] >= 0) {
                                 Vote win = votes[t][picks[t]];
-                                if (!n)
-                                    first = xs[t];
-
-                                last = xs[t];
                                 double nominal = across[t] * DOWNSAMPLE;
                                 design[n * 2] = sign < 0 ? xspan - nominal : nominal;
                                 design[n * 2 + 1] = 1;
@@ -418,7 +428,7 @@ static int fit_strip(Camera *c, Bounds box, double width, int factor, Image film
                     }
     }
 
-    if (n < 4 || last - first <= film.w * .44)
+    if (!n)
         return 0;
 
     double fit[4];

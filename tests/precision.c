@@ -512,14 +512,17 @@ Test(registration, recognizes_missing_patch_support_before_fitting) {
 }
 
 Test(terrain, requires_neighbouring_patches_before_moving_a_slope) {
-    Grid grid = new_grid(9, 9, pt(0, 0), GAP);
-    Matches ties = {0};
+    enum { DIM = 9 };
 
-    for (int y = 0; y < grid.h; y++)
-        for (int x = 0; x < grid.w; x++)
-            add_match(&ties, pt(x * GAP, y * GAP), pt(0, 0));
+    Grid grid = new_grid(DIM, DIM, pt(0, 0), GAP);
+    Match samples[DIM * DIM] = {0};
+    Matches ties = {.n = DIM * DIM, .a = samples};
 
-    int center = 4 * grid.w + 4;
+    for (int y = 0; y < DIM; y++)
+        for (int x = 0; x < DIM; x++)
+            samples[y * DIM + x].p = pt(x * GAP, y * GAP);
+
+    int center = DIM * DIM / 2;
 
     ties.a[center].d = pt(-12, 8);
     terrain_motion(&grid, ties, 2);
