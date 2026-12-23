@@ -37,7 +37,7 @@ typedef struct {
     struct FilmWindow **windows;
     Image *sheets;
     double *trust;
-    bool reduced, refine_drift;
+    bool reduced, refine_drift, rugged;
     Matches controls;
 } Frame;
 
@@ -99,6 +99,7 @@ int nearest(const Tree *tree, Point query, int n, Neighbour *out);
 Indices around(const Tree *tree, Point query, double radius);
 Grid new_grid(int w, int h, Point origin, double spacing);
 void check_shape(const Grid *g, bool local);
+void fit_grid(Grid *g, Point *offsets);
 void update_grid(Grid *g, const Point *delta);
 Point *smooth_motion(const Matches *matches, const Grid *grid, double radius);
 
@@ -231,6 +232,7 @@ bool *training_mask(const Costs *c);
 void smooth_coverage(Image source, Image dest, double sigma);
 
 void calibrate_sweep(Frame *f, Point *observed);
+bool uneven_terrain(Image heights, double angle);
 void coarse(Frame *f, Image film, Image target, bool first);
 void relief(Frame *f, Matches matches, float *scores, Point *motion);
 Matches local_pose(const Frame *f, Image target, Image film, Matrix *pose);

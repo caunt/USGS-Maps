@@ -6,6 +6,8 @@ typedef struct {
     bool narrow;
     double coefficients[22];
     Image heights;
+    Point nadir;
+    double height_scale;
     Matches overlap;
 } Sweep;
 
@@ -44,6 +46,28 @@ static Point predict(const Sweep *s, Point p) {
 }
 
 static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) {
+    if (step == (s->height_scale > 0 ? 8 : 2)) {
+        Image z = s->heights;
+        int n = z.w * z.h;
+        double *heights = temporary((size_t)n, sizeof(double));
+
+        for (int i = 0; i < n; i++)
+            heights[i] = z.p[i];
+
+        double middle = percentile(heights, n, .5);
+
+        for (int i = 0; i < n; i++)
+            z.p[i] = (float)((z.p[i] - middle) / 10);
+
+        s->n = 11;
+        // A ray at horizontal distance r from nadir moves r*dz/H on
+        // the image plane. Seed the terrain solve with that displacement.
+        s->coefficients[16] = (s->w * .5 - s->nadir.x) * s->height_scale;
+        s->coefficients[17] = (s->h * .5 - s->nadir.y) * s->height_scale;
+        s->coefficients[18] = s->w * .5 * s->height_scale;
+        s->coefficients[21] = s->h * .5 * s->height_scale;
+    }
+
     Matrix scale = resize_map(s->w, s->h, a.w, a.h), shrink = inverse(scale);
     Image aligned = image(a.w, a.h);
 
@@ -88,45 +112,33 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
         s->coefficients[5] = (fit.v[4] - 1) * mid.y;
     }
 
-    if (step == 2) {
-        Image z = s->heights;
-        int n = z.w * z.h;
-        double *heights = temporary((size_t)n, sizeof(double));
-
-        for (int i = 0; i < n; i++)
-            heights[i] = z.p[i];
-
-        double middle = percentile(heights, n, .5);
-
-        for (int i = 0; i < n; i++)
-            z.p[i] = (float)((z.p[i] - middle) / 10);
-
-        s->n = 11;
-    }
-
     // Sample overlap controls at the same density as this level. They
     // regularize the fit without contributing to landmark counts.
     int every = (step / 2) * (step / 2);
     int regularizers = (s->overlap.n + every - 1) / every, total = pairs.n + regularizers;
-    double *basis = temporary(area(total, s->n), sizeof(double)),
-           *rhs = temporary(area(total, 2), sizeof(double));
+    bool rays = s->height_scale > 0 && s->n > 8;
+    // The cross-track angle comes from the sweep. Along-track tilt is
+    // unknown, so leave its constant height coefficient free.
+    int horizontal = rays ? 8 : s->n, vertical = rays ? 9 : s->n;
+    double *across = temporary(area(total, horizontal), sizeof(double));
+    double *along = temporary(area(total, vertical), sizeof(double));
+    double *x = temporary(total, sizeof(double)), *y = temporary(total, sizeof(double));
     double *weight = temporary(total, sizeof(double));
 
-    for (int i = 0; i < pairs.n; i++) {
-        Match m = pairs.a[i];
+    for (int i = 0; i < total; i++) {
+        Match m = i < pairs.n ? pairs.a[i] : s->overlap.a[(i - pairs.n) * every];
+        double basis[11];
 
-        terms(s, m.p, basis + i * s->n);
-        rhs[i * 2] = m.d.x - m.p.x;
-        rhs[i * 2 + 1] = m.d.y - m.p.y;
-    }
+        terms(s, m.p, basis);
+        memcpy(across + i * horizontal, basis, horizontal * sizeof(double));
+        memcpy(along + i * vertical, basis, vertical * sizeof(double));
+        x[i] = m.d.x - m.p.x;
+        y[i] = m.d.y - m.p.y;
+        if (rays) {
+            x[i] -= basis[8] * s->coefficients[16] + basis[9] * s->coefficients[18];
+            y[i] -= basis[10] * s->coefficients[21];
+        }
 
-    for (int r = 0; r < regularizers; r++) {
-        int i = pairs.n + r;
-        Match m = s->overlap.a[r * every];
-
-        terms(s, m.p, basis + i * s->n);
-        rhs[2 * i] = m.d.x - m.p.x;
-        rhs[2 * i + 1] = m.d.y - m.p.y;
         weight[i] = 1;
     }
 
@@ -141,7 +153,16 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
             weight[i] = 1 / (1 + len2(d) / (width * width));
         }
 
-        fit_linear(basis, rhs, weight, total, s->n, 2, s->coefficients);
+        double x_fit[11], y_fit[11];
+
+        fit_linear(across, x, weight, total, horizontal, 1, x_fit);
+        fit_linear(along, y, weight, total, vertical, 1, y_fit);
+
+        for (int i = 0; i < horizontal; i++)
+            s->coefficients[2 * i] = x_fit[i];
+
+        for (int i = 0; i < vertical; i++)
+            s->coefficients[2 * i + 1] = y_fit[i];
     }
 
     double left = INFINITY, right = -INFINITY;
@@ -228,6 +249,28 @@ void calibrate_sweep(Frame *f, Point *observed) {
     }
 }
 
+// The last camera pass resolves 20 m. Model relief from the first
+// refinement if local height variation moves features by more than a
+// sample at the edge of the sweep. Broad slopes are part of the planar fit.
+bool uneven_terrain(Image heights, double angle) {
+    void *mark = checkpoint();
+    Image mean = image(heights.w, heights.h);
+
+    gaussian(heights, mean, 6., 0, false);
+    double sum = 0;
+    size_t n = count_pixels(heights);
+
+    for (size_t i = 0; i < n; i++) {
+        double dz = heights.p[i] - mean.p[i];
+
+        sum += dz * dz;
+    }
+
+    rewind_work(mark);
+
+    return sqrt(sum / (double)n) * tan(angle) > 20.;
+}
+
 void coarse(Frame *f, Image film, Image target, bool first) {
     Camera *c = &f->camera;
     Grid g = c->grid;
@@ -237,6 +280,11 @@ void coarse(Frame *f, Image film, Image target, bool first) {
 
     if (f->panorama) {
         Sweep s = {.w = f->w, .h = f->h, .n = 8, .narrow = f->narrow, .heights = elevation(f, GAP)};
+
+        if (f->rugged) {
+            s.nadir = sub(mul(project(inverse(c->camera), mul(c->span, .5)), 4), f->origin);
+            s.height_scale = tan(c->theta) / (2 * c->span.x);
+        }
 
         if (f->sparse && !first) {
             for (int i = 0; i < f->controls.n; i++) {

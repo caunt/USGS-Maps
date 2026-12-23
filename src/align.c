@@ -130,6 +130,14 @@ static void fit_part(int i, void *data) {
 }
 
 static Frame *fit_all(Frame *f, int *count, double *weights) {
+    // Use one terrain model across all overlapping windows.
+    if (f->panorama && !f->narrow) {
+        Image heights = elevation(f, PATCH);
+
+        f->rugged = uneven_terrain(heights, f->camera.theta);
+        discard(heights.p);
+    }
+
     bool whole =
         f->panorama && !f->sparse && imax(f->w, f->h) < 11000 && area(f->w, f->h) <= WINDOW * WINDOW;
     int nx, ny;
@@ -236,7 +244,7 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
         f->camera.grid.v[i] = mul(f->camera.grid.v[i], 1 / weights[i]);
     }
 
-    check_shape(&f->camera.grid, true);
+    fit_grid(&f->camera.grid, f->camera.grid.v);
 
     return parts;
 }
@@ -352,7 +360,7 @@ static void solve(void *arg) {
     if (f.panorama && f.camera.camera.v[1] != 0)
         apply(&f, parts, count, weights, NULL, refine_skew);
 
-    if (f.refine_drift)
+    if (f.refine_drift || (f.rugged && parts[0].detail.p))
         apply(&f, parts, count, weights, NULL, refine_exposure);
 
     // A second measurement of the native road ridge requires at least

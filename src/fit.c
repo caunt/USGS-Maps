@@ -447,6 +447,11 @@ void refine_skew(Frame *f, Point *delta) {
 
             double influence = f->narrow ? 1. : len2(d) / (len2(d) + variance);
 
+            // Without consistent contours, damp tilt estimates smaller than
+            // one pixel of the fine reference.
+            if (f->rugged && !f->refine_drift)
+                influence *= len2(d) / (len2(d) + 25.);
+
             delta[k] = bound(mul(d, influence), 7.);
         }
     }
@@ -455,9 +460,10 @@ void refine_skew(Frame *f, Point *delta) {
 }
 
 // Measure remaining drift on training blocks after the road and tilt fits.
-// A half step limits feedback and sensor quantization damps small shifts.
+// Avoid applying the full motion twice where fine contours already
+// corrected the camera.
 void refine_exposure(Frame *f, Point *delta) {
-    if (!f->refine_drift)
+    if (!f->refine_drift && (!f->rugged || !f->detail.p))
         return;
 
     void *mark = checkpoint();
@@ -478,7 +484,7 @@ void refine_exposure(Frame *f, Point *delta) {
         Point d = mul(motion[i], 10.);
         double gain = len2(d) / (len2(d) + variance);
 
-        delta[i] = mul(bound(d, 7.), .5 * gain);
+        delta[i] = mul(bound(d, 7.), (f->refine_drift ? .5 : 1.) * gain);
     }
 
     rewind_work(mark);

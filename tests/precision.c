@@ -205,6 +205,47 @@ Test(camera, rejects_excessive_stretch) {
     cr_assert_not(attempt(unsafe_mesh, NULL));
 }
 
+static void blend_camera(void *unused) {
+    Grid g = new_grid(5, 3, pt(0, 0), GAP);
+
+    for (int i = 0; i < g.w * g.h; i++)
+        g.v[i] = pt(i % g.w < 2 ? 0 : 3, 1);
+
+    fit_grid(&g, g.v);
+
+    cr_assert_float_eq(g.v[0].x, 0., 1e-9);
+    cr_assert_float_eq(g.v[4].x, 3., 1e-9);
+    cr_assert_float_eq(g.v[1].x + g.v[2].x, 3., 1e-9);
+    cr_assert_lt(g.v[2].x - g.v[1].x, .2 * GAP);
+
+    for (int i = 0; i < g.w * g.h; i++)
+        cr_assert_float_eq(g.v[i].y, 1., 1e-9);
+}
+
+Test(camera, balances_overlap_without_moving_distant_samples) {
+    cr_assert(attempt(blend_camera, NULL));
+}
+
+static void terrain_variation(void *unused) {
+    Image heights = image(96, 96);
+
+    for (size_t i = 0; i < count_pixels(heights); i++)
+        heights.p[i] = 1400;
+
+    cr_assert_not(uneven_terrain(heights, .6));
+
+    for (int y = 0; y < heights.h; y++)
+        for (int x = 0; x < heights.w; x++)
+            *at(heights, x, y) += 100.f * (float)cos(x * M_PI / 8.);
+
+    cr_assert(uneven_terrain(heights, .6));
+    cr_assert_not(uneven_terrain(heights, .1));
+}
+
+Test(camera, relief_depends_on_viewing_angle_and_local_height_changes) {
+    cr_assert(attempt(terrain_variation, NULL));
+}
+
 Test(correlation, parallel_batches_match_the_serial_output) {
     enum { SIZE = 64, COUNT = 153 };
 

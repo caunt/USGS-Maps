@@ -296,20 +296,18 @@ static void envelope(Point *g, int w, int h, double slope) {
     }
 }
 
-void update_grid(Grid *g, const Point *d) {
+// A blend of valid overlapping grids can still stretch where their weights
+// change. Fit the same bounded displacement field to the combined samples.
+void fit_grid(Grid *g, Point *up) {
     size_t n = area(g->w, g->h);
-    Point *up = temporary(n, sizeof(Point)), *down = temporary(n, sizeof(Point));
+    Point *down = temporary(n, sizeof(Point));
 
-    for (int y = 0; y < g->h; y++)
-        for (int x = 0; x < g->w; x++) {
-            int i = y * g->w + x;
-            Point p = add(g->origin, pt(g->gap * x, g->gap * y));
-            up[i] = add(d[i], sample_grid(g, add(p, d[i])));
-            if (!isfinite(up[i].x) || !isfinite(up[i].y))
-                reject("invalid displacement");
+    for (size_t i = 0; i < n; i++) {
+        if (!isfinite(up[i].x) || !isfinite(up[i].y))
+            reject("invalid displacement");
 
-            down[i] = mul(up[i], -1);
-        }
+        down[i] = mul(up[i], -1);
+    }
 
     envelope(up, g->w, g->h, g->gap * .198);
     envelope(down, g->w, g->h, g->gap * .198);
@@ -317,9 +315,23 @@ void update_grid(Grid *g, const Point *d) {
     for (size_t i = 0; i < n; i++)
         g->v[i] = mul(sub(up[i], down[i]), .5);
 
-    discard(up);
     discard(down);
     check_shape(g, true);
+}
+
+void update_grid(Grid *g, const Point *d) {
+    Point *up = temporary(area(g->w, g->h), sizeof(Point));
+
+    for (int y = 0; y < g->h; y++)
+        for (int x = 0; x < g->w; x++) {
+            int i = y * g->w + x;
+            Point p = add(g->origin, pt(g->gap * x, g->gap * y));
+
+            up[i] = add(d[i], sample_grid(g, add(p, d[i])));
+        }
+
+    fit_grid(g, up);
+    discard(up);
 }
 
 Point *smooth_motion(const Matches *matches, const Grid *grid, double radius) {
