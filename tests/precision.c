@@ -35,6 +35,32 @@ Test(camera, inverse_projection) {
     cr_assert_lt(length(sub(lonlat(mercator(a)), a)), 1e-8);
 }
 
+Test(reference, parent_tiles_retain_pixel_centres_across_the_four_quadrants) {
+    enum { W = 256 };
+
+    unsigned char *src = temporary(W * W, 1), *dst = temporary(W * W, 1);
+
+    for (int y = 0; y < W; y++)
+        for (int x = 0; x < W; x++)
+            src[y * W + x] = (unsigned char)(x / 2 + y / 2);
+
+    for (int j = 0; j < 2; j++)
+        for (int i = 0; i < 2; i++) {
+            tile_quadrant(src, 2 + i, 4 + j, dst);
+
+            for (int y = 0; y < W; y += 17)
+                for (int x = 0; x < W; x += 17) {
+                    double u = clamp((W * i + x + .5) * .5 - .5, 0, W - 1);
+                    double v = clamp((W * j + y + .5) * .5 - .5, 0, W - 1);
+                    double a = floor(u / 2.) + fmax(0., fmod(u, 2.) - 1.);
+                    double b = floor(v / 2.) + fmax(0., fmod(v, 2.) - 1.);
+                    cr_assert_eq(dst[y * W + x], (int)floor(a + b + .5));
+                }
+        }
+
+    rewind_work(NULL);
+}
+
 Test(camera, follows_measured_shear_across_a_wide_view) {
     Matrix true_pose = {{1.018, .008, -12, .004, .991, 7, 0, 0, 1}}, estimate_pose = identity();
 

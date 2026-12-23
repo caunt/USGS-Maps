@@ -1,6 +1,6 @@
 # USGS Maps
 
-One C executable aligns declassified satellite photographs with Esri World Imagery over Ukraine and serves a Leaflet map. Where Esri returns HTTP 404, the aligner requests the same tile from [EOX Sentinel-2 Cloudless](https://maps.eox.at/). The mosaic contains modified Copernicus Sentinel data from 2025 and is available under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+One C executable aligns declassified satellite photographs with Esri World Imagery over Ukraine and serves a Leaflet map. If an Esri tile is unavailable, the aligner requests the same tile from [EOX Sentinel-2 Cloudless](https://maps.eox.at/). If Esri reported a missing tile and Sentinel is also unavailable, the aligner uses the corresponding quadrant of the Esri image one zoom level up. Missing coverage still stops the scan. The EOX mosaic contains modified Copernicus Sentinel data from 2025 and is available under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
 
 The aligner uses sea level only when the [global Copernicus elevation dataset](https://copernicus-dem-30m.s3.amazonaws.com/readme.html) confirms that a tile covers only ocean. Missing land elevations still stop the alignment.
 

@@ -30,8 +30,7 @@ static void init_cache(void) {
         pthread_mutex_init(&cache[i].lock, NULL);
 }
 
-static pthread_mutex_t sentinel[] = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
-                                     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER};
+static pthread_mutex_t sentinel = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct {
     struct jpeg_error_mgr base;
@@ -140,20 +139,41 @@ static long fetch(CURL *curl, Bytes *data, const char *url, unsigned char *gray)
             return status;
 
         if (status >= 400 && status < 500 && status != 408 && status != 429)
-            return 0;
+            return status;
 
-        if (i + 1 < ATTEMPTS) {
-            curl_off_t after = 0;
+        curl_off_t after = 0;
 
-            curl_easy_getinfo(curl, CURLINFO_RETRY_AFTER, &after);
-            if (after > 30 || scan_stopped())
-                return 0;
+        curl_easy_getinfo(curl, CURLINFO_RETRY_AFTER, &after);
+        if (i + 1 == ATTEMPTS || after > 30 || scan_stopped()) {
+            if (answer != CURLE_OK)
+                return -(long)answer;
 
-            sleep(after > 0 ? (unsigned)after : 1u << i);
+            return status == 200 ? 0 : status;
         }
+
+        sleep(after > 0 ? (unsigned)after : 1u << i);
     }
 
     return 0;
+}
+
+// A child pixel centre is at (i + .5) / 2 - .5 in its parent quadrant.
+// Keep the quarter-pixel phase at the boundary between sibling tiles.
+void tile_quadrant(const unsigned char *parent, int x, int y, unsigned char *out) {
+    for (int j = 0; j < TILE_PX; j++) {
+        int v = imax(0, imin(4 * (TILE_PX - 1), 2 * ((y & 1) * TILE_PX + j) - 1));
+        const unsigned char *top = parent + (v / 4) * TILE_PX;
+        const unsigned char *bottom = parent + imin(v / 4 + 1, TILE_PX - 1) * TILE_PX;
+
+        for (int i = 0; i < TILE_PX; i++) {
+            int u = imax(0, imin(4 * (TILE_PX - 1), 2 * ((x & 1) * TILE_PX + i) - 1));
+            int a = u / 4, b = imin(a + 1, TILE_PX - 1);
+            int first = top[a] * (4 - u % 4) + top[b] * (u % 4);
+            int last = bottom[a] * (4 - u % 4) + bottom[b] * (u % 4);
+
+            out[j * TILE_PX + i] = (unsigned char)((first * (4 - v % 4) + last * (v % 4) + 8) / 16);
+        }
+    }
 }
 
 static bool tile(CURL *curl, Bytes *data, int z, int x, int y, unsigned char *dst, int pitch) {
@@ -180,22 +200,36 @@ static bool tile(CURL *curl, Bytes *data, int z, int x, int y, unsigned char *ds
 
     snprintf(url, sizeof url, ESRI "%d/%d/%d?blankTile=false", z, y, x);
     unsigned char *gray = allocate(TILE_PX, TILE_PX);
-    long status = fetch(curl, data, url, gray);
+    long primary = fetch(curl, data, url, gray), alternate = 0, parent = 0;
 
-    if (status == 404) {
+    if (primary != 200 && !scan_stopped()) {
         snprintf(url, sizeof url,
                  "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/%d/%d/%d.jpg", z,
                  y, x);
-        // Bound fallback traffic when many workers reach the coast together.
-        pthread_mutex_t *slot = sentinel + (size_t)x % (sizeof sentinel / sizeof *sentinel);
-
-        pthread_mutex_lock(slot);
-        status = fetch(curl, data, url, gray);
-        pthread_mutex_unlock(slot);
+        // Avoid bursts of concurrent requests along an entire coastline.
+        pthread_mutex_lock(&sentinel);
+        alternate = fetch(curl, data, url, gray);
+        pthread_mutex_unlock(&sentinel);
     }
 
-    if (status != 200) {
-        log_line("Unavailable reference tile %d/%d/%d", z, y, x);
+    // Some ocean tiles stop one zoom level earlier. Only use an actual
+    // parent image after a confirmed missing child and no same-level source.
+    if (primary == 404 && alternate != 200 && z > 0 && !scan_stopped()) {
+        snprintf(url, sizeof url, ESRI "%d/%d/%d?blankTile=false", z - 1, y / 2, x / 2);
+        unsigned char *pixels = allocate(TILE_PX, TILE_PX);
+
+        parent = fetch(curl, data, url, pixels);
+        if (parent == 200)
+            tile_quadrant(pixels, x, y, gray);
+
+        free(pixels);
+    }
+
+    if (primary != 200 && alternate != 200 && parent != 200) {
+        if (!scan_stopped())
+            log_line("Unavailable reference tile %d/%d/%d (Esri %ld, Sentinel %ld, parent %ld)", z, y, x,
+                     primary, alternate, parent);
+
         free(gray);
         pthread_mutex_unlock(&group->lock);
 

@@ -141,6 +141,7 @@ void box_filter(Image a, Image dst, int size);
 void normal_filter(double *out, const double *src, int n, double sigma);
 Image warp_image(Image source, Matrix map, int w, int h);
 Image esri(const Frame *frame, double pitch);
+void tile_quadrant(const unsigned char *parent, int x, int y, unsigned char *out);
 void match_aperture(Image map, double ratio);
 void free_windows(struct FilmWindow *window);
 Image render(const Frame *frame, double pitch, bool training);
