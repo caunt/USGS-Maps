@@ -181,7 +181,10 @@ static void sweep(void *arg) {
     c = frame.camera;
 
     cr_assert_geq(n, 4);
-    cr_assert_eq(frame.guided, 2 * n < 15);
+    // The centre gap needs guidance to recover a majority of sections.
+    // It must keep its overlap constraints even after that recovery.
+    cr_assert_eq(frame.guided, pattern == GAP_IN_CENTER);
+    cr_assert_geq(2 * n, 15);
     cr_assert(c.flip);
     cr_assert_gt(frame.anchor.x, 0.);
     cr_assert_lt(frame.anchor.x, M * 16.);
