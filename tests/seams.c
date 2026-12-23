@@ -248,6 +248,29 @@ Test(registration, finds_the_main_exposure_beyond_a_detached_wedge) {
     discard(a.p);
 }
 
+Test(registration, distinguishes_detached_print_from_faint_photographic_detail) {
+    Image scan = image(1024, 200);
+
+    for (int y = 0; y < scan.h; y++)
+        for (int x = 0; x < scan.w; x++) {
+            if (x >= 160)
+                *at(scan, x, y) = (float)(65 + (x + y) % 80);
+            else if (x >= 55 && x < 156 && y >= 134 && y < 171)
+                *at(scan, x, y) = (y == 134 || y == 170) ? 128.f : 255.f;
+        }
+
+    cr_assert_eq(blank_margin(scan, false), 158);
+    cr_assert_eq(blank_margin(scan, true), 0);
+
+    // The same outline containing real, low-level texture stays intact.
+    for (int y = 135; y < 170; y++)
+        for (int x = 55; x < 156; x++)
+            *at(scan, x, y) = (float)(11 + (x + y) % 9);
+
+    cr_assert_eq(blank_margin(scan, false), 0);
+    rewind_work(NULL);
+}
+
 static void crossing_roads(bool dark) {
     enum { N = 1440, COUNT = 64 };
 

@@ -3,11 +3,11 @@
 // A scanner may continue long past the end of the exposure. Require a
 // straight transition over almost the full sheet height and a uniformly
 // black margin. Retain two preview columns outside the first image pixels.
-static int edge_width(Image im, bool right, int start) {
+static int edge_width(Image im, bool right, int start, int gap) {
     double *edges = temporary((size_t)im.h, sizeof(double));
 
     for (int y = 0; y < im.h; y++) {
-        int x = start;
+        int x = gap;
 
         while (x < im.w && *at(im, right ? im.w - 1 - x : x, y) < 10)
             x++;
@@ -18,14 +18,15 @@ static int edge_width(Image im, bool right, int start) {
     int lo = (int)floor(percentile(edges, im.h, .05)), hi = (int)ceil(percentile(edges, im.h, .95));
 
     discard(edges);
-    if (lo - start < imax(5, im.w / 100) || hi >= im.w - 1 || hi - lo > imax(3, im.w / 100))
+    if (lo - start < imax(5, im.w / 100) || lo <= gap + 2 || hi >= im.w - 1 ||
+        hi - lo > imax(3, im.w / 100))
         return 0;
 
     int width = lo - 2;
     size_t light = 0;
 
     for (int y = 0; y < im.h; y++)
-        for (int i = start; i < width; i++)
+        for (int i = gap; i < width; i++)
             light += *at(im, right ? im.w - 1 - i : i, y) > 5;
 
     int into = imin(im.w - 1, hi + 2), lit = 0;
@@ -33,11 +34,47 @@ static int edge_width(Image im, bool right, int start) {
     for (int y = 0; y < im.h; y++)
         lit += *at(im, right ? im.w - 1 - into : into, y) > 10;
 
-    return light * 200 <= area(width - start, im.h) && lit * 5 >= im.h * 4 ? width : 0;
+    return light * 200 <= area(width - gap, im.h) && lit * 5 >= im.h * 4 ? width : 0;
+}
+
+// A printed label is black and white, with intermediate greys confined
+// to the boundaries of the glyphs. Reject continuous tones, even faint
+// ones, and require black background in the majority of every column.
+static bool printer_ink(Image im, bool right, int end) {
+    size_t white = 0, grey = 0;
+
+    for (int x = 0; x < end; x++) {
+        int i = right ? im.w - 1 - x : x, dark = 0;
+
+        for (int y = 0; y < im.h; y++) {
+            float v = *at(im, i, y);
+
+            if (v <= 5) {
+                dark++;
+            } else if (v >= 250)
+                white++;
+            else {
+                float low = v, high = v;
+
+                for (int j = imax(0, y - 1); j <= imin(im.h - 1, y + 1); j++)
+                    for (int u = imax(0, i - 1); u <= imin(im.w - 1, i + 1); u++) {
+                        low = fminf(low, *at(im, u, j));
+                        high = fmaxf(high, *at(im, u, j));
+                    }
+
+                grey += low > 5 || high < 250;
+            }
+        }
+
+        if (dark * 2 <= im.h)
+            return false;
+    }
+
+    return white >= (size_t)im.h && grey * 200 <= area(end, im.h);
 }
 
 int blank_margin(Image im, bool right) {
-    int width = edge_width(im, right, 0);
+    int width = edge_width(im, right, 0, 0);
 
     // A calibration wedge may have a straight edge of its own. Follow
     // the photograph out from the center to the nearest verified gutter.
@@ -53,7 +90,9 @@ int blank_margin(Image im, bool right) {
             continue;
 
         if (first && i - first >= imax(5, im.w / 100))
-            width = imax(width, edge_width(im, right, first));
+            width = imax(width, edge_width(im, right, first, first));
+        else if (first && i - first > 2 && i >= imax(5, im.w / 100) && printer_ink(im, right, first))
+            width = imax(width, edge_width(im, right, 0, first));
 
         first = i + 1;
     }
