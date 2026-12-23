@@ -53,11 +53,17 @@ static void measure_lines(Readings r, Line *lines, Point *centers, Point origin,
         float raw[LANE];
         int best = 0;
 
-        for (int k = 0; k < LANE; k++) {
-            raw[k] = fmaxf(0, profile[k] - .1f);
-            if (profile[k] > profile[best])
+        // Asphalt and pale tracks can have opposite contrast. Use the
+        // dominant sign for the entire transect so the flanks of one
+        // strong line do not cast votes for two additional roads.
+        for (int k = 1; k < LANE; k++)
+            if (fabsf(profile[k]) > fabsf(profile[best]))
                 best = k;
-        }
+
+        float sign = copysignf(1.f, profile[best]);
+
+        for (int k = 0; k < LANE; k++)
+            raw[k] = fmaxf(0, sign * profile[k] - .1f);
 
         filter_rows(raw, v->score, 1, LANE, ROAD_SIGMA / .5);
         v->peak = (best - LANE / 2) * .5;

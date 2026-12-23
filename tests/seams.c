@@ -248,7 +248,7 @@ Test(registration, finds_the_main_exposure_beyond_a_detached_wedge) {
     discard(a.p);
 }
 
-Test(registration, native_correction_requires_independent_directions) {
+static void crossing_roads(bool dark) {
     enum { N = 1440, COUNT = 64 };
 
     GDALAllRegister();
@@ -262,7 +262,7 @@ Test(registration, native_correction_requires_independent_directions) {
     // Two perpendicular ridges, shifted two metres along each axis.
     for (int y = 0; y < N; y++) {
         for (int x = 0; x < N; x++)
-            row[x] = abs(x - 727) <= 2 || abs(y - 243) <= 2 ? 210 : 40;
+            row[x] = (abs(x - 727) <= 2 || abs(y - 243) <= 2) != dark ? 210 : 40;
 
         cr_assert_eq(
             GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Write, 0, y, N, 1, row, N, 1, GDT_Byte, 0, 0),
@@ -325,6 +325,14 @@ Test(registration, native_correction_requires_independent_directions) {
     rewind_work(NULL);
     VSIUnlink(sheet.path);
     GDALDestroyDriverManager();
+}
+
+Test(registration, native_correction_requires_independent_directions) {
+    crossing_roads(false);
+}
+
+Test(registration, native_correction_measures_dark_roads_on_light_ground) {
+    crossing_roads(true);
 }
 
 Test(registration, coarse_training_keeps_the_verification_grid_separate) {
