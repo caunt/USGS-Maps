@@ -150,6 +150,7 @@ void join_sheets(Camera *camera);
 void locate(Frame *frame, Areas *areas);
 bool underexposed(Image film);
 bool needs_finer_reference(Image map);
+int training_step(const Frame *f);
 bool consistent_contours(Matches fine, Matches anchors);
 void start_window(Frame *f, bool first);
 void fit_window(Frame *frame, bool first);

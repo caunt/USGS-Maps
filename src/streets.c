@@ -14,11 +14,12 @@ static void sections(RoadData *data, Point *line, int count, int64_t key) {
     if (total >= 62) {
         double span = fmin(100, total - 4);
         int n = 1 + (int)((total - span) / 115.);
+        // Consecutive sections never overlap. Walk the way just once.
+        int k = 1;
 
         for (int j = 0; j < n; j++) {
             Section s = {.key = key};
             double start = n > 1 ? (total - span) * j / (n - 1) : (total - span) / 2;
-            int k = 1;
 
             for (int i = 0; i < SLICES; i++) {
                 double pos = start + span * i / (SLICES - 1);
@@ -75,13 +76,16 @@ RoadData *roads(const Frame *f) {
     if (!db)
         reject("missing road reference");
 
+    // Sort only the selected integer IDs and read the larger geometries in
+    // key order. The index and temporary sort belong to this connection.
+    sqlite3_exec(db, "PRAGMA temp_store=MEMORY", NULL, NULL, NULL);
     RoadData *data = temporary(1, sizeof(RoadData));
     GEOSContextHandle_t geo = GEOS_init_r();
     sqlite3_stmt *s = NULL;
     int rc = sqlite3_prepare_v2(
         db,
-        "SELECT t.id,t.geom FROM coords c JOIN ways t ON t.id=c.id "
-        "WHERE t.kind=1 AND c.xmax>=? AND c.xmin<=? AND c.ymax>=? AND c.ymin<=? ORDER BY t.id",
+        "SELECT id,geom FROM ways WHERE kind=1 AND id IN "
+        "(SELECT id FROM coords WHERE xmax>=? AND xmin<=? AND ymax>=? AND ymin<=?) ORDER BY id",
         -1, &s, NULL);
 
     if (rc == SQLITE_OK) {
@@ -232,6 +236,10 @@ static void read_group(const Frame *f, Readings *r, const Group *groups, int cou
     Point *path = temporary(area(count, SLICES), sizeof(Point));
     Point *step = temporary(area(count, SLICES), sizeof(Point));
     double l = s->w, t = s->h, right = 0, bottom = 0;
+    int workers = imin(count, parallelism());
+
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1) reduction(min : l, t)   \
+    reduction(max : right, bottom)
 
     for (int j = 0; j < count; j++) {
         const Section *way = r->obs[groups[j].index].way;
@@ -261,6 +269,8 @@ static void read_group(const Frame *f, Readings *r, const Group *groups, int cou
         reject("empty road sample");
 
     Image pixels = read_sheet(s, box, width, height);
+
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1)
 
     for (int j = 0; j < count; j++) {
         Profile *prof = r->obs[groups[j].index].profile;

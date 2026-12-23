@@ -228,7 +228,9 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
         combine(f, part, f->camera.grid.v, part->camera.grid.v, weights);
         discard(part->camera.grid.v);
         part->camera.grid.v = NULL;
-        if (!part->detail.p && n > 8) {
+        // The independent checks always reload the 10 m reference if the
+        // fit used a different sampling pitch.
+        if (!part->detail.p && (n > 8 || part->reference.w != part->w)) {
             discard(part->reference.p);
             part->reference = (Image){0};
         }

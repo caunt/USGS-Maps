@@ -359,7 +359,7 @@ void coarse(Frame *f, Image film, Image target, bool first) {
                 reject("inconsistent camera orientation");
 
             c->flip = !c->flip;
-            Image turned = render(f, 1, true);
+            Image turned = film.p ? render(f, 1, true) : (Image){0};
 
             ties = local_pose(f, target, turned, &transform);
         }
@@ -370,6 +370,21 @@ void coarse(Frame *f, Image film, Image target, bool first) {
         for (int y = 0; y < g.h; y++)
             for (int x = 0; x < g.w; x++)
                 delta[y * g.w + x] = project(transform, pt(x * GAP, y * GAP));
+
+        // A single similarity cannot capture curvature across a wide view.
+        // Retain the spatially consistent part of the measured residuals.
+        if (training_step(f) == 2 && ties.n >= 30) {
+            for (int i = 0; i < ties.n; i++) {
+                Match *m = ties.a + i;
+
+                m->d = sub(m->d, project(transform, m->p));
+            }
+
+            Point *residual = smooth_motion(&ties, &g, 85. * 2.);
+
+            for (int i = 0; i < g.w * g.h; i++)
+                delta[i] = add(delta[i], residual[i]);
+        }
     }
 
     for (int y = 0; y < g.h; y++)

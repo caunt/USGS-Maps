@@ -225,7 +225,7 @@ static Matches match_band(Image a, Image b, int width, int height, Matrix model,
 
 Matches local_pose(const Frame *f, Image ref, Image film, Matrix *pose) {
     *pose = identity();
-    if (imin(ref.w, ref.h) < 1800) {
+    if (imin(f->w, f->h) < 1800) {
         Matches ties = landmarks(ref, film, GROUND);
         bool *mask = temporary((size_t)ties.n, sizeof(bool));
         int n = robust_fit(ties, SIMILARITY, 6., 5000, pose, mask);
@@ -256,7 +256,7 @@ Matches local_pose(const Frame *f, Image ref, Image film, Matrix *pose) {
     view.h = (int)(fmin(f->extent.bottom, f->origin.y + f->h + margin) - view.origin.y);
     Image target, source;
 
-    if (view.w > f->w || view.h > f->h) {
+    if (!ref.p || view.w > f->w || view.h > f->h) {
         Image photo = render(&view, 6, false), map = esri(&view, 6);
 
         target = training(map, 6, 1);

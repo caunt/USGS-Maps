@@ -228,13 +228,38 @@ Test(registration, native_correction_requires_independent_directions) {
     for (int i = COUNT / 2; i < COUNT; i++)
         roads_here.section[i].key++;
 
+    app.threads = 1;
     Point *crossing = road_motion(&f, &roads_here, true);
 
     cr_assert_lt(length(sub(crossing[node], pt(2, -2))), .5);
     cr_assert_leq(length(crossing[node]), 3.);
+    app.threads = 4;
+    Point *threaded = road_motion(&f, &roads_here, true);
+
+    cr_assert_arr_eq(crossing, threaded, area(f.camera.grid.w, f.camera.grid.h) * sizeof(Point));
     rewind_work(NULL);
     VSIUnlink(sheet.path);
     GDALDestroyDriverManager();
+}
+
+Test(registration, coarse_training_keeps_the_verification_grid_separate) {
+    Frame f = {.w = 7200, .h = 6912, .scale = {42, 35}};
+    int step = training_step(&f);
+
+    cr_assert_eq(step, 2);
+
+    for (int y = 0; y < 12; y++)
+        for (int x = 0; x < 12; x++)
+            cr_assert_eq(reserved(x, y), reserved(x / step * step, y / step * step));
+
+    f.scale.y = 18;
+    cr_assert_eq(training_step(&f), 1);
+    f.scale.y = 35;
+    f.panorama = true;
+    cr_assert_eq(training_step(&f), 1);
+    f.panorama = false;
+    f.w = 1200;
+    cr_assert_eq(training_step(&f), 1);
 }
 
 static void check_twice(void *arg) {

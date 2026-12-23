@@ -178,7 +178,21 @@ bool underexposed(Image film) {
     return false;
 }
 
+// A 20 m training block spans a complete 2x2 group of 10 m blocks.
+// Keep the full sampling pitch when either film axis resolves finer detail.
+int training_step(const Frame *f) {
+    return !f->panorama && imin(f->w, f->h) >= 1800 && fmin(f->scale.x, f->scale.y) >= 20 ? 2 : 1;
+}
+
 static bool measure_camera(Frame *f, bool first, bool detailed) {
+    if (training_step(f) == 2) {
+        // The initial camera fit reads its own wider view at 60 m.
+        coarse(f, (Image){0}, (Image){0}, first);
+        f->reference = esri(f, 2.);
+
+        return false;
+    }
+
     f->reference = detailed && f->sparse ? (Image){0} : esri(f, 1);
     if (detailed && (f->sparse || needs_finer_reference(f->reference))) {
         // Use a single reference for the whole window. Downsample actual
@@ -240,21 +254,21 @@ void fit_window(Frame *f, bool first) {
 
     Grid *g = &f->camera.grid;
 
-    // Only reduce the early fit when neither film axis resolves 20 m.
-    // Terrain fitting and the final correction use the original grid.
+    int pitch = training_step(f);
     Image reduced = reduce ? reduce_image(f->reference, 2) : (Image){0};
 
     // A narrow field needs a centered terrain fit and a second local
     // measurement before estimating broad motion.
     bool wide_sweep = f->panorama && !f->narrow;
-    int passes = wide_sweep ? 2 : 4;
+    int passes = wide_sweep || pitch == 2 ? 2 : 4;
 
     for (int i = 0; i < passes; i++) {
-        int pass = wide_sweep ? 2 * i + 1 : i;
+        int pass = passes == 2 ? 2 * i + 1 : i;
         void *mark = checkpoint();
         bool terrain = pass == 1 && f->panorama;
-        int step = reduced.p && !terrain && pass < 3 ? 2 : 1;
-        Image ref = step == 2 ? reduced : f->reference;
+        bool early = reduced.p && !terrain && pass < 3;
+        int step = early ? 2 : pitch;
+        Image ref = early ? reduced : f->reference;
         Image photo = render(f, step, step == 1);
         Costs c = pass == 0 || pass == 3 ? measure(ref, photo, 10 * step, false, NULL)
                                          : fine_match(ref, photo, 10 * step);
