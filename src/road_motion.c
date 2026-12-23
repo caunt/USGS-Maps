@@ -16,6 +16,7 @@ typedef struct {
 static void measure_lines(Readings r, Line *lines, Point *centers, Point origin, double spacing) {
     int used = 0;
     const Profile **profiles = scratch_array((size_t)r.measured, sizeof(*profiles));
+    double polarity = 0;
 
     for (int j = 0; j < r.n;) {
         int end = j + 1;
@@ -40,10 +41,24 @@ static void measure_lines(Readings r, Line *lines, Point *centers, Point origin,
             centers[used++] = mul(sub(o->way->center, origin), 1. / spacing);
             v->normal = o->way->normal;
             v->weight = (float)fmin(1, 2.25 / eligible);
+            const float *profile = o->profile->line;
+            float high = 0, low = 0;
+
+            for (int k = 0; k < LANE; k++) {
+                high = fmaxf(high, profile[k]);
+                low = fminf(low, profile[k]);
+            }
+
+            polarity += v->weight * (high * high - low * low);
         }
 
         j = end;
     }
+
+    // Infer the prevailing road contrast from the whole training network.
+    // Choosing polarity separately for each short transect can jump from
+    // the road to its shadow, especially at a field boundary.
+    float sign = polarity < 0 ? -1.f : 1.f;
 
 #pragma omp parallel for schedule(static) num_threads(parallelism())
 
@@ -53,17 +68,11 @@ static void measure_lines(Readings r, Line *lines, Point *centers, Point origin,
         float raw[LANE];
         int best = 0;
 
-        // Asphalt and pale tracks can have opposite contrast. Use the
-        // dominant sign for the entire transect so the flanks of one
-        // strong line do not cast votes for two additional roads.
-        for (int k = 1; k < LANE; k++)
-            if (fabsf(profile[k]) > fabsf(profile[best]))
-                best = k;
-
-        float sign = copysignf(1.f, profile[best]);
-
-        for (int k = 0; k < LANE; k++)
+        for (int k = 0; k < LANE; k++) {
             raw[k] = fmaxf(0, sign * profile[k] - .1f);
+            if (sign * profile[k] > sign * profile[best])
+                best = k;
+        }
 
         filter_rows(raw, v->score, 1, LANE, ROAD_SIGMA / .5);
         v->peak = (best - LANE / 2) * .5;

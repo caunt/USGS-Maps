@@ -682,8 +682,11 @@ static void exposure_motion(Frame *f, Point *delta, bool final) {
         Point d = mul(motion[i], 10.);
         double gain = len2(d) / (len2(d) + variance);
 
-        if (distance)
+        if (distance) {
+            // Do not feed subpixel sampling noise back into the camera.
+            gain = fmax(0., 1. - variance / fmax(1e-12, len2(d)));
             gain /= 1. + pow(distance[i] / 85., 4);
+        }
 
         delta[i] = mul(bound(d, 7.), (f->refine_drift ? .5 : 1.) * gain);
         if (wide) {

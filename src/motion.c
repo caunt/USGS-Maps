@@ -393,7 +393,12 @@ Matches consistent_drift(const Costs *c) {
                 continue;
 
             Point p = add(c->origins[k], pt(11.5, 11.5));
-            add_match(&m, p, mul(add(a[k].d, b[k].d), .5));
+            Point drift = mul(add(a[k].d, b[k].d), .5);
+            // With two measurements the squared difference divided by
+            // four estimates the noise power in their mean.
+            double noise = .25 * len2(sub(a[k].d, b[k].d));
+            double gain = fmax(0., 1. - noise / fmax(1e-12, len2(drift)));
+            add_match(&m, p, mul(drift, gain));
         }
 
     rewind_keeping(mark, m.a);
