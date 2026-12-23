@@ -32,7 +32,7 @@ typedef struct {
     int w, h;
     Point origin;
     Bounds core, extent;
-    bool panorama, sparse;
+    bool panorama, sparse, narrow;
     Image reference, detail;
     struct FilmWindow **windows;
     Image *sheets;

@@ -179,12 +179,13 @@ void fit_window(Frame *f, bool first) {
     // Terrain fitting and the final correction use the original grid.
     Image reduced = reduce ? reduce_image(f->reference, 2) : (Image){0};
 
-    // On strips use one local terrain fit followed by one broad fit.
-    // The fine residual will be measured once, after the road adjustment.
-    int passes = f->panorama ? 2 : 4;
+    // A narrow field needs a centered terrain fit and a second local
+    // measurement before estimating broad motion.
+    bool wide_sweep = f->panorama && !f->narrow;
+    int passes = wide_sweep ? 2 : 4;
 
     for (int i = 0; i < passes; i++) {
-        int pass = f->panorama ? 2 * i + 1 : i;
+        int pass = wide_sweep ? 2 * i + 1 : i;
         void *mark = checkpoint();
         bool terrain = pass == 1 && f->panorama;
         int step = reduced.p && !terrain && pass < 3 ? 2 : 1;
@@ -203,7 +204,7 @@ void fit_window(Frame *f, bool first) {
             relief(f, ties, peak, delta);
 
         update_grid(g, delta);
-        if (detailed && pass == 3 && f->camera.camera.v[1] != 0) {
+        if (detailed && wide_sweep && pass == 3 && f->camera.camera.v[1] != 0) {
             double *trust = temporary(area(g->w, g->h), sizeof(double));
 
             proximity(&ties, g, trust);
@@ -233,6 +234,17 @@ void refine(Frame *f, Point *streets) {
     Grid *g = &f->camera.grid;
     size_t n = area(g->w, g->h);
     double *trust = f->trust;
+
+    // Recompute the support after the fine correction moves the camera.
+    if (f->narrow) {
+        void *fine_mark = checkpoint();
+        Image photo = render(f, .5, true), smoothed, target;
+        Matches fine = contours(f, photo, &smoothed, &target);
+
+        proximity(&fine, g, trust);
+        rewind_work(fine_mark);
+    }
+
     Image exact = render(f, 1, false);
     Costs wide = correlate(f->reference, exact, 10, BROAD, false, 10);
     Matches a = shifts(exact, f->reference, &wide, 12., false, NULL);
@@ -285,8 +297,10 @@ void refine(Frame *f, Point *streets) {
 
 static Point *broad_motion(const Frame *f, Image photo, double radius) {
     void *mark = checkpoint();
-    Image target = f->reference;
-    Costs c = correlate(target, photo, 10, WIDE, false, 10);
+    Image soft;
+    Image target = f->narrow ? optical_resolution(photo, f->reference, &soft) : f->reference;
+    Costs c = f->narrow ? measure(target, photo, 10, false, NULL)
+                        : correlate(target, photo, 10, WIDE, false, 10);
     Matches broad = shifts(photo, target, &c, radius, false, NULL);
 
     free_costs(&c);
@@ -299,11 +313,14 @@ static Point *broad_motion(const Frame *f, Image photo, double radius) {
 
 static Matches fine_offsets(const Frame *f, Image photo) {
     void *mark = checkpoint();
-    Image high = render(f, .5, true);
+    Image high = render(f, .5, !f->narrow);
     Image reference = f->detail.p ? f->detail : esri(f, .5);
     Costs fine = correlate(reference, high, 5, CONTOUR, false, 20);
 
-    Matches samples = shifts(photo, f->reference, &fine, 3.4, false, NULL);
+    if (f->narrow)
+        blend_scores(fine, reference, high, MEDIUM, .5f, .5f, NULL);
+
+    Matches samples = shifts(photo, f->reference, &fine, f->narrow ? 2.5 : 3.4, false, NULL);
 
     rewind_keeping(mark, samples.a);
 
@@ -360,7 +377,7 @@ void refine_skew(Frame *f, Point *delta) {
     void *mark = checkpoint();
     Image photo = render(f, 1, false);
     Point *across = broad_motion(f, photo, 6.);
-    // A uniformly quantized sensor coordinate has variance pitch^2 / 12.
+    // Interpolated training coordinates have quantization variance pitch^2 / 12.
     double variance = len2(f->scale) / 12.;
     Matches samples = fine_offsets(f, photo);
 
@@ -393,7 +410,7 @@ void refine_skew(Frame *f, Point *delta) {
             double edge = boundary_weight(columns[x], y * GAP, 7 * PATCH);
             Point d = add(motion[k], mul(sub(wide, motion[k]), missing * edge));
 
-            double influence = len2(d) / (len2(d) + variance);
+            double influence = f->narrow ? 1. : len2(d) / (len2(d) + variance);
 
             delta[k] = bound(mul(d, influence), 7.);
         }

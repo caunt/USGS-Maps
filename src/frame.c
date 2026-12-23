@@ -313,7 +313,7 @@ void model_bounds(Frame *f, Bounds box) {
 // Calibrate the camera from median edges in the joined coordinate system.
 // The original per-sheet bounds still control rendering and coverage.
 static Bounds exposed_band(const Camera *camera, Bounds raw) {
-    int capacity = 0, used = 0;
+    int capacity = 0, used = 0, borders = 0;
 
     for (int j = 0; j < camera->n; j++)
         capacity += camera->sheet[j].w / 1024 + 2;
@@ -372,6 +372,9 @@ static Bounds exposed_band(const Camera *camera, Bounds raw) {
             if (first > preview.h / 4 || after < 3 * preview.h / 4)
                 return raw;
 
+            if (first * dy - b.top >= minrun * dy || b.bottom - after * dy >= minrun * dy)
+                borders++;
+
             double x = b.left + (col + .5 * n) * dx;
 
             upper[used] = project(back, pt(x, fmax(b.top, first * dy))).y;
@@ -382,7 +385,9 @@ static Bounds exposed_band(const Camera *camera, Bounds raw) {
         discard(preview.p);
     }
 
-    if (!used)
+    // A median of already clipped sheets can cut into real imagery when
+    // seams are skewed. Require a visible border inside the sheet clips.
+    if (2 * borders <= used)
         return raw;
 
     double top = percentile(upper, used, .5), bottom = percentile(lower, used, .5);
@@ -442,6 +447,9 @@ void locate(Frame *f, Areas *areas) {
         find_strip(f, box, full_width);
         double ratio = (box.right - box.left) / full_width;
 
+        // A sweep shorter than the focal length gives little leverage on
+        // camera tilt. Use denser controls throughout its refinement.
+        f->narrow = 2 * c->theta * ratio < 1;
         f->scale.x *= ratio;
 
         for (int i = 0; i < areas->n; i++)

@@ -3,6 +3,7 @@
 
 typedef struct {
     int w, h, n, candidates;
+    bool narrow;
     double coefficients[22];
     Image heights;
     Matches overlap;
@@ -52,7 +53,9 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
             *at(aligned, x, y) = sample(b, nearbyint(p.x * 32) / 32, nearbyint(p.y * 32) / 32);
         }
 
-    Matches pairs = patches(a, aligned, step == 2 ? 23 : step == 4 ? 13 : 10, .85 * 2 / 3);
+    // Sample shorter exposures more densely to constrain both ends of the sweep.
+    int spacing = s->narrow ? 10 : step == 2 ? 23 : step == 4 ? 13 : 10;
+    Matches pairs = patches(a, aligned, spacing, .85 * 2 / 3);
     int used = 0;
 
     for (int i = 0; i < pairs.n; i++) {
@@ -233,7 +236,7 @@ void coarse(Frame *f, Image film, Image target, bool first) {
     Matches ties = {0};
 
     if (f->panorama) {
-        Sweep s = {.w = f->w, .h = f->h, .n = 8, .heights = elevation(f, GAP)};
+        Sweep s = {.w = f->w, .h = f->h, .n = 8, .narrow = f->narrow, .heights = elevation(f, GAP)};
 
         if (f->sparse && !first) {
             for (int i = 0; i < f->controls.n; i++) {
