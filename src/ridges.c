@@ -188,6 +188,25 @@ static double resolved(Point motion) {
     return t * t * (3. - 2. * t);
 }
 
+// A road correction can be smaller than a map pixel yet still measurable
+// on the negative. Measure the reduction in squared error it predicts
+// along the observed image normals. A perpendicular or conflicting
+// prediction contributes no evidence.
+static double line_agreement(Image *moments, int k, Point road, double variance) {
+    double xx = moments[XX].p[k], yy = moments[YY].p[k], xy = moments[XY].p[k];
+    double signal = moments[SS].p[k], mass = xx + yy;
+
+    if (mass <= 0 || len2(road) <= variance)
+        return 0.;
+
+    double projection = xx * road.x * road.x + yy * road.y * road.y + 2. * xy * road.x * road.y;
+    double agreement = road.x * moments[BX].p[k] + road.y * moments[BY].p[k];
+    double noise = mass * (ROAD_SIGMA * ROAD_SIGMA + variance);
+
+    return clamp((2. * agreement - projection) / fmax(1e-12, signal + noise), 0., 1.) *
+           (1. - variance / len2(road));
+}
+
 // Local line normals constrain one component each. Use their second moments
 // to measure directional support over the same footprint as the optical fit.
 static Neighbours surroundings(const Grid *g, Image *moments, const Point *roads) {
@@ -294,9 +313,11 @@ void refine_ridges(Frame *f, Point *delta) {
         double mix = .007 / (xx + yy - .007);
         double extent = resolved(delta[k]);
 
-        weight.p[k] = (float)extent;
+        if (!ambiguous) {
+            double gain = line_agreement(moments, k, delta[k], len2(f->scale) / 12.);
 
-        if (ambiguous) {
+            weight.p[k] = (float)(extent + (1. - extent) * (1. - mix) * gain);
+        } else {
             double certainty;
             double support = (1. - mix) * sqrt(clamp(coherence, 0, 1));
             double x = (f->origin.x - f->extent.left) / GAP + k % g->w;

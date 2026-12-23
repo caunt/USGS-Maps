@@ -728,6 +728,16 @@ Test(registration, one_direction_without_an_anchor_does_not_move_the_camera) {
     cr_assert_lt(length(ridge_shift(144, .1, false, false)), .1);
 }
 
+Test(registration, a_small_road_prediction_still_needs_measured_image_support) {
+    Point movement = ridge_shift(144, 4, false, false);
+
+    cr_assert_gt(movement.x, 0.);
+    cr_assert_lt(movement.x, 10.);
+    cr_assert_eq(length(ridge_shift(144, -4, false, false)), 0.);
+    cr_assert_eq(length(ridge_shift(144, 4, true, false)), 0.);
+    cr_assert_eq(length(ridge_shift(48, 4, false, false)), 0.);
+}
+
 // At this spacing a map sample covers two sensor pixels on each axis.
 Test(registration, shadow_reconstruction_keeps_blank_and_exposed_regions) {
     enum { W = 96, H = 48 };
