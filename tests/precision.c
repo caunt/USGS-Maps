@@ -316,6 +316,51 @@ Test(camera, balances_overlap_without_moving_distant_samples) {
     cr_assert(attempt(blend_camera, NULL));
 }
 
+static void parallax_field(void *arg) {
+    enum { W = 12, N = W * W };
+
+    const double slope = *(const double *)arg;
+    Film film = {.id = "terrain"};
+    Frame f = {
+        .w = W * GAP, .film = &film, .camera = {.theta = .607, .span = {W * GAP / 4, W * GAP / 4}}};
+    Grid height = new_grid(W, W, pt(0, 0), GAP);
+    Point shift[N];
+    Match samples[N];
+    Matches matches = {.n = N, .a = samples};
+    float *scores = temporary(N * BINS, sizeof(float));
+
+    for (int i = 0; i < N; i++) {
+        double z = i / W % 2 ? 1. : -1.;
+
+        height.v[i] = pt(z, z * (2. * (i % W) / W - 1.));
+        shift[i] = pt(.35, -.25);
+        samples[i] = (Match){pt(i % W * GAP, i / W * GAP), pt(.6, .8)};
+
+        for (int j = 0; j < BINS; j++) {
+            double x = j % SIDE - 10 - shift[i].x - z * slope;
+            double y = j / SIDE - 10 - shift[i].y;
+
+            scores[i * BINS + j] = (float)exp(-.25 * (x * x + y * y));
+        }
+    }
+
+    fit_parallax(&f, height, matches, scores, shift);
+
+    for (int i = 0; i < N; i++) {
+        cr_assert_float_eq(shift[i].x, .35 + height.v[i].x * slope, .06);
+        cr_assert_float_eq(shift[i].y, -.25, .06);
+    }
+}
+
+Test(terrain, corrects_the_applied_field_and_rejects_impossible_slopes) {
+    double slope = .4;
+
+    cr_assert(attempt(parallax_field, &slope), "%s", failure_reason());
+    slope = 2.5;
+    cr_assert_not(attempt(parallax_field, &slope));
+    cr_assert_str_eq(failure_reason(), "inconsistent terrain parallax");
+}
+
 Test(camera, window_bounds_include_displaced_observations_in_both_directions) {
     Frame f = {.core = {140, 120, 860, 420},
                .scale = {2.5, 3.5},

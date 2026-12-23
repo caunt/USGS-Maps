@@ -1,6 +1,5 @@
 #include "vision.h"
 #include <stdlib.h>
-#include <string.h>
 
 // A steep, dark slope can leave the 10 m search range even after fitting
 // the sweep. Require neighbouring patches to confirm its motion. The
@@ -129,17 +128,22 @@ static double spline_value(const double *s, double x, double y, Point *grad) {
 }
 
 typedef struct {
-    Point *basis;
-    Matches matches;
+    Match *terms;
+    int count;
+    double precision[4];
     double *coefficients;
 } Surface;
 
 static double objective(Surface s, const double *p, double *grad) {
-    memset(grad, 0, 4 * sizeof(double));
     double total = 0;
 
-    for (int i = 0; i < s.matches.n; i++) {
-        Point q = s.matches.a[i].d, b = s.basis[i], g;
+    for (int i = 0; i < 4; i++) {
+        grad[i] = s.precision[i] * p[i];
+        total += .5 * p[i] * grad[i];
+    }
+
+    for (int i = 0; i < s.count; i++) {
+        Point q = s.terms[i].d, b = s.terms[i].p, g;
         double x = q.x + b.x * p[0] + b.y * p[2], y = q.y + b.x * p[1] + b.y * p[3];
 
         total -= spline_value(s.coefficients + (size_t)i * BINS, x + 10, y + 10, &g);
@@ -234,12 +238,33 @@ void relief(Frame *f, Matches matches, float *scores, Point *motion) {
         z.v[i] = pt(v, v * (2. * (i % g.w) / g.w - 1));
     }
 
-    Surface s = {.basis = temporary((size_t)matches.n, sizeof(Point)),
-                 .matches = matches,
+    fit_parallax(f, z, matches, scores, motion);
+    rewind_work(mark);
+}
+
+void fit_parallax(const Frame *f, Grid z, Matches matches, const float *scores, Point *motion) {
+    void *mark = checkpoint();
+    Grid g = z;
+
+    g.v = motion;
+
+    // The apparent shift per unit of height is a ray slope. Its change
+    // across one window spans only that fraction of the full sweep.
+    // Use these physical scales as a prior when the land is nearly flat
+    // or all the measurable relief lies at one end of the window.
+    double ray = tan(f->camera.theta), change = ray * f->w / (4. * f->camera.span.x);
+    double tilt = 1. / (ray * ray), bend = 1. / (change * change);
+    Surface s = {.terms = temporary((size_t)matches.n, sizeof(Match)),
+                 .count = matches.n,
+                 .precision = {tilt, tilt, bend, bend},
                  .coefficients = temporary(area(matches.n, BINS), sizeof(double))};
 
     for (int i = 0; i < matches.n; i++) {
-        s.basis[i] = sample_grid(&z, matches.a[i].p);
+        // Fit the residual of the smoothed field that will actually be
+        // applied, in the same local coordinates as the terrain grid.
+        Point p = matches.a[i].p;
+
+        s.terms[i] = (Match){sample_grid(&z, p), sample_grid(&g, p)};
         double *values = s.coefficients + (size_t)i * BINS;
 
         for (int j = 0; j < BINS; j++)
