@@ -3,7 +3,7 @@
 // A scanner may continue long past the end of the exposure. Require a
 // straight transition over almost the full sheet height and a uniformly
 // black margin. Retain two preview columns outside the first image pixels.
-static int edge_width(Image im, bool right, int start, int gap) {
+static int edge_width(Image im, bool right, int start, int gap, float black) {
     double *edges = temporary((size_t)im.h, sizeof(double));
 
     for (int y = 0; y < im.h; y++) {
@@ -27,7 +27,7 @@ static int edge_width(Image im, bool right, int start, int gap) {
 
     for (int y = 0; y < im.h; y++)
         for (int i = gap; i < width; i++)
-            light += *at(im, right ? im.w - 1 - i : i, y) > 5;
+            light += *at(im, right ? im.w - 1 - i : i, y) > black;
 
     int into = imin(im.w - 1, hi + 2), lit = 0;
 
@@ -74,7 +74,7 @@ static bool printer_ink(Image im, bool right, int end) {
 }
 
 int blank_margin(Image im, bool right) {
-    int width = edge_width(im, right, 0, 0);
+    int width = edge_width(im, right, 0, 0, 5);
 
     // A calibration wedge may have a straight edge of its own. Follow
     // the photograph out from the center to the nearest verified gutter.
@@ -90,14 +90,37 @@ int blank_margin(Image im, bool right) {
             continue;
 
         if (first && i - first >= imax(5, im.w / 100))
-            width = imax(width, edge_width(im, right, first, first));
+            width = imax(width, edge_width(im, right, first, first, 5));
         else if (first && i - first > 2 && i >= imax(5, im.w / 100) && printer_ink(im, right, first))
-            width = imax(width, edge_width(im, right, 0, first));
+            width = imax(width, edge_width(im, right, 0, first, 5));
 
         first = i + 1;
     }
 
     return width;
+}
+
+// A badly placed scanner rectangle may include part of the black leader
+// above or below the exposure. Measure only from the outside, never from
+// a dark band inside the photograph. Keep the original edges if uncertain.
+Rect exposure_rows(Image preview, Rect box) {
+    Image vertical = image(preview.h, preview.w);
+
+    for (int y = 0; y < preview.h; y++)
+        for (int x = 0; x < preview.w; x++)
+            *at(vertical, y, x) = *at(preview, x, y);
+
+    int top = edge_width(vertical, false, 0, 0, 1), bottom = edge_width(vertical, true, 0, 0, 1);
+
+    discard(vertical.p);
+    int height = box.bottom - box.top;
+
+    if (top <= preview.h / 4 && bottom <= preview.h / 4) {
+        box.top += (int)((int64_t)top * height / preview.h);
+        box.bottom -= (int)((int64_t)bottom * height / preview.h);
+    }
+
+    return box;
 }
 
 // A scanner border can contain white text, black emulsion or interference

@@ -262,6 +262,7 @@ void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matc
 
 double residual(const Frame *f, Point p, Point q);
 int blank_margin(Image im, bool right);
+Rect exposure_rows(Image preview, Rect box);
 Rect gate_bounds(Image im, int w, int h, Rect prior);
 void orient_axes(Frame *f, Matches *ties);
 void frame_axes(Frame *f);

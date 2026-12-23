@@ -248,6 +248,29 @@ Test(registration, finds_the_main_exposure_beyond_a_detached_wedge) {
     discard(a.p);
 }
 
+Test(registration, detects_an_outer_black_leader_without_cutting_dark_scene_rows) {
+    Image a = image(280, 200);
+    Rect original = {50, 75, 610, 475};
+
+    for (int y = 30; y < a.h; y++)
+        for (int x = 0; x < a.w; x++)
+            *at(a, x, y) = y > 60 && y < 90 ? 0.f : 95.f;
+
+    Rect box = exposure_rows(a, original);
+
+    cr_assert_eq(box.top, 75 + 2 * (30 - 2));
+    cr_assert_eq(box.bottom, original.bottom);
+    cr_assert_eq(box.left, original.left);
+    cr_assert_eq(box.right, original.right);
+
+    for (int y = 0; y < 30; y++)
+        for (int x = 0; x < a.w; x++)
+            *at(a, x, y) = 2.f;
+
+    cr_assert_eq(exposure_rows(a, original).top, original.top);
+    rewind_work(NULL);
+}
+
 Test(registration, distinguishes_detached_print_from_faint_photographic_detail) {
     Image scan = image(1024, 200);
 

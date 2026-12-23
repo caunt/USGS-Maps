@@ -62,27 +62,31 @@ static Point film_corner(const Sheet *s, int i) {
 }
 
 static void trim_ends(Camera *camera) {
-    for (int side = 0; side < 2; side++) {
-        Sheet *end = camera->sheet;
+    Sheet *ends[2] = {camera->sheet, camera->sheet};
 
+    for (int side = 0; side < 2; side++) {
         for (int i = 1; i < camera->n; i++) {
             Sheet *next = camera->sheet + i;
-            double dx = film_corner(next, side).x - film_corner(end, side).x;
+            double dx = film_corner(next, side).x - film_corner(ends[side], side).x;
 
             if (side ? dx > 0 : dx < 0)
-                end = next;
+                ends[side] = next;
         }
+    }
 
-        Rect *box = &end->clip;
-        int width = box->right - box->left;
-        Image preview = read_sheet(end, *box, imin(width, 1024), imin(box->bottom - box->top, 512));
-        int margin = (int)((int64_t)blank_margin(preview, side != 0) * width / preview.w);
+    for (int i = 0; i < camera->n; i++) {
+        Sheet *s = camera->sheet + i;
+        Rect b = s->clip;
+        int w = b.right - b.left, h = b.bottom - b.top;
+        Image preview = read_sheet(s, b, imin(1024, w), imin(512, h));
 
-        if (side)
-            box->right -= margin;
-        else
-            box->left += margin;
+        if (s == ends[0])
+            b.left += (int)((int64_t)blank_margin(preview, false) * w / preview.w);
 
+        if (s == ends[1])
+            b.right -= (int)((int64_t)blank_margin(preview, true) * w / preview.w);
+
+        s->clip = exposure_rows(preview, b);
         discard(preview.p);
     }
 }
