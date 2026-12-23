@@ -383,9 +383,8 @@ static void solve(void *arg) {
     // measurement anchors the overall motion.
     bool fine = fmax(f.scale.x, f.scale.y) <= ROAD_SIGMA;
     bool optical = f.refine_drift || f.rugged;
-    bool tilted = !f.narrow && f.camera.camera.v[1] != 0;
 
-    if (parts[0].detail.p && (optical ? fine : tilted))
+    if (parts[0].detail.p && (optical ? fine : tilted_sweep(&f)))
         apply(&f, parts, count, weights, NULL, refine_exposure);
 
     if (parts[0].detail.p && (fine || optical)) {

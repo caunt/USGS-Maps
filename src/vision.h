@@ -41,6 +41,10 @@ typedef struct {
     Matches controls;
 } Frame;
 
+static inline bool tilted_sweep(const Frame *f) {
+    return f->panorama && !f->narrow && f->camera.camera.v[1] != 0;
+}
+
 typedef struct {
     int w, h, patch, reach;
     int spacing; // Distance between patch centres in units of a 240 m block.

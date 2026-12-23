@@ -61,6 +61,9 @@ static Image detail_level(Image im, Image valid, Image mass) {
 }
 
 Image optical_resolution(Image film, Image target, int spacing, Image *softness) {
+    if (!film.p || !target.p || film.w != target.w || film.h != target.h || imin(film.w, film.h) < PATCH)
+        reject("invalid optical reference grid");
+
     int w = film.w / PATCH, h = film.h / PATCH;
     Image output = image(film.w, film.h);
 

@@ -408,7 +408,7 @@ void fit_window(Frame *f, bool first) {
             relief(f, ties, peak, delta);
 
         update_grid(g, delta);
-        if (detailed && wide_sweep && pass == 3 && f->camera.camera.v[1] != 0) {
+        if (detailed && tilted_sweep(f) && pass == 3) {
             double *trust = temporary(area(g->w, g->h), sizeof(double));
 
             proximity(&ties, g, trust);
@@ -639,7 +639,9 @@ void refine_skew(Frame *frame, Point *delta) {
 // Avoid applying the full motion twice where fine contours already
 // corrected the camera.
 static void exposure_motion(Frame *f, Point *delta, bool final) {
-    if (!f->detail.p)
+    bool split = !f->refine_drift && !f->rugged;
+
+    if (!f->detail.p || (split && !tilted_sweep(f)))
         return;
 
     void *mark = checkpoint();
@@ -652,7 +654,6 @@ static void exposure_motion(Frame *f, Point *delta, bool final) {
 
     discard(base.values);
     discard(detail.symmetric);
-    bool split = !f->refine_drift && !f->rugged;
     Matches samples =
         split ? consistent_drift(&joint) : shifts(photo, reference, &joint, 12., false, NULL);
     Point *motion = smooth_motion(&samples, g, 85.);
