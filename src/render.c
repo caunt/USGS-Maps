@@ -468,18 +468,36 @@ Image elevation(const Frame *f, int gap) {
     bool ok = GDALSetProjection(dst, "EPSG:3857") == CE_None &&
               GDALSetGeoTransform(dst, transform) == CE_None && GDALFillRaster(band, NAN, 0) == CE_None;
 
-    for (int n = (int)floor(box.top); n <= floor(box.bottom) && ok; n++) {
-        for (int e = (int)floor(box.left); e <= floor(box.right) && ok; e++) {
-            char path[160];
+    int south = (int)terrain_tile(pt(box.left, box.top)).y;
 
-            snprintf(path, sizeof path, "data/elevation/Copernicus_DSM_COG_10_N%02d_00_E%03d_00_DEM.tif",
-                     n, e);
-            if (access(path, R_OK))
-                continue;
+    for (int n = south; n <= floor(box.bottom) && ok; n++) {
+        int east = (int)terrain_tile(pt(box.right, n + .5)).x;
+
+        for (int e = (int)floor(box.left); e <= east && ok; e++) {
+            char name[64], path[224];
+
+            snprintf(name, sizeof name, "Copernicus_DSM_COG_10_N%02d_00_E%03d_00_DEM", n, e);
+            snprintf(path, sizeof path, "data/elevation/%s.tif", name);
+            bool remote = access(path, R_OK) != 0;
+
+            if (remote) {
+                if (ocean_tile(n, e))
+                    continue;
+
+                // The fitted exposure can extend beyond the catalogue
+                // footprint. Read the same GLO-30 raster at the edge.
+                snprintf(path, sizeof path,
+                         "/vsicurl/https://copernicus-dem-30m.s3.amazonaws.com/%s/%s.tif", name, name);
+            }
 
             GDALDatasetH src = GDALOpen(path, GA_ReadOnly);
 
             if (!src) {
+                // The bounding rectangle also contains points outside
+                // the scan. Check every requested sample below.
+                if (remote)
+                    continue;
+
                 ok = false;
                 break;
             }
@@ -507,8 +525,10 @@ Image elevation(const Frame *f, int gap) {
                     *z = 0;
             }
 
-            if (!(fabs(*z) < 9000))
-                reject("missing elevation data");
+            if (!(fabs(*z) < 9000)) {
+                Point p = lonlat(project(f->ground, add(f->origin, pt(x * gap, y * gap))));
+                reject("missing elevation data at %.6f,%.6f", p.x, p.y);
+            }
         }
 
     return out;
