@@ -152,6 +152,7 @@ void join_sheets(Camera *camera);
 void sheet_order(const Camera *c, int *order, bool fill);
 void locate(Frame *frame, Areas *areas);
 bool underexposed(Image film);
+void match_contrast(Image film, Image reference, int block);
 void recover_shadows(Image im, double pitch);
 bool needs_finer_reference(Image map);
 int training_step(const Frame *f);

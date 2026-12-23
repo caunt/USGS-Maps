@@ -1,6 +1,78 @@
 #include "vision.h"
 #include <string.h>
 
+// Scanners can compress the ground into a narrow band well above zero.
+// Compare exposure quartiles on the training lattice. The same continuous
+// tone curve applies to the whole window, with fixed black and white points.
+void match_contrast(Image film, Image reference, int block) {
+    if (block < 1 || film.w != reference.w || film.h != reference.h)
+        reject("incompatible contrast grids");
+
+    int hist[2][256] = {0}, n = 0;
+    int step = imax(1, block / 6);
+
+    for (int y = step / 2; y < film.h; y += step)
+        for (int x = step / 2; x < film.w; x += step) {
+            if (reserved(x / block, y / block))
+                continue;
+
+            float a = *at(film, x, y), b = *at(reference, x, y);
+            if (!(a >= 2 && a <= 255 && b >= 2 && b <= 255))
+                continue;
+
+            hist[0][(int)a]++;
+            hist[1][(int)b]++;
+            n++;
+        }
+
+    if (!n)
+        return;
+
+    int lo[2], hi[2];
+
+    for (int k = 0; k < 2; k++) {
+        int sum = 0, j = 0;
+
+        while (4 * sum < n)
+            sum += hist[k][j++];
+
+        lo[k] = j - 1;
+
+        while (4 * sum < 3 * n)
+            sum += hist[k][j++];
+
+        hi[k] = j - 1;
+    }
+
+    int width = hi[0] - lo[0], target = hi[1] - lo[1];
+
+    if (width <= 0 || width >= target || hi[0] >= 255 || hi[1] >= 255)
+        return;
+
+    float blend = 1.f - (float)width / (float)target;
+    float lower = (float)(lo[1] - 1) / (float)(lo[0] - 1);
+    float mid = (float)target / (float)width;
+    float upper = (float)(255 - hi[1]) / (float)(255 - hi[0]);
+
+    for (size_t i = 0; i < count_pixels(film); i++) {
+        float v = film.p[i];
+
+        if (v <= 1 || v >= 255)
+            continue;
+
+        float level;
+
+        if (v < (float)lo[0])
+            level = 1.f + (v - 1.f) * lower;
+        else if (v > (float)hi[0])
+            level = 255.f - (255.f - v) * upper;
+        else
+            level = (float)lo[1] + (v - (float)lo[0]) * mid;
+
+        film.p[i] += blend * (level - v);
+    }
+}
+
 static Costs fine_match(Image target, Image photo, int pitch) {
     Costs a = correlate(target, photo, pitch, BASIC, false, 10);
 
@@ -31,6 +103,7 @@ static void proximity(const Matches *m, const Grid *g, double *distances) {
 }
 
 static Matches contours(const Frame *f, Image photo, Image *film, Image *target) {
+    match_contrast(photo, f->detail, 2 * PATCH);
     *film = reduce_image(photo, 2);
     *target = reduce_image(f->detail, 2);
     Costs scores = correlate(f->detail, photo, 5, CONTOUR, false, 10);
@@ -208,6 +281,8 @@ static bool measure_camera(Frame *f, bool first, bool detailed) {
     f->shadows = detailed && underexposed(initial);
     if (f->rugged && f->shadows)
         recover_shadows(initial, 1.);
+    else if (detailed)
+        match_contrast(initial, f->reference, PATCH);
 
     coarse(f, initial, f->reference, first);
     // Keep the dense grid where missing coverage already limits landmarks.
@@ -307,6 +382,9 @@ void fit_window(Frame *f, bool first) {
         int step = early ? 2 : pitch;
         Image ref = early ? reduced : f->reference;
         Image photo = render(f, step, step == 1);
+
+        if (detailed)
+            match_contrast(photo, ref, PATCH / step);
 
         if (pitch > 1 && pass == 3) {
             Image softness;
@@ -438,6 +516,8 @@ static Matches fine_offsets(const Frame *f, Image photo) {
     void *mark = checkpoint();
     Image high = render(f, .5, !f->narrow);
     Image reference = f->detail.p ? f->detail : esri(f, .5);
+
+    match_contrast(high, reference, 2 * PATCH);
     Costs fine = correlate(reference, high, 5, CONTOUR, false, 20);
 
     if (f->narrow)

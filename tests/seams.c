@@ -686,6 +686,48 @@ Test(registration, shadow_reconstruction_keeps_blank_and_exposed_regions) {
     rewind_work(NULL);
 }
 
+Test(registration, compressed_greys_use_training_contrast_without_inventing_texture) {
+    Image a = image(8 * PATCH, 4 * PATCH), b = image(a.w, a.h), map = image(a.w, a.h);
+
+    for (int y = 0; y < a.h; y++)
+        for (int x = 0; x < a.w; x++) {
+            int level = x / PATCH;
+            float value = 20.f + (float)level;
+            *at(a, x, y) = value;
+            *at(b, x, y) = reserved(level, y / PATCH) ? 225.f : value;
+            *at(map, x, y) = 45.f + 12.f * (float)level;
+        }
+
+    *at(a, 0, 0) = 0;
+    *at(a, 1, 0) = 1;
+    *at(a, 2, 0) = 255;
+    match_contrast(a, map, PATCH);
+    match_contrast(b, map, PATCH);
+    cr_assert_eq(*at(a, 0, 0), 0);
+    cr_assert_eq(*at(a, 1, 0), 1);
+    cr_assert_eq(*at(a, 2, 0), 255);
+    cr_assert_gt(*at(a, 5 * PATCH, 0) - *at(a, 2 * PATCH, 0), 3.);
+
+    for (int y = 0; y < a.h; y++)
+        for (int x = 3; x < a.w; x++) {
+            if (!reserved(x / PATCH, y / PATCH))
+                cr_assert_eq(*at(a, x, y), *at(b, x, y));
+
+            if (x > 3 && x % PATCH)
+                cr_assert_eq(*at(a, x, y), *at(a, x - 1, y));
+        }
+
+    for (size_t i = 0; i < count_pixels(a); i++)
+        a.p[i] = 40.f;
+
+    match_contrast(a, map, PATCH);
+
+    for (size_t i = 0; i < count_pixels(a); i++)
+        cr_assert_eq(a.p[i], 40.f);
+
+    rewind_work(NULL);
+}
+
 Test(registration, dark_exposure_requires_training_signal) {
     Image photo = image(4 * PATCH, 2 * PATCH);
 
