@@ -228,8 +228,9 @@ Bounds observation_bounds(const Frame *frame, double padding) {
                      (i & 2) ? b.bottom + padding : b.top - padding);
 
         p = mul(add(p, pt(.5, .5)), .25);
-        if (!(m[6] * p.x + m[7] * p.y + m[8] > 0))
+        if (!(m[6] * p.x + m[7] * p.y + m[8] > 0)) {
             return (Bounds){-INFINITY, -INFINITY, INFINITY, INFINITY};
+        }
 
         Point u = project(c->camera, p);
         double sign = c->flip ? -1. : 1.;
@@ -330,12 +331,12 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
         for (int j = 0; j < h; j++)
             capacity += reserved(i, j);
 
-    Point *p = temporary((size_t)f->controls.n, sizeof(Point));
+    Point *positions = temporary((size_t)f->controls.n, sizeof(Point));
 
     for (int i = 0; i < f->controls.n; i++)
-        p[i] = f->controls.a[i].p;
+        positions[i] = f->controls.a[i].p;
 
-    Tree *controls = tree_build(p, f->controls.n);
+    Tree *controls = tree_build(positions, f->controls.n);
     void *start = checkpoint();
 
     // Both passes use the final camera and the same held-out pixels. Prepare
