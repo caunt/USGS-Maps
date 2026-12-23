@@ -242,7 +242,9 @@ Test(registration, native_correction_requires_independent_directions) {
     }
 
     GDALClose(ds);
-    Frame f = {.camera = {.sheet = &sheet,
+    Film film = {.id = "crossing"};
+    Frame f = {.film = &film,
+               .camera = {.sheet = &sheet,
                           .n = 1,
                           .theta = .0001,
                           .span = {36, 36},
