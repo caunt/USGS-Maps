@@ -37,7 +37,7 @@ typedef struct {
     struct FilmWindow **windows;
     Image *sheets;
     double *trust;
-    bool fitted;
+    bool reduced;
     Matches controls;
 } Frame;
 

@@ -17,10 +17,11 @@
 
 static pthread_mutex_t selection = PTHREAD_MUTEX_INITIALIZER;
 static Film **stored, **missing;
-static int next_row, nstored, nmissing;
+static int nstored, nmissing, finished;
+static pthread_cond_t available = PTHREAD_COND_INITIALIZER;
 
-static void *align_film(void *data) {
-    Film *film = data;
+static void align_film(Film *film) {
+    log_line("Align %s", film->id);
 
     atomic_fetch_add(&app.active, 1);
     struct timespec start, end;
@@ -47,32 +48,38 @@ static void *align_film(void *data) {
     }
 
     atomic_fetch_sub(&app.active, 1);
-
-    return NULL;
 }
 
+// Both lists point into the same catalog, ordered by source size.
 static void *align_stored(void *unused) {
+    int i = 0, j = 0;
+
     while (!atomic_load(&app.stop)) {
         pthread_mutex_lock(&selection);
-        Film *film = next_row < nstored ? stored[next_row++] : NULL;
 
-        if (film)
-            log_line("Align %s", film->id);
+        while (i == nstored && j == finished && j < nmissing && !atomic_load(&app.stop))
+            pthread_cond_wait(&available, &selection);
+
+        Film *film = i < nstored ? stored[i] : NULL;
+
+        if (j < finished && (!film || missing[j] < film))
+            film = missing[j++];
+        else if (film)
+            i++;
 
         pthread_mutex_unlock(&selection);
-        if (!film)
+
+        if (!film || atomic_load(&app.stop))
             break;
 
-        align_film(film);
+        if (atomic_load(&film->archived))
+            align_film(film);
     }
 
     return NULL;
 }
 
 static void *download_missing(void *unused) {
-    pthread_t *active = allocate((size_t)nmissing, sizeof *active);
-    int n = 0;
-
     for (int i = 0; i < nmissing && !atomic_load(&app.stop); i++) {
         Film *film = missing[i];
 
@@ -82,22 +89,14 @@ static void *download_missing(void *unused) {
 
         atomic_store(&film->rate, 0);
         atomic_fetch_sub(&app.transfers, 1);
-        if (!ok) {
+        if (!ok)
             log_line("Download failed %s", film->id);
-            continue;
-        }
 
-        log_line("Align %s", film->id);
-        if (pthread_create(&active[n], NULL, align_film, film) == 0)
-            n++;
-        else
-            align_film(film);
+        pthread_mutex_lock(&selection);
+        finished++;
+        pthread_cond_signal(&available);
+        pthread_mutex_unlock(&selection);
     }
-
-    for (int i = 0; i < n; i++)
-        pthread_join(active[i], NULL);
-
-    free(active);
 
     return NULL;
 }
@@ -199,6 +198,8 @@ int main(int argc, char **argv) {
     int cores = sched_getaffinity(0, sizeof set, &set) == 0 ? CPU_COUNT(&set) : 1;
 
     app.threads = imax(1, cores);
+    omp_set_dynamic(0);
+    omp_set_num_threads(app.threads);
     stored = allocate((size_t)app.nfilms, sizeof *stored);
     missing = allocate((size_t)app.nfilms, sizeof *missing);
 
@@ -227,37 +228,30 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
 
-    log_line("Listening on %d, %d stored scans, %d downloads", app.port, nstored, nmissing);
-    int readers = imin(nstored, app.threads);
-    pthread_t *workers = allocate((size_t)readers + 1, sizeof *workers);
-    int n = 0;
+    log_line("Listening on %d, %d stored scans, %d downloads, %d threads per scan", app.port, nstored,
+             nmissing, app.threads);
+    pthread_t aligner, downloader;
 
-    if (nmissing) {
-        if (pthread_create(&workers[n], NULL, download_missing, NULL))
-            return EXIT_FAILURE;
+    if (nmissing && pthread_create(&downloader, NULL, download_missing, NULL))
+        return EXIT_FAILURE;
 
-        n++;
-    }
-
-    for (int i = 0; i < readers; i++) {
-        if (pthread_create(&workers[n], NULL, align_stored, NULL))
-            return EXIT_FAILURE;
-
-        n++;
-    }
+    if (pthread_create(&aligner, NULL, align_stored, NULL))
+        return EXIT_FAILURE;
 
     int signal_number;
 
     sigwait(&signals, &signal_number);
+    pthread_mutex_lock(&selection);
     atomic_store(&app.stop, true);
+    pthread_cond_signal(&available);
+    pthread_mutex_unlock(&selection);
     stop_serving(server);
-
-    for (int i = 0; i < n; i++)
-        pthread_join(workers[i], NULL);
+    pthread_join(aligner, NULL);
+    if (nmissing)
+        pthread_join(downloader, NULL);
 
     free(stored);
     free(missing);
-    free(workers);
     clear_tiles();
     clear_catalog();
     if (app.token)

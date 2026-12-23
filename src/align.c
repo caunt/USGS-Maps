@@ -123,7 +123,10 @@ static void copy_region(const Frame *f, const Frame *part, const Point *src, Poi
 static void fit_part(int i, void *data) {
     Frame *part = (Frame *)data + i;
 
-    fit_window(part, i == 0);
+    if (atomic_load(&app.stop))
+        reject("stopped");
+
+    fit_window(part, false);
 }
 
 static Frame *fit_all(Frame *f, int *count, double *weights) {
@@ -163,9 +166,9 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
 
     // Calibrate the shared sweep first. Only sparse strips need control
     // points from a previous region, so keep those fits sequential.
-    bool independent = f->panorama && !f->sparse && n > 1;
+    bool independent = !f->sparse && n > 1;
 
-    log_line("Fit %d windows", n);
+    log_line("%s fitting %d windows", f->film->id, n);
     if (independent) {
         start_window(parts, true);
         f->camera.camera = parts->camera.camera;
@@ -175,14 +178,15 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
             parts[i].camera.camera = f->camera.camera;
             parts[i].camera.flip = f->camera.flip;
         }
-
-        parallel_for(n, fit_part, parts);
     }
 
     for (int i = 0; i < n; i++) {
         Frame *part = parts + i;
 
-        if (!independent) {
+        if (independent) {
+            if (i % app.threads == 0)
+                parallel_for(imin(app.threads, n - i), fit_part, part);
+        } else {
             part->controls = f->controls;
             part->camera.camera = f->camera.camera;
             part->camera.flip = f->camera.flip;

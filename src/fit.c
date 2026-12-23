@@ -138,14 +138,13 @@ static bool measure_camera(Frame *f, bool first, bool detailed) {
 }
 
 void start_window(Frame *f, bool first) {
-    measure_camera(f, first, f->panorama && fmax(f->scale.x, f->scale.y) < 5);
-    f->fitted = true;
+    f->reduced = measure_camera(f, first, f->panorama && fmax(f->scale.x, f->scale.y) < 5);
 }
 
 void fit_window(Frame *f, bool first) {
     bool detailed = f->panorama && fmax(f->scale.x, f->scale.y) < 5;
 
-    bool reduce = !f->fitted && measure_camera(f, first, detailed);
+    bool reduce = f->reference.p ? f->reduced : measure_camera(f, first, detailed);
 
     if (f->panorama && f->w == f->extent.right - f->extent.left &&
         f->h == f->extent.bottom - f->extent.top) {

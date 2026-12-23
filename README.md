@@ -4,7 +4,7 @@ One C executable aligns declassified satellite photographs with Esri World Image
 
 The aligner uses sea level only when the [global Copernicus elevation dataset](https://copernicus-dem-30m.s3.amazonaws.com/readme.html) confirms that a tile covers only ocean. Missing land elevations still stop the alignment.
 
-On startup the map is empty. The app downloads missing scans, starts aligning the local archive from smallest to largest by source size, and adds each finished photograph to the map. A failed check stops that photograph. The remaining scans continue. Alignment results live only in memory.
+On startup the map is empty. The app aligns one available scan at a time, smallest first, using all available CPU threads for parallel work within the scan. Downloads continue independently. Each photograph appears after it passes verification. A failed check stops that photograph and the next scan starts. Alignment results live only in memory.
 
 ## Run
 
