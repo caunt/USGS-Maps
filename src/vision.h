@@ -150,6 +150,7 @@ void join_sheets(Camera *camera);
 void sheet_order(const Camera *c, int *order, bool fill);
 void locate(Frame *frame, Areas *areas);
 bool underexposed(Image film);
+void recover_shadows(Image im, double pitch);
 bool needs_finer_reference(Image map);
 int training_step(const Frame *f);
 bool consistent_contours(Matches fine, Matches anchors);
@@ -242,6 +243,7 @@ void calibrate_sweep(Frame *f, Point *observed);
 bool uneven_terrain(Image heights, double angle);
 void coarse(Frame *f, Image film, Image target, bool first);
 void relief(Frame *f, Matches matches, float *scores, Point *motion);
+void terrain_motion(Grid *grid, Matches patches_here, int step);
 Matches local_pose(const Frame *f, Image target, Image film, Matrix *pose);
 
 Evidence new_evidence(size_t capacity);

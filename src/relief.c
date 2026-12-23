@@ -2,6 +2,69 @@
 #include <stdlib.h>
 #include <string.h>
 
+// A steep, dark slope can leave the 10 m search range even after fitting
+// the sweep. Require neighbouring patches to confirm its motion. The
+// candidate itself contributes no weight to its own correction.
+void terrain_motion(Grid *grid, Matches patches_here, int step) {
+    if (patches_here.n < 30)
+        return;
+
+    void *mark = checkpoint();
+    Point *locations = temporary(patches_here.n, sizeof(Point));
+
+    for (int i = 0; i < patches_here.n; i++)
+        locations[i] = patches_here.a[i].p;
+
+    Tree *tree = tree_build(locations, patches_here.n);
+    Matches consistent = {0};
+    bool displaced = false;
+
+    for (int i = 0; i < patches_here.n; i++) {
+        Match m = patches_here.a[i];
+        Neighbour neighbours[NEAREST_CONTROLS];
+        int count = nearest(tree, m.p, NEAREST_CONTROLS, neighbours);
+        Point total = {0};
+        double mass = 0, weight = 0;
+
+        for (int j = 0; j < count; j++) {
+            if (neighbours[j].i == i)
+                continue;
+
+            Point d = patches_here.a[neighbours[j].i].d;
+            // Distance in search radii, displacement in two-pixel tolerances.
+            double r = neighbours[j].distance / (36. * step);
+            double w = exp(-.5 * r * r), error = len2(sub(m.d, d)) / 4.;
+
+            mass += w;
+            w /= 1. + error * error;
+            total = add(total, mul(d, w));
+            weight += w;
+        }
+
+        if (weight < 4 || weight * 5 < mass)
+            continue;
+
+        Point move = mul(total, 1. / weight);
+
+        displaced |= len2(move) > 4.;
+        add_match(&consistent, m.p, move);
+    }
+
+    if (consistent.n >= 30 && displaced) {
+        Point *motion = smooth_motion(&consistent, grid, 40. * step);
+
+        for (int i = 0; i < grid->w * grid->h; i++) {
+            double power = len2(motion[i]);
+
+            motion[i] = mul(motion[i], step * power / (power + 4.));
+        }
+
+        update_grid(grid, motion);
+    }
+
+    rewind_work(mark);
+}
+
 // Cubic spline interpolation of each independent correlation surface.
 static void spline_line(double *a, int stride) {
     double upper[SIDE], b[SIDE];

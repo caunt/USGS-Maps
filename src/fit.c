@@ -153,7 +153,7 @@ bool needs_finer_reference(Image map) {
     return gap;
 }
 
-// Use the unaltered negative for the camera fit. A training patch with
+// Check the unaltered negative before fitting. A training patch with
 // most samples in the lowest two bits identifies real shadow texture.
 // Empty scanner borders do not count.
 bool underexposed(Image film) {
@@ -206,6 +206,9 @@ static bool measure_camera(Frame *f, bool first, bool detailed) {
     Image initial = render(f, 1, true);
 
     f->shadows = detailed && underexposed(initial);
+    if (f->rugged && f->shadows)
+        recover_shadows(initial, 1.);
+
     coarse(f, initial, f->reference, first);
     // Keep the dense grid where missing coverage already limits landmarks.
     bool reduce = fmin(f->scale.x, f->scale.y) >= 20 && !needs_finer_reference(initial) &&
@@ -218,6 +221,37 @@ static bool measure_camera(Frame *f, bool first, bool detailed) {
 
 void start_window(Frame *f, bool first) {
     f->reduced = measure_camera(f, first, f->panorama && fmax(f->scale.x, f->scale.y) < 5);
+}
+
+static void follow_terrain(Frame *f) {
+    void *mark = checkpoint();
+    Texture reference = filter_texture(f->reference, true);
+
+    for (int step = 4; step >= 2; step /= 2) {
+        void *band = checkpoint();
+        Image photo = render(f, 1, true);
+        Image target = texture_band(reference, step);
+        Image film = texture_band(filter_texture(photo, true), step);
+        Matches ties = patches(target, film, PATCH / 2, .85 * 2 / 3);
+        Matrix scale = resize_map(f->w, f->h, target.w, target.h);
+        int n = 0;
+
+        for (int i = 0; i < ties.n; i++) {
+            Match m = ties.a[i];
+            Point p = project(scale, m.p);
+
+            if (reserved((int)((p.x + .5) / PATCH), (int)((p.y + .5) / PATCH)))
+                continue;
+
+            ties.a[n++] = (Match){p, mul(sub(project(scale, m.d), p), 1. / step)};
+        }
+
+        ties.n = n;
+        terrain_motion(&f->camera.grid, ties, step);
+        rewind_work(band);
+    }
+
+    rewind_work(mark);
 }
 
 void fit_window(Frame *f, bool first) {
@@ -253,6 +287,9 @@ void fit_window(Frame *f, bool first) {
     }
 
     Grid *g = &f->camera.grid;
+
+    if (f->rugged && f->shadows)
+        follow_terrain(f);
 
     int pitch = training_step(f);
     Image reduced = reduce ? reduce_image(f->reference, 2) : (Image){0};

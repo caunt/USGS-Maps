@@ -244,7 +244,9 @@ void calibrate_sweep(Frame *f, Point *observed) {
 
     // On a long strip the columns can lean in opposite directions at the
     // two ends. Fit one perspective transform before estimating local motion.
-    if (width > f->w && (f->sparse || fabs(gradient) * width / 4 > .198) &&
+    bool weak = f->sparse || (f->rugged && f->shadows);
+
+    if (width > f->w && (weak || fabs(gradient) * width / 4 > .198) &&
         fabs(gradient) * c->span.y < .198) {
         double slope = (sy - gradient * sx) / w;
         Matrix t = {{1, 0, principal.x, 0, 1, principal.y, 0, 0, 1}};

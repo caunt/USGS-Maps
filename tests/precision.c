@@ -511,8 +511,37 @@ Test(registration, recognizes_missing_patch_support_before_fitting) {
     discard(map.p);
 }
 
-Test(camera, long_sweep_models_opposite_edge_tilts_without_moving_controls) {
+Test(terrain, requires_neighbouring_patches_before_moving_a_slope) {
+    Grid grid = new_grid(9, 9, pt(0, 0), GAP);
+    Matches ties = {0};
+
+    for (int y = 0; y < grid.h; y++)
+        for (int x = 0; x < grid.w; x++)
+            add_match(&ties, pt(x * GAP, y * GAP), pt(0, 0));
+
+    int center = 4 * grid.w + 4;
+
+    ties.a[center].d = pt(-12, 8);
+    terrain_motion(&grid, ties, 2);
+
+    for (int i = 0; i < ties.n; i++)
+        cr_assert_eq(len2(grid.v[i]), 0.);
+
+    for (int i = 0; i < ties.n; i++)
+        if (i != center)
+            ties.a[i].d = pt(4, 0);
+
+    terrain_motion(&grid, ties, 2);
+    cr_assert_float_eq(grid.v[center].x, 6.4, .02);
+    cr_assert_float_eq(grid.v[center].y, 0., .02);
+    rewind_work(NULL);
+}
+
+static void sweep_tilt(double gradient, bool dim) {
     Frame f = {.origin = {12000, 240}, .w = 4000, .h = 2400, .extent = {0, 0, 28000, 2880}};
+
+    f.shadows = dim;
+    f.rugged = dim;
     Camera *cam = &f.camera;
 
     cam->span = pt(7000, 720);
@@ -525,7 +554,7 @@ Test(camera, long_sweep_models_opposite_edge_tilts_without_moving_controls) {
         for (int x = 0; x < g.w; x++) {
             Point p = xy_at(&f, x * GAP, y * GAP, 1);
             double u = (p.x + .5) / 4 - 3500, v = (p.y + .5) / 4 - 360;
-            double scale = 1. / (1 - .00007 * v);
+            double scale = 1. / (1 - gradient * v);
             Point sample_point = pt(3500 + (u + .02 * v) * scale, 360 + v * scale);
             observed[y * g.w + x] = sub(mul(sample_point, 4), add(f.origin, pt(.5, .5)));
         }
@@ -541,10 +570,15 @@ Test(camera, long_sweep_models_opposite_edge_tilts_without_moving_controls) {
         double x = i * 7000.;
         Point top = project(cam->camera, pt(x, 0)), bottom = project(cam->camera, pt(x, 720));
 
-        cr_assert_float_eq((bottom.x - top.x) / (bottom.y - top.y), .02 + .00007 * (x - 3500), 1e-9);
+        cr_assert_float_eq((bottom.x - top.x) / (bottom.y - top.y), .02 + gradient * (x - 3500), 1e-9);
     }
 
     rewind_work(NULL);
+}
+
+Test(camera, long_sweep_models_opposite_edge_tilts_without_moving_controls) {
+    sweep_tilt(.00007, false);
+    sweep_tilt(-.000025, true);
 }
 
 Test(camera, fits_measured_aperture_on_the_same_lattice) {

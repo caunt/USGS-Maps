@@ -245,7 +245,7 @@ static void shadow_detail(Image photo) {
 // Estimate how much of the surrounding negative is quantized to the first
 // two bits using the training grid. Do not amplify well-exposed fields when
 // just a small part of the window lies in deep shadow.
-static void recover_shadows(Image im, double pitch) {
+void recover_shadows(Image im, double pitch) {
     void *mark = checkpoint();
     int size = (int)lrint(PATCH / pitch);
     int w = im.w / size, h = im.h / size;
