@@ -60,7 +60,7 @@ Test(registration, faint_overlaps_require_distributed_evidence) {
     GDALDestroyDriverManager();
 }
 
-Test(registration, preserves_detail_in_overlapping_exposures) {
+static void clipped_overlap(float level) {
     GDALAllRegister();
     Sheet sheets[] = {{.path = "/vsimem/a.tif", .name = "a"}, {.path = "/vsimem/b.tif", .name = "b"}};
     Camera camera = {.n = 2, .sheet = sheets};
@@ -76,10 +76,13 @@ Test(registration, preserves_detail_in_overlapping_exposures) {
     GDALDatasetH ds = GDALOpen(sheets[0].path, GA_Update);
 
     cr_assert_not_null(ds);
-    float black[162] = {0};
+    float flat[162];
+
+    for (int x = 0; x < 162; x++)
+        flat[x] = level;
 
     for (int y = 0; y < HEIGHT; y++)
-        cr_assert_eq(GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Write, WIDTH - 162, y, 162, 1, black, 162,
+        cr_assert_eq(GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Write, WIDTH - 162, y, 162, 1, flat, 162,
                                   1, GDT_Float32, 0, 0),
                      CE_None);
 
@@ -100,6 +103,14 @@ Test(registration, preserves_detail_in_overlapping_exposures) {
     VSIUnlink(sheets[0].path);
     VSIUnlink(sheets[1].path);
     GDALDestroyDriverManager();
+}
+
+Test(registration, preserves_detail_in_overlapping_exposures) {
+    clipped_overlap(0);
+}
+
+Test(registration, detects_clipping_after_a_change_in_black_level) {
+    clipped_overlap(51);
 }
 
 Test(registration, joins_out_of_order_sheets_through_their_exposed_ends) {

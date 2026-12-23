@@ -321,16 +321,31 @@ typedef struct {
     int start, end, difference;
 } Join;
 
+// A scan can be level-adjusted after clipping. The resulting plateau
+// still has no local detail even if it ends below white or above black.
+static bool flat_sample(Image im, int x, int y) {
+    float value = *at(im, x, y);
+
+    if (value <= 1 || value >= 254)
+        return true;
+
+    for (int v = y - 3; v <= y + 3; v++)
+        for (int u = x - 3; u <= x + 3; u++)
+            if (*at(im, u, v) != value)
+                return false;
+
+    return true;
+}
+
 // Compare the same part of the negative in the two original scans.
-// A clipped sample only counts against a sheet when its neighbour
-// preserved a measurable grey level at that location.
+// Count a loss only where the other copy has detail.
 static int exposure_difference(Image a, Image b, Matrix left, Matrix right, Matrix fit, Rect first,
                                Rect next) {
     Matrix to_other = compose(inverse(right), compose(fit, left));
     int lost = 0, count = 0;
 
-    for (int y = 0; y < a.h; y += 8)
-        for (int x = 0; x < a.w; x += 8) {
+    for (int y = 4; y < a.h - 3; y += 8)
+        for (int x = 4; x < a.w - 3; x += 8) {
             Point p = project(left, pt(x, y)), q = project(fit, p);
             if (p.x < first.left || p.x >= first.right || p.y < first.top || p.y >= first.bottom ||
                 q.x < next.left || q.x >= next.right || q.y < next.top || q.y >= next.bottom)
@@ -338,11 +353,10 @@ static int exposure_difference(Image a, Image b, Matrix left, Matrix right, Matr
 
             Point r = project(to_other, pt(x, y));
             int u = (int)lrint(r.x), v = (int)lrint(r.y);
-            if (u < 0 || u >= b.w || v < 0 || v >= b.h)
+            if (u < 3 || u >= b.w - 3 || v < 3 || v >= b.h - 3)
                 continue;
 
-            float x1 = *at(a, x, y), x2 = *at(b, u, v);
-            lost += (x1 <= 1 || x1 >= 254) - (x2 <= 1 || x2 >= 254);
+            lost += flat_sample(a, x, y) - flat_sample(b, u, v);
             count++;
         }
 
