@@ -88,7 +88,7 @@ double place_overlap(GEOSContextHandle_t g, const GEOSGeometry *poly, const GEOS
 }
 
 static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const RoadTest *test,
-                       Scores *stats, const char *code) {
+                       Scores *stats, const char *code, const Camera *camera) {
     double l, t, r, b;
 
     if (!GEOSGeom_getExtent_r(g, poly, &l, &t, &r, &b))
@@ -102,7 +102,7 @@ static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const Ro
     Indices choices =
         around(test->world_index, pt((l + r) * .5, (t + b) * .5), hypot(r - l, b - t) * .5);
     double *values = temporary((size_t)choices.n, sizeof(double));
-    int n = 0, total = 0;
+    int n = 0, total = 0, worst = -1;
 
     for (int k = 0; k < choices.n; k++) {
         int j = choices.ids[k];
@@ -112,8 +112,11 @@ static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const Ro
             continue;
 
         total++;
-        if (isfinite(test->error[j]))
+        if (isfinite(test->error[j])) {
             values[n++] = test->error[j];
+            if (worst < 0 || test->error[j] > test->error[worst])
+                worst = j;
+        }
     }
 
     GEOSPreparedGeom_destroy_r(g, prepared);
@@ -125,10 +128,22 @@ static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const Ro
 
         quantiles(values, n, q);
         ok = n * 5 >= total && q[0] <= 5 && q[1] <= 10;
-        if (!ok)
+        if (!ok) {
             log_line("%s %d/%d road observations, median %.3f m, p80 %.3f m", code, n, total, q[0],
                      q[1]);
-        else
+            // Locate the original pixels before the rejected camera is released.
+            Point raw = negative(camera, test->world[worst]);
+
+            for (int i = 0; i < camera->n; i++) {
+                const Sheet *s = camera->sheet + i;
+                Point p = project(s->transform, raw);
+
+                if (p.x >= s->clip.left && p.x < s->clip.right && p.y >= s->clip.top &&
+                    p.y < s->clip.bottom)
+                    log_line("%s largest road error %.3f m at sheet %d pixel %.0f,%.0f", code,
+                             test->error[worst], i, p.x, p.y);
+            }
+        } else
             stats->supported++;
     }
 
@@ -208,8 +223,8 @@ void check_places(const Frame *f, Map *map, const RoadTest *test, Scores *scores
                 entries[n++] = (Location){i, ratio};
             }
 
-            bool ok =
-                ratio >= 0 && (!(ratio > 0 || named[i]) || road_check(g, poly, test, scores, code));
+            bool ok = ratio >= 0 &&
+                      (!(ratio > 0 || named[i]) || road_check(g, poly, test, scores, code, &camera));
 
             GEOSGeom_destroy_r(g, poly);
             if (!ok)
