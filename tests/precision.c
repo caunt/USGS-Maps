@@ -323,6 +323,24 @@ Test(camera, redistributes_overlap_without_moving_the_edge_windows) {
     discard(spans);
 }
 
+Test(camera, keeps_the_original_apertures_if_the_count_cannot_drop) {
+    int n;
+    FitSpan *spans = fit_axis(24144, false, &n);
+
+    cr_assert_eq(n, 5);
+
+    for (int i = 0; i < n; i++) {
+        int pos = i * 4896;
+
+        cr_assert_eq(spans[i].first, pos);
+        cr_assert_eq(spans[i].past, imin(24144, pos + 4896));
+        cr_assert_eq(spans[i].start, imin(16992, imax(0, pos - 1152)));
+        cr_assert_eq(spans[i].end, imin(24144, spans[i].start + 7200));
+    }
+
+    discard(spans);
+}
+
 Test(coverage, distinguishes_point_locations_from_area_boundaries) {
     Camera camera = {.axis = identity(),
                      .camera = identity(),

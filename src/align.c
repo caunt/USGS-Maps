@@ -28,26 +28,26 @@ FitSpan *fit_axis(int size, bool whole, int *count) {
     int step = parts == 1 ? size : LATTICE * ceiling(size, parts * LATTICE);
     int last = LATTICE * ceiling(imax(0, size - step - 2 * MARGIN), LATTICE);
 
-    // Keep both edge apertures. Divide the space between them in whole
-    // lattice steps so adjacent fits share exactly two margins.
-    int middle = last - step;
-    bool split = middle >= 2 * MARGIN;
+    // Keep the edge apertures. Move interior seams only if the freed
+    // space eliminates at least one fit on this axis.
+    int middle = imax(0, last - step);
+    int inner = ceiling(middle, STEP);
+    bool rebalance = inner > 0 && inner + 2 < parts;
 
-    *count = split ? 2 + ceiling(middle, STEP) : parts;
+    *count = rebalance ? inner + 2 : parts;
     FitSpan *spans = temporary(*count, sizeof *spans);
     int first = 0;
 
     for (int i = 0; i < *count; i++) {
         int past, start, end;
 
-        if (split) {
-            int64_t units = (int64_t)(middle / LATTICE) * i / (*count - 2);
+        if (rebalance) {
+            int64_t units = (int64_t)(middle / LATTICE) * i / inner;
 
             past = i + 1 == *count ? size : step + MARGIN + (int)units * LATTICE;
             start = imax(0, first - MARGIN);
             end = imin(size, past + MARGIN);
         } else {
-            // A short middle strip needs the extra context on its far side.
             past = imin(size, first + step);
             start = imin(imax(0, first - MARGIN), last);
             end = imin(size, start + step + 2 * MARGIN);
