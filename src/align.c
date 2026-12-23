@@ -23,18 +23,25 @@ static int ceiling(int n, int divisor) {
     return n / divisor + (n % divisor != 0);
 }
 
-FitSpan *fit_axis(int size, bool whole, int *count) {
+typedef struct {
+    int parts, step, last, inner;
+} Division;
+
+static Division divide(int size, bool whole) {
     int parts = whole || size <= WINDOW ? 1 : ceiling(size, STEP);
     int step = parts == 1 ? size : LATTICE * ceiling(size, parts * LATTICE);
     int last = LATTICE * ceiling(imax(0, size - step - 2 * MARGIN), LATTICE);
 
-    // Keep the edge apertures. Move interior seams only if the freed
-    // space eliminates at least one fit on this axis.
-    int middle = imax(0, last - step);
-    int inner = ceiling(middle, STEP);
-    bool rebalance = inner > 0 && inner + 2 < parts;
+    return (Division){parts, step, last, ceiling(imax(0, last - step), STEP)};
+}
 
-    *count = rebalance ? inner + 2 : parts;
+FitSpan *fit_axis(int size, int across, bool whole, int *count) {
+    Division a = divide(size, whole), b = divide(across, whole);
+    // Move seams only when the frame needs fewer fits. Keep both edge
+    // apertures and never squeeze a lone interior strip.
+    bool rebalance = a.inner > 1 && (a.inner + 2 < a.parts || b.inner + 2 < b.parts);
+
+    *count = rebalance ? a.inner + 2 : a.parts;
     FitSpan *spans = temporary(*count, sizeof *spans);
     int first = 0;
 
@@ -42,23 +49,23 @@ FitSpan *fit_axis(int size, bool whole, int *count) {
         int past, start, end;
 
         if (rebalance) {
-            int64_t units = (int64_t)(middle / LATTICE) * i / inner;
+            int64_t units = (int64_t)((a.last - a.step) / LATTICE) * i / a.inner;
 
-            past = i + 1 == *count ? size : step + MARGIN + (int)units * LATTICE;
+            past = i + 1 == *count ? size : a.step + MARGIN + (int)units * LATTICE;
             start = imax(0, first - MARGIN);
             end = imin(size, past + MARGIN);
         } else {
-            past = imin(size, first + step);
-            start = imin(imax(0, first - MARGIN), last);
-            end = imin(size, start + step + 2 * MARGIN);
+            past = imin(size, first + a.step);
+            start = imin(imax(0, first - MARGIN), a.last);
+            end = imin(size, start + a.step + 2 * MARGIN);
         }
 
         // Keep the same starting corner for camera orientation, even when
         // an outer region now owns more pixels than before.
-        double offset = .5 * (step - size);
+        double offset = .5 * (a.step - size);
 
         if (*count > 1)
-            offset += (double)step * (parts - 1) * i / (*count - 1);
+            offset += (double)a.step * (a.parts - 1) * i / (*count - 1);
 
         spans[i] = (FitSpan){start, end, first, past, offset};
         first = past;
@@ -117,7 +124,7 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
     bool whole =
         f->panorama && !f->sparse && imax(f->w, f->h) < 11000 && area(f->w, f->h) <= WINDOW * WINDOW;
     int nx, ny;
-    FitSpan *cols = fit_axis(f->w, whole, &nx), *rows = fit_axis(f->h, whole, &ny);
+    FitSpan *cols = fit_axis(f->w, f->h, whole, &nx), *rows = fit_axis(f->h, f->w, whole, &ny);
 
     *count = nx * ny;
     Frame *parts = temporary((size_t)*count, sizeof(Frame));

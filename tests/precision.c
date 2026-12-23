@@ -281,7 +281,7 @@ Test(camera, border_windows_keep_all_pixels_and_the_sampling_lattice) {
 
     for (size_t j = 0; j < sizeof sizes / sizeof sizes[0]; j++) {
         int size = sizes[j], n, pos = 0;
-        FitSpan *spans = fit_axis(size, false, &n);
+        FitSpan *spans = fit_axis(size, size, false, &n);
 
         for (int i = 0; i < n; i++) {
             FitSpan s = spans[i];
@@ -305,7 +305,7 @@ Test(camera, border_windows_keep_all_pixels_and_the_sampling_lattice) {
 
 Test(camera, redistributes_overlap_without_moving_the_edge_windows) {
     int n;
-    FitSpan *spans = fit_axis(60000, false, &n);
+    FitSpan *spans = fit_axis(60000, 58080, false, &n);
 
     cr_assert_eq(n, 12);
     cr_assert_eq(spans[0].end, 4752 + 2304);
@@ -317,7 +317,14 @@ Test(camera, redistributes_overlap_without_moving_the_edge_windows) {
     }
 
     discard(spans);
-    spans = fit_axis(10944, true, &n);
+    spans = fit_axis(58080, 60000, false, &n);
+    cr_assert_eq(n, 12);
+
+    for (int i = 1; i < n; i++)
+        cr_assert_eq(spans[i - 1].end - spans[i].start, 2304);
+
+    discard(spans);
+    spans = fit_axis(10944, 2808, true, &n);
     cr_assert_eq(n, 1);
     cr_assert_eq(spans[0].end, 10944);
     discard(spans);
@@ -325,7 +332,7 @@ Test(camera, redistributes_overlap_without_moving_the_edge_windows) {
 
 Test(camera, keeps_the_original_apertures_if_the_count_cannot_drop) {
     int n;
-    FitSpan *spans = fit_axis(24144, false, &n);
+    FitSpan *spans = fit_axis(24144, 2808, false, &n);
 
     cr_assert_eq(n, 5);
 

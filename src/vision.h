@@ -242,4 +242,4 @@ typedef struct {
     double offset;   // Nominal centre relative to the frame centre.
 } FitSpan;
 
-FitSpan *fit_axis(int size, bool whole, int *count);
+FitSpan *fit_axis(int size, int across, bool whole, int *count);
