@@ -683,8 +683,11 @@ static void exposure_motion(Frame *f, Point *delta, bool final) {
         double gain = len2(d) / (len2(d) + variance);
 
         if (distance) {
-            // Do not feed subpixel sampling noise back into the camera.
-            gain = fmax(0., 1. - variance / fmax(1e-12, len2(d)));
+            // The mean of two independent 10 m matches contributes half
+            // the two-axis quantization variance of a single match.
+            double noise = variance + 10. * 10. / 12.;
+
+            gain = fmax(0., 1. - noise / fmax(1e-12, len2(d)));
             gain /= 1. + pow(distance[i] / 85., 4);
         }
 

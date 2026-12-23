@@ -256,15 +256,20 @@ void fit_parallax(const Frame *f, Grid z, Matches matches, const float *scores, 
     double tilt = 1. / (ray * ray), bend = 1. / (change * change);
     Surface s = {.terms = temporary((size_t)matches.n, sizeof(Match)),
                  .count = matches.n,
-                 .precision = {tilt, tilt, bend, bend},
                  .coefficients = temporary(area(matches.n, BINS), sizeof(double))};
 
+    double discrepancy = 0, xx = 0, xy = 0, yy = 0;
+
     for (int i = 0; i < matches.n; i++) {
-        // Fit the residual of the smoothed field that will actually be
-        // applied, in the same local coordinates as the terrain grid.
         Point p = matches.a[i].p;
 
         s.terms[i] = (Match){sample_grid(&z, p), sample_grid(&g, p)};
+        Point slope = s.terms[i].p;
+
+        discrepancy += len2(sub(s.terms[i].d, matches.a[i].d));
+        xx += slope.x * slope.x;
+        xy += slope.x * slope.y;
+        yy += slope.y * slope.y;
         double *values = s.coefficients + (size_t)i * BINS;
 
         for (int j = 0; j < BINS; j++)
@@ -275,6 +280,24 @@ void fit_parallax(const Frame *f, Grid z, Matches matches, const float *scores, 
 
         for (int j = 0; j < SIDE; j++)
             spline_line(values + j * SIDE, 1);
+    }
+
+    // A sampled position has variance 1/12 per axis. Preserve the local
+    // measurement where the two fields agree at that precision. Shrink
+    // excess scatter towards the applied field, with more regularization
+    // if the terrain cannot distinguish the two slope components.
+    double variance = 2. / 12.;
+    double excess = fmax(0., 1. - variance * matches.n / fmax(1e-12, discrepancy));
+    double leverage = .5 * (xx + yy - hypot(xx - yy, 2. * xy));
+    double prior = 1. - (1. - excess) * clamp(leverage * change * change / variance, 0, 1);
+
+    s.precision[0] = s.precision[1] = tilt * prior;
+    s.precision[2] = s.precision[3] = bend * prior;
+
+    for (int i = 0; i < matches.n; i++) {
+        Point d = matches.a[i].d;
+
+        s.terms[i].d = add(d, mul(sub(s.terms[i].d, d), excess));
     }
 
     double parameters[4] = {0};
