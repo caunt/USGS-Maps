@@ -151,6 +151,14 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
     for (int y = 0; y < ny; y++)
         for (int x = 0; x < nx; x++) {
             double radius = len2(pt(cols[x].offset, rows[y].offset));
+            // A sparse strip can have a blank centre. Start the camera
+            // fit at a measured section and follow its overlaps outward.
+            if (f->sparse) {
+                Point middle =
+                    pt(.5 * (cols[x].start + cols[x].end), .5 * (rows[y].start + rows[y].end));
+                radius = len2(sub(add(f->origin, middle), f->anchor));
+            }
+
             starts[n++] = (Start){x, y, f->panorama ? radius : -radius};
         }
 

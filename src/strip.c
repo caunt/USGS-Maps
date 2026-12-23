@@ -331,8 +331,9 @@ static void fit_section(int i, void *data) {
     rewind_work(mark);
 }
 
-static int fit_strip(Camera *c, Bounds box, double width, int factor, Image film, Image target,
-                     Point pad, bool guided, int sizes[SECTIONS], Vote votes[SECTIONS][2 * OPTIONS]) {
+static int fit_strip(Frame *f, Bounds box, double width, int factor, Image film, Image target, Point pad,
+                     bool guided, int sizes[SECTIONS], Vote votes[SECTIONS][2 * OPTIONS]) {
+    Camera *c = &f->camera;
     double height = box.bottom - box.top, xspan = c->span.x * 4, yspan = c->span.y * 4;
     int half = (int)fmin(film.h * .39, film.w * .16);
     int xs[SECTIONS];
@@ -411,6 +412,7 @@ static int fit_strip(Camera *c, Bounds box, double width, int factor, Image film
                         start = left;
                         sign = u.sign;
                         n = 0;
+                        double peak = 0;
 
                         for (int t = 0; t < SECTIONS; t++)
                             if (picks[t] >= 0) {
@@ -419,6 +421,11 @@ static int fit_strip(Camera *c, Bounds box, double width, int factor, Image film
                                 design[n * 2] = sign < 0 ? xspan - nominal : nominal;
                                 design[n * 2 + 1] = 1;
                                 Point actual = sub(mul(add(win.p, pt(.5, .5)), DOWNSAMPLE), pad);
+                                if (win.score > peak) {
+                                    f->anchor = actual;
+                                    peak = win.score;
+                                }
+
                                 right[n * 2] = actual.x;
                                 right[n * 2 + 1] = actual.y;
                                 ratios[n] =
@@ -450,10 +457,9 @@ static int fit_strip(Camera *c, Bounds box, double width, int factor, Image film
 }
 
 int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Image target, Point pad) {
-    Camera *c = &f->camera;
     int sizes[SECTIONS] = {0};
     Vote votes[SECTIONS][2 * OPTIONS];
-    int n = fit_strip(c, box, width, factor, film, target, pad, false, sizes, votes);
+    int n = fit_strip(f, box, width, factor, film, target, pad, false, sizes, votes);
 
     // Refine a sparse but coherent pose with the camera's local scale.
     // If no pose was found, discard the unrelated peaks and measure
@@ -464,7 +470,7 @@ int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Imag
         if (!initial)
             memset(sizes, 0, sizeof sizes);
 
-        n = fit_strip(c, box, width, factor, film, target, pad, true, sizes, votes);
+        n = fit_strip(f, box, width, factor, film, target, pad, true, sizes, votes);
     }
 
     f->sparse = 2 * (initial ? initial : n) < SECTIONS;

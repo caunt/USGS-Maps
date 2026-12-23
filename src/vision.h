@@ -30,7 +30,7 @@ typedef struct {
     Matrix ground, plane;
     Point scale;
     int w, h;
-    Point origin;
+    Point origin, anchor;
     Bounds core, extent;
     bool panorama, sparse, narrow;
     Image reference, detail, road_evidence;

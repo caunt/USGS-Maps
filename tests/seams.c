@@ -142,8 +142,10 @@ Test(registration, joins_out_of_order_sheets_through_their_exposed_ends) {
     GDALDestroyDriverManager();
 }
 
+enum StripImage { EMPTY, TEXTURE, GAP_IN_CENTER };
+
 static void sweep(void *arg) {
-    bool pattern = *(const bool *)arg;
+    enum StripImage pattern = *(const enum StripImage *)arg;
 
     enum { W = 196, H = 48, M = 378, PAD = 24 };
 
@@ -163,6 +165,9 @@ static void sweep(void *arg) {
 
         for (int j = 0; j < H; j++)
             for (int i = 0; i < W; i++) {
+                if (pattern == GAP_IN_CENTER && i >= W / 3 && i < 2 * W / 3)
+                    continue;
+
                 double a = ((i + .5) / W - .5) * 2 * c.theta;
                 double x = (.5 - .5 * tan(a) / tan(c.theta)) * M;
                 double y = H * .5 - (j + .5 - H * .5) * cos(.7 * c.theta) / cos(a);
@@ -177,17 +182,29 @@ static void sweep(void *arg) {
 
     cr_assert_geq(n, 4);
     cr_assert(c.flip);
+    cr_assert_gt(frame.anchor.x, 0.);
+    cr_assert_lt(frame.anchor.x, M * 16.);
+    cr_assert_float_eq(frame.anchor.y, H * 8., H * 2.);
+    if (pattern == GAP_IN_CENTER)
+        cr_assert_gt(fabs(frame.anchor.x - M * 8.), M);
+
     cr_assert_float_eq(c.camera.v[0], 1., .04);
     cr_assert_float_eq(c.camera.v[4], 1., .05);
 }
 
 Test(registration, follows_panorama_scale_from_center_to_edges) {
-    bool texture = true;
+    enum StripImage texture = TEXTURE;
 
     cr_assert(attempt(sweep, &texture), "%s", failure_reason());
-    texture = false;
+    texture = EMPTY;
     cr_assert_not(attempt(sweep, &texture));
     cr_assert_str_eq(failure_reason(), "inconsistent panorama landmarks");
+}
+
+Test(registration, calibrates_on_a_visible_section_when_the_middle_is_empty) {
+    enum StripImage texture = GAP_IN_CENTER;
+
+    cr_assert(attempt(sweep, &texture), "%s", failure_reason());
 }
 
 Test(registration, detects_only_a_straight_unexposed_margin) {

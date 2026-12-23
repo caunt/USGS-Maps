@@ -326,7 +326,7 @@ void coarse(Frame *f, Image film, Image target, bool first) {
 
         // Centre the next search on the projection fitted in the overlap.
         // The new window still has to supply its own inliers at each scale.
-        if (s.height_scale > 0 && s.overlap.n)
+        if (s.overlap.n)
             seed_pose(&s, s.overlap, 16);
 
         // Filter the same training pixels once for all four scales.
