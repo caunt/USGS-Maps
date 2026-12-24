@@ -504,9 +504,14 @@ void constrain_lines(Frame *f, RoadData *data, const Point *prior) {
             double variance = len2(f->scale) / 12.;
             double noise = mass * ROAD_SIGMA * ROAD_SIGMA;
 
+            // The solution already includes the unit prior. Scale its
+            // confidence continuously so repeated observations can resolve
+            // a real displacement smaller than one scanner sample.
+            double power = len2(correction);
+
             gain = clamp(weak / fmax(1.e-12, mass), 0., 1.) *
-                   clamp(explained / fmax(1.e-12, q.power + noise), 0., 1.) *
-                   fmax(0., 1. - variance / fmax(1.e-12, len2(correction)));
+                   clamp(explained / fmax(1.e-12, q.power + noise), 0., 1.) * power /
+                   fmax(1.e-12, power + variance);
         }
 
         delta[i] = mul(correction, .1 * gain / sqrt(1. + len2(correction) / 25.));
