@@ -367,6 +367,8 @@ static void crossing_roads(bool dark) {
     Point *parallel = road_motion(&f, &roads_here, true);
 
     cr_assert_eq(length(parallel[node]), 0.);
+    constrain_lines(&f, &roads_here, NULL);
+    cr_assert_eq(length(f.camera.grid.v[node]), 0.);
 
     for (int i = COUNT / 2; i < COUNT; i++)
         roads_here.section[i].key++;
@@ -391,6 +393,13 @@ static void crossing_roads(bool dark) {
 
         cr_assert_arr_eq(serial, parallel_field, area(f.camera.grid.w, f.camera.grid.h) * sizeof(Point));
     }
+
+    constrain_lines(&f, &roads_here, NULL);
+    Point measured = mul(f.camera.grid.v[node], 10.);
+
+    cr_assert_gt(measured.x, 0.);
+    cr_assert_lt(measured.y, 0.);
+    cr_assert_lt(length(sub(measured, pt(2, -2))), hypot(2., 2.));
 
     rewind_work(NULL);
     VSIUnlink(sheet.path);

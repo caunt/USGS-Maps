@@ -401,7 +401,7 @@ Point *road_motion(Frame *f, RoadData *data, bool fine) {
 // The pooled displacement is well constrained across a valley road but
 // poorly determined along it. Fit only the measured normal component.
 typedef struct {
-    double xx, xy, yy, bx, by;
+    double xx, xy, yy, bx, by, power;
 } AxisFit;
 
 void constrain_lines(Frame *f, RoadData *data, const Point *prior) {
@@ -473,6 +473,7 @@ void constrain_lines(Frame *f, RoadData *data, const Point *prior) {
                 q->yy += w * nrm.y * nrm.y;
                 q->bx += w * nrm.x * estimate;
                 q->by += w * nrm.y * estimate;
+                q->power += w * estimate * estimate;
             }
     }
 
@@ -483,12 +484,30 @@ void constrain_lines(Frame *f, RoadData *data, const Point *prior) {
 
         q.xx += 1.;
         q.yy += 1.;
-        q.bx += 10. * prior[i].x;
-        q.by += 10. * prior[i].y;
+        if (prior) {
+            q.bx += 10. * prior[i].x;
+            q.by += 10. * prior[i].y;
+        }
+
         double det = q.xx * q.yy - q.xy * q.xy;
         Point correction = pt((q.yy * q.bx - q.xy * q.by) / det, (q.xx * q.by - q.xy * q.bx) / det);
 
-        delta[i] = mul(correction, .1 / sqrt(1. + len2(correction) / 25.));
+        double gain = 1.;
+
+        if (!prior) {
+            // Without an optical anchor, require different road directions.
+            // The regularized normal equations give the reduction in
+            // profile error as d dot (b + d).
+            double mass = fit[i].xx + fit[i].yy;
+            double weak = mass - hypot(fit[i].xx - fit[i].yy, 2 * fit[i].xy);
+            double explained = dot2(correction, pt(q.bx, q.by)) + len2(correction);
+            double noise = mass * (ROAD_SIGMA * ROAD_SIGMA + len2(f->scale) / 12.);
+
+            gain = clamp(weak / fmax(1.e-12, mass), 0., 1.) *
+                   clamp(explained / fmax(1.e-12, q.power + noise), 0., 1.);
+        }
+
+        delta[i] = mul(correction, .1 * gain / sqrt(1. + len2(correction) / 25.));
     }
 
     update_grid(g, delta);

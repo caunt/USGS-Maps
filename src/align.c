@@ -405,8 +405,11 @@ static void solve(void *arg) {
 
         apply(&f, parts, count, weights, residuals, fine ? refine_roads : refine_ridges);
         discard(residuals);
-        if (!fine && f.rugged && f.shadows) {
-            Point *image_motion = adjustment(&f, parts, count, weights, NULL, final_exposure);
+        if (!fine) {
+            Point *image_motion = NULL;
+
+            if (f.rugged && f.shadows)
+                image_motion = adjustment(&f, parts, count, weights, NULL, final_exposure);
 
             constrain_lines(&f, lines, image_motion);
             discard(image_motion);
