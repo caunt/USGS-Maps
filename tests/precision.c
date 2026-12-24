@@ -543,6 +543,20 @@ Test(camera, elevated_black_level_does_not_hide_a_gate) {
     discard(a.p);
 }
 
+Test(camera, only_disjoint_camera_windows_share_a_guided_fit) {
+    Frame frames[4] = {{.origin = {-1600, 0}, .w = 1200, .h = 900},
+                       {.origin = {300, 0}, .w = 1000, .h = 900},
+                       {.origin = {-500, 900}, .w = 1400, .h = 600},
+                       {.origin = {-700, 400}, .w = 1200, .h = 600}};
+
+    cr_assert_eq(disjoint_windows(frames, 4), 3);
+    frames[2].origin.y--;
+    cr_assert_eq(disjoint_windows(frames, 4), 2);
+    frames[1].origin.x = -401;
+    cr_assert_eq(disjoint_windows(frames, 4), 1);
+    cr_assert_eq(disjoint_windows(frames, 1), 1);
+}
+
 Test(camera, border_windows_keep_all_pixels_and_the_sampling_lattice) {
     const int sizes[] = {7008, 7200, 7224, 9792, 9816, 10968, 12336, 24144, 26160, 55896, 60000};
 

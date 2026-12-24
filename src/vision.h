@@ -275,3 +275,4 @@ typedef struct {
 } FitSpan;
 
 FitSpan *fit_axis(int size, int across, bool whole, int *count);
+int disjoint_windows(const Frame *parts, int count);

@@ -129,6 +129,19 @@ static void fit_part(int i, void *data) {
     fit_window(part, false);
 }
 
+// Guided windows read measurements from earlier overlapping neighbours.
+// Windows on opposite sides of the calibrated region can run together.
+int disjoint_windows(const Frame *parts, int count) {
+    for (int i = 1; i < count; i++)
+        for (int j = 0; j < i; j++) {
+            Point d = sub(parts[i].origin, parts[j].origin);
+            if (d.x < parts[j].w && d.x > -parts[i].w && d.y < parts[j].h && d.y > -parts[i].h)
+                return i;
+        }
+
+    return count;
+}
+
 static Frame *fit_all(Frame *f, int *count, double *weights) {
     // Use one terrain model across all overlapping windows.
     if (f->panorama && !f->narrow) {
@@ -180,43 +193,39 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
         part->camera.grid = new_grid(part->w / GAP + 2, part->h / GAP + 2, part->origin, GAP);
     }
 
-    // Calibrate the shared sweep first. Only sparse strips need control
-    // points from a previous region, so keep those fits sequential.
-    bool independent = !f->guided && n > 1;
-
     log_line("%s fitting %d windows", f->film->id, n);
-    if (independent) {
-        start_window(parts, true);
-        f->camera.camera = parts->camera.camera;
-        f->camera.flip = parts->camera.flip;
+    int next = 0;
 
-        for (int i = 1; i < n; i++) {
-            parts[i].camera.camera = f->camera.camera;
-            parts[i].camera.flip = f->camera.flip;
-        }
+    if (n == 1) {
+        fit_window(parts, true);
+        f->origin = parts->origin;
+        f->extent = parts->extent;
+        f->camera.grid.origin = parts->origin;
+        f->camera.base = parts->camera.base;
+        next = 1;
+    } else {
+        start_window(parts, true);
     }
+
+    f->camera.camera = parts->camera.camera;
+    f->camera.flip = parts->camera.flip;
 
     for (int i = 0; i < n; i++) {
         Frame *part = parts + i;
 
-        if (independent) {
-            if (i % app.threads == 0)
-                parallel_for(imin(app.threads, n - i), fit_part, part);
-        } else {
-            part->controls = f->controls;
-            part->camera.camera = f->camera.camera;
-            part->camera.flip = f->camera.flip;
-            fit_window(part, i == 0);
-            if (!i) {
-                f->camera.camera = part->camera.camera;
-                f->camera.flip = part->camera.flip;
-                if (n == 1) {
-                    f->origin = part->origin;
-                    f->extent = part->extent;
-                    f->camera.grid.origin = part->origin;
-                    f->camera.base = part->camera.base;
-                }
+        if (i == next) {
+            int batch = imin(app.threads, n - i);
+
+            next += f->guided ? disjoint_windows(part, batch) : batch;
+
+            for (int j = imax(i, 1); j < next; j++) {
+                parts[j].camera.camera = f->camera.camera;
+                parts[j].camera.flip = f->camera.flip;
+                if (f->guided)
+                    parts[j].controls = f->controls;
             }
+
+            parallel_for(next - i, fit_part, part);
         }
 
         f->refine_drift |= part->refine_drift;
