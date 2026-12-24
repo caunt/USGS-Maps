@@ -275,6 +275,26 @@ Test(registration, detects_an_outer_black_leader_without_cutting_dark_scene_rows
     rewind_work(NULL);
 }
 
+Test(registration, perpendicular_scanner_margins_do_not_displace_each_other) {
+    Image scan = image(480, 240);
+
+    for (int y = 22; y < scan.h; y++)
+        for (int x = 50; x < scan.w; x++)
+            *at(scan, x, y) = 130;
+
+    cr_assert_eq(blank_margin(scan, false), 48);
+    Rect box = exposure_rows(scan, (Rect){0, 0, 480, 240});
+
+    cr_assert_eq(box.top, 20);
+
+    for (int y = 22; y < 100; y++)
+        for (int x = 50; x < scan.w; x++)
+            *at(scan, x, y) = 0;
+
+    cr_assert_eq(blank_margin(scan, false), 0);
+    rewind_work(NULL);
+}
+
 Test(registration, distinguishes_detached_print_from_faint_photographic_detail) {
     Image scan = image(1024, 200);
 

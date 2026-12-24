@@ -5,6 +5,7 @@
 // black margin. Retain two preview columns outside the first image pixels.
 static int edge_width(Image im, bool right, int start, int gap, float black) {
     double *edges = temporary((size_t)im.h, sizeof(double));
+    int found = 0;
 
     for (int y = 0; y < im.h; y++) {
         int x = gap;
@@ -12,10 +13,19 @@ static int edge_width(Image im, bool right, int start, int gap, float black) {
         while (x < im.w && *at(im, right ? im.w - 1 - x : x, y) < 10)
             x++;
 
-        edges[y] = x;
+        // The perpendicular scanner border has no edge on this axis.
+        // It still counts against the required full-height support below.
+        if (x < im.w)
+            edges[found++] = x;
     }
 
-    int lo = (int)floor(percentile(edges, im.h, .05)), hi = (int)ceil(percentile(edges, im.h, .95));
+    if (found * 5 < im.h * 4) {
+        discard(edges);
+
+        return 0;
+    }
+
+    int lo = (int)floor(percentile(edges, found, .05)), hi = (int)ceil(percentile(edges, found, .95));
 
     discard(edges);
     if (lo - start < imax(5, im.w / 100) || lo <= gap + 2 || hi >= im.w - 1 ||
