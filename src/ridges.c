@@ -133,7 +133,8 @@ static void observe_line(Image *moments, Point p, Point n, double displacement, 
         }
 }
 
-static void sample_lines(Frame *f, Image *moments, const Point *prior, double uncertainty) {
+static void sample_lines(Frame *f, Image *moments, Image groups[2][CHANNELS], const Point *prior,
+                         double uncertainty) {
     Image ref = f->detail, scan = render(f, .5, false);
     const Grid *g = &f->camera.grid;
 
@@ -150,9 +151,6 @@ static void sample_lines(Frame *f, Image *moments, const Point *prior, double un
             int x = (int)lrint(p.x / (2 * GAP)), y = (int)lrint(p.y / (2 * GAP));
             double projection = dot2(prior[y * g->w + x], n);
 
-            if (!uncertainty && projection == 0.)
-                continue;
-
             LinePeak a = line_position(ref, p, n, polarity);
             if (!a.strength || fabs(a.position) > 1.5)
                 continue;
@@ -162,12 +160,13 @@ static void sample_lines(Frame *f, Image *moments, const Point *prior, double un
                 continue;
 
             double displacement = (b.position - a.position) * 5;
+            double w =
+                fmin(1, a.strength * b.strength / (20 * 20)) / (1 + displacement * displacement / 225.);
+            observe_line(groups[(i / 4 + j / 4) & 1], p, n, displacement, w);
             if (fabs(projection) >= uncertainty && projection * displacement <= 0)
                 continue;
 
             double error = displacement - projection;
-            double w =
-                fmin(1, a.strength * b.strength / (20 * 20)) / (1 + displacement * displacement / 225.);
             double precision = uncertainty ? projection * projection /
                                                  (projection * projection + uncertainty * uncertainty)
                                            : 1.;
@@ -176,6 +175,45 @@ static void sample_lines(Frame *f, Image *moments, const Point *prior, double un
         }
 
     discard(scan.p);
+}
+
+// Straight features only measure motion across their normals. Both
+// training groups must independently constrain both axes before a
+// crossing can refine the camera without a nearby mapped road.
+static Point crossing_motion(Image groups[2][CHANNELS], int k, Point prior) {
+    const double area_factor = 2. * M_PI * 6. * 6.;
+    double noise = 0;
+    Point estimates[2];
+
+    for (int i = 0; i < 2; i++) {
+        const Image *a = groups[i];
+        double xx = a[XX].p[k], yy = a[YY].p[k], xy = a[XY].p[k];
+        double u = a[BX].p[k], v = a[BY].p[k], mass = xx + yy;
+        double support = .5 * (mass - hypot(xx - yy, 2 * xy)) * area_factor;
+
+        if (support < 2. || mass * area_factor < 8.)
+            return prior;
+
+        double det = xx * yy - xy * xy;
+        Point d = pt((u * yy - v * xy) / det, (v * xx - u * xy) / det);
+
+        estimates[i] = d;
+        double scatter = fmax(0., a[SS].p[k] - u * d.x - v * d.y) / mass;
+
+        // Quantization of the two 5 m profiles also limits precision.
+        noise += (scatter + 2. * 25. / 12.) / support;
+    }
+
+    double difference = len2(sub(estimates[0], estimates[1]));
+
+    if (difference > ROAD_SIGMA * ROAD_SIGMA)
+        return prior;
+
+    Point d = sub(mul(add(estimates[0], estimates[1]), .5), prior);
+    double power = len2(d);
+    double gain = fmax(0., 1. - .25 * (noise + difference) / fmax(1e-12, power));
+
+    return add(prior, mul(d, gain / sqrt(1. + power / (ROAD_SIGMA * ROAD_SIGMA))));
 }
 
 typedef struct {
@@ -277,20 +315,28 @@ static Point fill_gap(const Neighbours *n, int k, Point road, Point optical, dou
 void refine_ridges(Frame *f, Point *delta) {
     void *mark = checkpoint();
     const Grid *g = &f->camera.grid;
-    Image moments[CHANNELS];
+    Image moments[CHANNELS], groups[2][CHANNELS];
 
-    for (int i = 0; i < CHANNELS; i++)
+    for (int i = 0; i < CHANNELS; i++) {
         moments[i] = image(g->w, g->h);
+
+        for (int j = 0; j < 2; j++)
+            groups[j][i] = image(g->w, g->h);
+    }
 
     // A consistent fine contour fit already resolves both directions. In
     // underexposed, rough terrain where the two scales disagree, ridges resolve
     // motion across it within the uncertainty of the native road filter.
     bool ambiguous = f->shadows && f->rugged && !f->refine_drift && f->road_evidence.p;
 
-    sample_lines(f, moments, delta, ambiguous ? ROAD_SIGMA : 0.);
+    sample_lines(f, moments, groups, delta, ambiguous ? ROAD_SIGMA : 0.);
 
-    for (int i = 0; i < CHANNELS; i++)
+    for (int i = 0; i < CHANNELS; i++) {
         gaussian(moments[i], moments[i], 1, 0, true);
+
+        for (int j = 0; j < 2; j++)
+            gaussian(groups[j][i], groups[j][i], 6., 0, true);
+    }
 
     Point *base = temporary(area(g->w, g->h), sizeof(Point));
 
@@ -357,7 +403,7 @@ void refine_ridges(Frame *f, Point *delta) {
 
         Point extra = add(regional[k], mul(sub(shift, base[k]), weight.p[k]));
 
-        delta[k] = add(base[k], extra);
+        delta[k] = crossing_motion(groups, k, add(base[k], extra));
     }
 
     rewind_work(mark);

@@ -819,6 +819,52 @@ Test(registration, shadow_reconstruction_keeps_blank_and_exposed_regions) {
     rewind_work(NULL);
 }
 
+static Point crossing_grid(bool disagree) {
+    enum { N = 960, PERIOD = 2 * PATCH };
+
+    Sheet sheet = {.w = N, .h = N, .clip = {0, 0, N, N}, .transform = identity()};
+    Image film = image(N, N);
+    Frame frame = {.w = N / 2,
+                   .h = N / 2,
+                   .scale = {5, 5},
+                   .detail = image(N, N),
+                   .sheets = &film,
+                   .camera = {.sheet = &sheet,
+                              .n = 1,
+                              .theta = .0001,
+                              .span = {N / 8, N / 8},
+                              .bounds = {-.5, -.5, N - .5, N - .5},
+                              .camera = identity(),
+                              .grid = new_grid(N / (2 * GAP) + 2, N / (2 * GAP) + 2, pt(0, 0), GAP)}};
+    Grid g = frame.camera.grid;
+
+    for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++) {
+            int shift = disagree && (x / PERIOD + y / PERIOD) % 2 ? -1 : 1;
+            int u = x % PERIOD - PATCH, v = y % PERIOD - PATCH;
+            *at(frame.detail, x, y) = !u || !v ? 220 : 30;
+            *at(film, x, y) = u == shift || v == shift ? 220 : 30;
+        }
+
+    Point *delta = temporary(area(g.w, g.h), sizeof(Point));
+
+    refine_ridges(&frame, delta);
+    Point d = delta[(g.h / 2) * g.w + g.w / 2];
+
+    rewind_work(NULL);
+
+    return d;
+}
+
+Test(registration, crossing_directions_must_agree_across_training_blocks) {
+    Point d = crossing_grid(false);
+
+    cr_assert_gt(d.x, 0.);
+    cr_assert_gt(d.y, 0.);
+    cr_assert_leq(length(d), ROAD_SIGMA);
+    cr_assert_eq(length(crossing_grid(true)), 0.);
+}
+
 Test(registration, compressed_greys_use_training_contrast_without_inventing_texture) {
     Image a = image(8 * PATCH, 4 * PATCH), b = image(a.w, a.h), map = image(a.w, a.h);
 
