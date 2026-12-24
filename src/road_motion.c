@@ -501,10 +501,12 @@ void constrain_lines(Frame *f, RoadData *data, const Point *prior) {
             double mass = fit[i].xx + fit[i].yy;
             double weak = mass - hypot(fit[i].xx - fit[i].yy, 2 * fit[i].xy);
             double explained = dot2(correction, pt(q.bx, q.by)) + len2(correction);
-            double noise = mass * (ROAD_SIGMA * ROAD_SIGMA + len2(f->scale) / 12.);
+            double variance = len2(f->scale) / 12.;
+            double noise = mass * ROAD_SIGMA * ROAD_SIGMA;
 
             gain = clamp(weak / fmax(1.e-12, mass), 0., 1.) *
-                   clamp(explained / fmax(1.e-12, q.power + noise), 0., 1.);
+                   clamp(explained / fmax(1.e-12, q.power + noise), 0., 1.) *
+                   fmax(0., 1. - variance / fmax(1.e-12, len2(correction)));
         }
 
         delta[i] = mul(correction, .1 * gain / sqrt(1. + len2(correction) / 25.));

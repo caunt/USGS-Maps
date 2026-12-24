@@ -339,6 +339,11 @@ Test(camera, corrects_one_sided_drift_without_moving_flat_or_symmetric_fields) {
     Point mid = pt(3.5 * GAP, 0);
 
     cr_assert_lt(length(edge_trend(&m, tree, mid, pt(.04 * mid.x, 2), 52)), 1e-8);
+    // This point is close to the boundary and unevenly supported,
+    // but has observations on both sides.
+    Point inside = pt(1.25 * GAP, 0);
+
+    cr_assert_eq(length(edge_trend(&m, tree, inside, pt(1.4, 2), 52)), 0.);
 
     for (int i = 0; i < N; i++)
         controls[i].d = pt(3, 1);

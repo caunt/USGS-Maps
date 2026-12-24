@@ -608,7 +608,14 @@ Point edge_trend(const Matches *samples, const Tree *tree, Point p, Point motion
 
     for (int i = 0; i < n; i++) {
         Match m = samples->a[near[i].i];
-        double d = dot2(sub(m.p, p), axis) - distance;
+        // A biased centroid can also arise from uneven sampling inside
+        // the image. Extrapolate only beyond the observed positions.
+        double projection = dot2(sub(m.p, p), axis);
+
+        if (projection <= 0)
+            return pt(0, 0);
+
+        double d = projection - distance;
         Point error = sub(m.d, mean);
 
         spread += weight[i] * d * d;

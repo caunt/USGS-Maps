@@ -180,7 +180,7 @@ static void sample_lines(Frame *f, Image *moments, Image groups[2][CHANNELS], co
 // Straight features only measure motion across their normals. Both
 // training groups must independently constrain both axes before a
 // crossing can refine the camera without a nearby mapped road.
-static Point crossing_motion(Image groups[2][CHANNELS], int k, Point prior) {
+static Point crossing_motion(Image groups[2][CHANNELS], int k, Point prior, double variance) {
     const double area_factor = 2. * M_PI * 6. * 6.;
     double noise = 0;
     Point estimates[2];
@@ -211,7 +211,9 @@ static Point crossing_motion(Image groups[2][CHANNELS], int k, Point prior) {
 
     Point d = sub(mul(add(estimates[0], estimates[1]), .5), prior);
     double power = len2(d);
-    double gain = fmax(0., 1. - .25 * (noise + difference) / fmax(1e-12, power));
+    // Both estimates come from the same sampled negative. Their shared
+    // quantization uncertainty does not shrink with the number of lines.
+    double gain = fmax(0., 1. - (variance + .25 * (noise + difference)) / fmax(1e-12, power));
 
     return add(prior, mul(d, gain / sqrt(1. + power / (ROAD_SIGMA * ROAD_SIGMA))));
 }
@@ -403,7 +405,7 @@ void refine_ridges(Frame *f, Point *delta) {
 
         Point extra = add(regional[k], mul(sub(shift, base[k]), weight.p[k]));
 
-        delta[k] = crossing_motion(groups, k, add(base[k], extra));
+        delta[k] = crossing_motion(groups, k, add(base[k], extra), len2(f->scale) / 12.);
     }
 
     rewind_work(mark);
