@@ -81,7 +81,7 @@ static Costs fine_match(Image target, Image photo, int pitch) {
     return a;
 }
 
-static void proximity(const Matches *m, const Grid *g, double *distances) {
+static Tree *proximity(const Matches *m, const Grid *g, double *distances) {
     Point *p = temporary((size_t)m->n, sizeof(Point));
 
     for (int k = 0; k < m->n; k++)
@@ -98,8 +98,7 @@ static void proximity(const Matches *m, const Grid *g, double *distances) {
             distances[y * g->w + x] = nearest_point.distance;
         }
 
-    discard(index);
-    discard(p);
+    return index;
 }
 
 static Matches contours(const Frame *f, Image photo, Image *film, Image *target) {
@@ -575,6 +574,58 @@ static double boundary_weight(Span span, int position, double radius) {
     return exp(-.5 * d * d);
 }
 
+// At an exposure edge the centroid of nearby controls is displaced
+// towards the interior. Estimate the trend along that direction and
+// extrapolate by at most one observed standard deviation.
+Point edge_trend(const Matches *samples, const Tree *tree, Point p, Point motion, double radius) {
+    Neighbour near[NEAREST_CONTROLS];
+    int n = nearest(tree, p, NEAREST_CONTROLS, near);
+    double weight[NEAREST_CONTROLS], sum = 0, squares = 0;
+    Point center = {0}, mean = {0};
+
+    for (int i = 0; i < n; i++) {
+        Match m = samples->a[near[i].i];
+        double r = near[i].distance / radius;
+        double w = exp(-.5 * r * r) / (1. + len2(sub(m.d, motion)) / 25.);
+
+        weight[i] = w;
+        center = add(center, mul(sub(m.p, p), w));
+        mean = add(mean, mul(m.d, w));
+        sum += w;
+        squares += w * w;
+    }
+
+    if (sum < .05 || len2(center) < 1e-12 || sum * sum < 8 * squares)
+        return pt(0, 0);
+
+    double effective = sum * sum / squares;
+    double distance = length(center) / sum;
+    Point axis = mul(center, 1. / length(center));
+
+    mean = mul(mean, 1. / sum);
+    double spread = 0, power = 0;
+    Point cross = {0};
+
+    for (int i = 0; i < n; i++) {
+        Match m = samples->a[near[i].i];
+        double d = dot2(sub(m.p, p), axis) - distance;
+        Point error = sub(m.d, mean);
+
+        spread += weight[i] * d * d;
+        power += weight[i] * len2(error);
+        cross = add(cross, mul(error, weight[i] * d));
+    }
+
+    if (spread < 1e-9 || power < 1e-9 || distance * distance * effective * sum <= spread)
+        return pt(0, 0);
+
+    // Adjust the explained variance for the fitted intercept and slope.
+    double score = len2(cross) / (spread * power);
+    double gain = clamp(1. - (1. - score) * (effective - 1.) / (effective - 2.), 0., 1.);
+
+    return mul(cross, -gain * fmin(distance, sqrt(spread / sum)) / spread);
+}
+
 void refine_skew(Frame *frame, Point *delta) {
     Frame window = *frame;
     Frame *f = &window;
@@ -600,7 +651,7 @@ void refine_skew(Frame *frame, Point *delta) {
     double *distance = temporary(area(g->w, g->h), sizeof(double));
     Span *columns = temporary((size_t)g->w, sizeof(Span));
 
-    proximity(&samples, g, distance);
+    Tree *tree = proximity(&samples, g, distance);
 
     for (int x = 0; x < g->w; x++)
         columns[x] = photo_span(at(photo, imin(photo.w - 1, x * GAP), 0), photo.h, photo.w);
@@ -612,14 +663,21 @@ void refine_skew(Frame *frame, Point *delta) {
             int k = y * g->w + x;
             Point wide = mul(across[k], 10.);
             double end_weight = boundary_weight(row, x * GAP, 6 * PATCH);
+            double edge = boundary_weight(columns[x], y * GAP, 7 * PATCH);
+            double boundary = fmax(edge, end_weight);
+            Point trend = {0};
+
+            if (!f->narrow && distance[k] < radius && boundary >= exp(-4.5))
+                trend = edge_trend(&samples, tree, pt(x * GAP, y * GAP), motion[k], radius);
 
             motion[k].x += end_weight * (wide.x - motion[k].x);
 
             // Close to the film edge the nearest fine match may be well
             // outside its smoothing radius. Use the wider measurement there.
             double missing = 1. - 1. / (1. + pow(distance[k] / radius, 4));
-            double edge = boundary_weight(columns[x], y * GAP, 7 * PATCH);
             Point d = add(motion[k], mul(sub(wide, motion[k]), missing * edge));
+
+            d = add(d, mul(trend, boundary * (1. - missing)));
 
             double influence = f->narrow ? 1. : len2(d) / (len2(d) + variance);
 

@@ -316,6 +316,37 @@ Test(camera, balances_overlap_without_moving_distant_samples) {
     cr_assert(attempt(blend_camera, NULL));
 }
 
+Test(camera, corrects_one_sided_drift_without_moving_flat_or_symmetric_fields) {
+    enum { W = 6, H = 8, N = W * H };
+
+    Point points[N];
+    Match controls[N];
+    Matches m = {.n = N, .a = controls};
+
+    for (int i = 0; i < N; i++) {
+        Point p = pt((i % W + 1) * GAP, (i / W - 3.5) * GAP);
+
+        points[i] = p;
+        controls[i] = (Match){p, pt(.04 * p.x, 2)};
+    }
+
+    Tree *tree = tree_build(points, N);
+    Point bias = edge_trend(&m, tree, pt(0, 0), pt(1.4, 2), 52);
+
+    cr_assert_lt(bias.x, 0.);
+    cr_assert_lt(fabs(1.4 + bias.x), 1.4);
+    cr_assert_float_eq(bias.y, 0., 1e-8);
+    Point mid = pt(3.5 * GAP, 0);
+
+    cr_assert_lt(length(edge_trend(&m, tree, mid, pt(.04 * mid.x, 2), 52)), 1e-8);
+
+    for (int i = 0; i < N; i++)
+        controls[i].d = pt(3, 1);
+
+    cr_assert_eq(length(edge_trend(&m, tree, pt(0, 0), pt(3, 1), 52)), 0.);
+    rewind_work(NULL);
+}
+
 static void parallax_field(void *arg) {
     enum { W = 12, N = W * W };
 
