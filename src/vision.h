@@ -250,6 +250,7 @@ float *reliability(const Costs *c, const bool *use, const float *quality);
 Shift *estimate(const Costs *c, const bool *use, double sigma, const float *reliable, bool powered,
                 int half, const Shift *prior);
 Shift locate_peak(const float *values, double support, double effective, bool powered);
+void confirm_peaks(const Costs *c, const bool *use, Shift *chosen, bool residual);
 bool *training_mask(const Costs *c);
 void smooth_coverage(Image source, Image dest, double sigma);
 

@@ -1017,6 +1017,47 @@ Test(registration, confirms_sparse_landmarks_only_when_both_groups_agree) {
     cr_assert_not(attempt(sparse_controls, &conflict));
 }
 
+Test(registration, sparse_consensus_retains_existing_controls_and_rejects_unrelated_peaks) {
+    enum { W = 36, N = W * W };
+
+    Costs c = {.w = W,
+               .h = W,
+               .spacing = 1,
+               .origins = temporary(N, sizeof(Point)),
+               .values = temporary(N * BINS, sizeof(float))};
+    Shift *chosen = temporary(N, sizeof(Shift));
+
+    for (int i = 0; i < N; i++) {
+        int x = i % W, y = i / W;
+
+        c.origins[i] = pt(x * PATCH, y * PATCH);
+        if (x % 5 == 2)
+            c.values[i * BINS + CENTER + 3] = .32f;
+        else
+            c.values[i * BINS + (i * 79) % (SIDE * 5)] = .19f;
+    }
+
+    bool *use = training_mask(&c);
+
+    chosen[2] = (Shift){pt(2.75, 0), .60f, .35f, true};
+    confirm_peaks(&c, use, chosen, false);
+    cr_assert_eq(chosen[2].d.x, 2.75);
+    int supported = 0;
+
+    for (int i = 0; i < N; i++) {
+        if (!chosen[i].ok)
+            continue;
+
+        cr_assert(use[i]);
+        cr_assert_eq((i % W) % 5, 2);
+        cr_assert_float_eq(chosen[i].d.x, 3., .26);
+        supported++;
+    }
+
+    cr_assert_geq(supported, 30);
+    rewind_work(NULL);
+}
+
 Test(registration, residual_drift_needs_two_disjoint_training_groups) {
     enum { W = 24, H = 20, N = W * H };
 

@@ -240,7 +240,7 @@ float *reliability(const Costs *c, const bool *use, const float *quality) {
     for (size_t i = 0; i < n; i++) {
         float r = fmaxf(.01f, result[i]);
 
-        result[i] = r * r * quality[i];
+        result[i] = r * r * (quality ? quality[i] : 1.f);
     }
 
     return result;
@@ -379,12 +379,7 @@ Shift *estimate(const Costs *c, const bool *use, double sigma, const float *reli
 
 // Two disjoint groups of training patches have to find the same peak.
 // Keep the existing observations and never use a verification block.
-static void confirm_peaks(const Costs *c, const bool *use, Shift *chosen, bool residual) {
-    void *mark = checkpoint();
-    double radius = residual ? 6. : 3.4;
-    Shift *a = estimate(c, use, radius, NULL, false, 0, chosen);
-    Shift *b = estimate(c, use, radius, NULL, false, 1, chosen);
-
+static void merge_peaks(const Costs *c, Shift *chosen, const Shift *a, const Shift *b, bool residual) {
     for (size_t k = 0; k < area(c->w, c->h); k++) {
         if (chosen[k].ok || !a[k].ok || !b[k].ok || length(sub(a[k].d, b[k].d)) > .35)
             continue;
@@ -408,8 +403,48 @@ static void confirm_peaks(const Costs *c, const bool *use, Shift *chosen, bool r
         chosen[k] =
             (Shift){drift, fminf(a[k].peak, b[k].peak), fminf(a[k].separation, b[k].separation), true};
     }
+}
 
-    rewind_work(mark);
+void confirm_peaks(const Costs *c, const bool *use, Shift *chosen, bool residual) {
+    const size_t n = area(c->w, c->h);
+
+    for (int pass = 0; pass < 2; pass++) {
+        int available = 0;
+
+        for (size_t i = 0; i < n && available < NEAREST_CONTROLS; i++)
+            available += chosen[i].ok;
+
+        if (available >= NEAREST_CONTROLS)
+            return;
+
+        void *mark = checkpoint();
+        Shift *group[2];
+
+        for (int side = 0; side < 2; side++) {
+            float *weights = NULL;
+
+            // On a weak field, weight coherent features within each
+            // group independently. No score crosses the split.
+            if (pass) {
+                bool *selected = temporary(n, sizeof(bool));
+
+                for (int y = 0; y < c->h; y++)
+                    for (int x = 0; x < c->w; x++) {
+                        int i = y * c->w + x;
+                        selected[i] = use[i] && ((x + y) & 1) == side;
+                    }
+
+                weights = reliability(c, selected, NULL);
+            }
+
+            double radius = pass ? 8. : (residual ? 6. : 3.4);
+
+            group[side] = estimate(c, use, radius, weights, false, side, chosen);
+        }
+
+        merge_peaks(c, chosen, group[0], group[1], residual);
+        rewind_work(mark);
+    }
 }
 
 Matches consistent_drift(const Costs *c) {
@@ -470,15 +505,7 @@ Matches shifts(Image film, Image target, const Costs *c, double sigma, bool adap
         discard(mid);
     }
 
-    // If the field cannot supply a full neighbourhood for interpolation,
-    // look for additional corroborated controls on a smaller footprint.
-    int available = 0;
-
-    for (size_t k = 0; k < area(c->w, c->h) && available < NEAREST_CONTROLS; k++)
-        available += chosen[k].ok;
-
-    if (available < NEAREST_CONTROLS)
-        confirm_peaks(c, use, chosen, false);
+    confirm_peaks(c, use, chosen, false);
 
     Matches m = {0};
     int stride = PATCH * c->spacing;

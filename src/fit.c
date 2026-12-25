@@ -474,6 +474,8 @@ void refine(Frame *f, Point *streets) {
     float *quality = quality_weights(film, f->reference, &c, keep);
     float *weights = reliability(&c, keep, quality);
     Shift *moves = estimate(&c, keep, 4., weights, false, -1, NULL);
+
+    confirm_peaks(&c, keep, moves, false);
     Matches samples = {0};
 
     for (int y = 0; y < c.h; y++)
@@ -486,6 +488,9 @@ void refine(Frame *f, Point *streets) {
             add_match(&samples, pt(x * 24 + 11.5, y * 24 + 11.5),
                       mul(s.d, separation / (1 + separation)));
         }
+
+    if (samples.n < 30)
+        reject("too few independent road refinement landmarks (%d)", samples.n);
 
     Point *extra = smooth_motion(&samples, g, 85.);
 
@@ -721,6 +726,10 @@ static void exposure_motion(Frame *f, Point *delta, bool final) {
     discard(detail.symmetric);
     Matches samples =
         split ? consistent_drift(&joint) : shifts(photo, reference, &joint, 12., false, NULL);
+
+    if (samples.n < 30)
+        reject("too few independent drift landmarks (%d)", samples.n);
+
     Point *motion = smooth_motion(&samples, g, 85.);
     double *distance = NULL;
 
