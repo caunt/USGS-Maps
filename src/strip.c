@@ -1,4 +1,5 @@
 #include "vision.h"
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -133,6 +134,9 @@ static Image panorama(const Camera *c, Bounds box, int factor) {
 
         for (size_t k = 0; k < count_pixels(raw); k++)
             raw.p[k] = nearbyintf(raw.p[k]);
+
+        int workers = parallelism();
+#pragma omp parallel for num_threads(workers) schedule(static) if (workers > 1)
 
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) {
@@ -521,11 +525,28 @@ int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Imag
     return n;
 }
 
+// The whole strip has to fit in one preview. Its factor is part of the
+// projection model, so reducing the preview never crops the negative.
+int overview_factor(Bounds box, double span) {
+    double w = box.right - box.left, h = box.bottom - box.top;
+
+    if (!(span > 0 && isfinite(span) && w >= 1 && h >= 1 && w <= INT_MAX && h <= INT_MAX &&
+          h / span <= INT_MAX))
+        reject("invalid strip bounds");
+
+    int factor = imax(1, (int)lrint(h / span));
+
+    while (nearbyint(w / factor) * nearbyint(h / factor) > MAX_RASTER_PIXELS)
+        factor++;
+
+    return factor;
+}
+
 void find_strip(Frame *f, Bounds box, double width) {
     void *mark = checkpoint();
     Camera *c = &f->camera;
-    double height = box.bottom - box.top, xspan = c->span.x * 4, yspan = c->span.y * 4;
-    int factor = imax(1, (int)lrint(height / yspan));
+    double xspan = c->span.x * 4, yspan = c->span.y * 4;
+    int factor = overview_factor(box, yspan);
     Image initial = panorama(c, box, factor);
     Image film = overview_band(initial, false);
 

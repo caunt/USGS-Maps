@@ -196,6 +196,18 @@ static void sweep(void *arg) {
     cr_assert_float_eq(c.camera.v[4], 1., .05);
 }
 
+Test(registration, overview_sizing_preserves_the_entire_negative) {
+    Bounds large = {-60000, 300, 60000, 6700};
+
+    cr_assert_eq(overview_factor(large, 6100.), 2);
+    cr_assert_eq(overview_factor(large, 1600.), 4);
+    Bounds exact = {-10000, 0, 90000, 6000};
+
+    cr_assert_eq(overview_factor(exact, 6000.), 1);
+    exact.right += 100;
+    cr_assert_eq(overview_factor(exact, 6000.), 2);
+}
+
 Test(registration, follows_panorama_scale_from_center_to_edges) {
     enum StripImage texture = TEXTURE;
 

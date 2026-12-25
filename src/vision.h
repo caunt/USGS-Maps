@@ -6,6 +6,8 @@
 
 enum { PATCH = 24, SIDE = 21, BINS = 441, CENTER = 220, GAP = 12 };
 
+enum { MAX_RASTER_PIXELS = 600000000 };
+
 typedef struct {
     int w, h;
     float *p;
@@ -233,6 +235,7 @@ Point aperture_origin(const Frame *f);
 
 int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Image target, Point pad);
 void find_strip(Frame *f, Bounds box, double full_width);
+int overview_factor(Bounds box, double span);
 Bounds film_extent(const Camera *c);
 
 typedef struct {

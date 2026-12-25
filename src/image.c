@@ -2,7 +2,7 @@
 #include <string.h>
 
 Image image(int w, int h) {
-    if (w <= 0 || h <= 0 || area(w, h) > 600000000ULL)
+    if (w <= 0 || h <= 0 || area(w, h) > MAX_RASTER_PIXELS)
         reject("invalid raster dimensions %d x %d", w, h);
 
     return (Image){w, h, temporary(area(w, h), sizeof(float))};
