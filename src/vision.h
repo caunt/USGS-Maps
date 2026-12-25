@@ -173,7 +173,7 @@ void refine_roads(Frame *frame, Point *delta);
 void refine_ridges(Frame *frame, Point *delta);
 
 void match_template(Image a, Image b, Image result, int channels);
-Matches patches(Image target, Image source, int stride, double support);
+Matches patches(Image target, Image source, int stride, double support, int radius);
 void correlation_fft(float *scores, const float *film, const float *target, int w, int h,
                      const int *positions, int n, int patch, int reach, int channels);
 

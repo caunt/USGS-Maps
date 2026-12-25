@@ -306,7 +306,7 @@ static void follow_terrain(Frame *f) {
         Image photo = render(f, 1, true);
         Image target = texture_band(reference, step);
         Image film = texture_band(filter_texture(photo, true, f->guided), step);
-        Matches ties = patches(target, film, PATCH / 2, .85 * 2 / 3);
+        Matches ties = patches(target, film, PATCH / 2, .85 * 2 / 3, 16);
         Matrix scale = resize_map(f->w, f->h, target.w, target.h);
         int n = 0;
 

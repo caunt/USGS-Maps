@@ -187,7 +187,7 @@ static Matrix orientation(Image ref, Image photo, int pitch, double aspect) {
         Matrix size = resize_map(photo.w, photo.h, w, h);
         Matrix tr = compose(inverse(size), compose(model, size));
         Image aligned = warp_image(b, tr, w, h);
-        Matches m0 = patches(a, aligned, 10, .85);
+        Matches m0 = patches(a, aligned, 10, .85, 16);
 
         for (int j = 0; j < m0.n; j++)
             m0.a[j].d = project(tr, m0.a[j].d);
@@ -209,7 +209,7 @@ static Matches match_band(Image a, Image b, int width, int height, Matrix model,
     Matrix scale = resize_map(width, height, a.w, a.h);
     Matrix tr = compose(inverse(scale), compose(model, scale));
     Image aligned = warp_image(b, tr, a.w, a.h);
-    Matches pairs = patches(a, aligned, stride, .85 * 2 / 3);
+    Matches pairs = patches(a, aligned, stride, .85 * 2 / 3, 16);
 
     for (int i = 0; i < pairs.n; i++) {
         pairs.a[i].p = project(scale, pairs.a[i].p);

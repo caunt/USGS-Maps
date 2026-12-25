@@ -102,7 +102,14 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
 
     // Sample shorter exposures more densely to constrain both ends of the sweep.
     int spacing = s->narrow ? 10 : step == 2 ? 23 : step == 4 ? 13 : 10;
-    Matches pairs = patches(a, aligned, spacing, .85 * 2 / 3);
+    // When the first camera estimate has minority support, search farther
+    // around its prediction before moving to the finer octave.
+    int radius = 16;
+
+    if (step == 16 && !initial)
+        radius = imax(radius, imin(2 * radius, (imin(a.w, a.h) - 40) / 2 - spacing));
+
+    Matches pairs = patches(a, aligned, spacing, .85 * 2 / 3, radius);
     int used = 0;
 
     for (int i = 0; i < pairs.n; i++) {

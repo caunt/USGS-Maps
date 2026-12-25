@@ -219,16 +219,17 @@ void correlation_fft(float *out, const float *film, const float *target, int w, 
     close_matcher(m);
 }
 
-Matches patches(Image target, Image source, int stride, double support) {
+Matches patches(Image target, Image source, int stride, double support, int radius) {
     if (target.w != source.w || target.h != source.h)
         reject("unequal search grids");
 
     Matches matches = {0};
-    Matcher *m = new_matcher(72, 72, 1);
-    float scores[33 * 33];
+    int half = 20 + radius, side = 2 * radius + 1;
+    Matcher *m = new_matcher(2 * half, 2 * half, 1);
+    float *scores = scratch_array(area(side, side), sizeof(float));
 
-    for (int y = 36; y < target.h - 36; y += stride)
-        for (int x = 36; x < target.w - 36; x += stride) {
+    for (int y = half; y < target.h - half; y += stride)
+        for (int x = half; x < target.w - half; x += stride) {
             int a = 0, b = 0;
 
             for (int j = y - 20; j < y + 20; j++)
@@ -238,41 +239,45 @@ Matches patches(Image target, Image source, int stride, double support) {
             if (a < support * 40 * 40)
                 continue;
 
-            for (int j = y - 36; j < y + 36; j++)
-                for (int i = x - 36; i < x + 36; i++)
+            for (int j = y - half; j < y + half; j++)
+                for (int i = x - half; i < x + half; i++)
                     b += *at(source, i, j) != 0;
 
-            if (b < support * 72 * 72)
+            if (b < support * 4 * half * half)
                 continue;
 
-            matcher_set(m, at(source, x - 36, y - 36), source.w, count_pixels(source));
+            matcher_set(m, at(source, x - half, y - half), source.w, count_pixels(source));
             matcher_scores(m, at(target, x - 20, y - 20), 40, 40, target.w, count_pixels(target), scores,
                            true);
             int k = 0;
 
-            for (int i = 1; i < 33 * 33; i++)
+            for (int i = 1; i < side * side; i++)
                 if (scores[i] > scores[k])
                     k = i;
 
-            int u = k % 33, v = k / 33;
-            if (scores[k] < .18 || u == 0 || u == 32 || v == 0 || v == 32)
+            int u = k % side, v = k / side;
+            if (scores[k] < .18 || u == 0 || u == side - 1 || v == 0 || v == side - 1)
                 continue;
 
             double xx = 2. * scores[k] - scores[k - 1] - scores[k + 1],
-                   yy = 2. * scores[k] - scores[k - 33] - scores[k + 33];
-            double xy = (scores[k - 32] + scores[k + 32] - scores[k - 34] - scores[k + 34]) * .25;
+                   yy = 2. * scores[k] - scores[k - side] - scores[k + side];
+            double xy = (scores[k - side + 1] + scores[k + side - 1] - scores[k - side - 1] -
+                         scores[k + side + 1]) *
+                        .25;
             double det = xx * yy - xy * xy;
             if (det <= 1e-7)
                 continue;
 
             double dx = .5 * (scores[k + 1] - scores[k - 1]),
-                   dy = .5 * (scores[k + 33] - scores[k - 33]);
+                   dy = .5 * (scores[k + side] - scores[k - side]);
             double subx = (yy * dx - xy * dy) / det, suby = (xx * dy - xy * dx) / det;
             if (fabs(subx) < 1 && fabs(suby) < 1)
-                add_match(&matches, pt(x - .5, y - .5), pt(x + u - 16.5 + subx, y + v - 16.5 + suby));
+                add_match(&matches, pt(x - .5, y - .5),
+                          pt(x + u - radius - .5 + subx, y + v - radius - .5 + suby));
         }
 
     close_matcher(m);
+    discard(scores);
     if (matches.n < 20)
         reject("too few independent image landmarks (%d, %dx%d, step %d)", matches.n, target.w, target.h,
                stride);

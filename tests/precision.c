@@ -93,6 +93,35 @@ Test(camera, follows_measured_shear_across_a_wide_view) {
     rewind_work(NULL);
 }
 
+static void distant_patches(void *arg) {
+    enum { N = 192 };
+
+    int radius = *(const int *)arg;
+    Image a = image(N, N), b = image(N, N);
+    unsigned seed = 17;
+
+    for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++) {
+            seed = 1664525U * seed + 1013904223U;
+            float v = 1.f + (float)(seed >> 25);
+            *at(a, x, y) = v;
+            *at(b, (x + 24) % N, (y + N - 21) % N) = v;
+        }
+
+    Matches m = patches(a, b, 10, .85, radius);
+
+    for (int i = 0; i < m.n; i++)
+        cr_assert_lt(length(sub(sub(m.a[i].d, m.a[i].p), pt(24, -21))), .1);
+}
+
+Test(correlation, wide_search_locates_distant_matches_and_rejects_boundary_peaks) {
+    int radius = 32;
+
+    cr_assert(attempt(distant_patches, &radius), "%s", failure_reason());
+    radius = 24;
+    cr_assert_not(attempt(distant_patches, &radius));
+}
+
 Test(correlation, assembly_matches_fft) {
     enum { N = 64 };
 
