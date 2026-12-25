@@ -863,6 +863,30 @@ Test(correlation, narrow_fft_reproduces_every_used_shift) {
     rewind_work(NULL);
 }
 
+Test(terrain, camera_cells_integrate_elevation_without_moving_slopes) {
+    Image in = image(17, 13);
+
+    for (int y = 0; y < in.h; y++)
+        for (int x = 0; x < in.w; x++)
+            *at(in, x, y) = (float)(30 + 2 * x - 4 * y);
+
+    Image out = terrain_cells(in);
+
+    cr_assert_eq(out.w, 8);
+    cr_assert_eq(out.h, 6);
+
+    for (int y = 0; y < out.h; y++)
+        for (int x = 0; x < out.w; x++)
+            cr_assert_eq(*at(out, x, y), *at(in, 2 * x + 1, 2 * y + 1));
+
+    *at(in, 7, 7) += 120.f;
+    Image peak = terrain_cells(in);
+
+    cr_assert_eq(*at(peak, 3, 3) - *at(out, 3, 3), 30.f);
+    cr_assert_eq(*at(peak, 2, 3), *at(out, 2, 3));
+    rewind_work(NULL);
+}
+
 Test(terrain, assigns_boundary_points_to_the_correct_copernicus_tile) {
     Point a = terrain_tile(pt(31. - .25 / 3600, 47. + .25 / 3600));
     Point b = terrain_tile(pt(31. - .75 / 3600, 47. + .75 / 3600));

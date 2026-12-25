@@ -391,10 +391,43 @@ static Point perspective(const double camera[11], const double xyz[3]) {
     return pt(x / den, y / den);
 }
 
-static Grid terrain_camera(Frame *f, Matches pairs) {
-    enum { INTERVAL = 6 };
+// Integrate a bilinear terrain surface over each camera cell. In one
+// dimension the two trapezoids give weights 1/4, 1/2, 1/4. This keeps
+// plane slopes and the cell centres fixed when halving the resolution.
+Image terrain_cells(Image source) {
+    if (source.w < 3 || source.h < 3 || !(source.w % 2) || !(source.h % 2))
+        reject("invalid terrain sampling grid");
 
-    Image z = elevation(f, INTERVAL);
+    Image out = image(source.w / 2, source.h / 2);
+
+    for (int y = 0; y < out.h; y++)
+        for (int x = 0; x < out.w; x++) {
+            double sum = 0;
+
+            for (int j = 0; j < 3; j++) {
+                const float *p = at(source, 2 * x, 2 * y + j);
+                sum += (j == 1 ? 2. : 1.) * (p[0] + 2. * p[1] + p[2]);
+            }
+
+            *at(out, x, y) = (float)(sum / 16.);
+        }
+
+    return out;
+}
+
+static Grid terrain_camera(Frame *f, Matches pairs) {
+    enum { INTERVAL = 6, HALF = INTERVAL / 2 };
+
+    // Include a half-cell on both sides of the outermost camera nodes.
+    Frame view = *f;
+
+    view.origin = sub(f->origin, pt(HALF, HALF));
+    view.w = ((f->w + INTERVAL - 1) / INTERVAL + 1) * INTERVAL + HALF;
+    view.h = ((f->h + INTERVAL - 1) / INTERVAL + 1) * INTERVAL + HALF;
+    Image source = elevation(&view, HALF);
+    Image z = terrain_cells(source);
+
+    discard(source.p);
     int n = pairs.n;
     double center[3] = {0}, params[11] = {0};
     double *xyz = temporary(area(n, 3), sizeof(double)),
