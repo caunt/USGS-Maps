@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><meta name="theme-color" content="#ffffff"><title>Ukraine · Historical maps</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/leaflet.css"><style>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><meta name="theme-color" content="#ffffff"><title>Ukraine - Historical maps</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/leaflet.css"><style>
 *{box-sizing:border-box}html,body,#map{height:100%;margin:0}html{font:16px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:#192328}body{overflow:hidden}
 html,body,#results,#activity-panel,#sources{touch-action:pan-x pan-y}
 #map{height:100dvh;background:#323c37}[hidden]{display:none!important}button,input,select{font:inherit;color:inherit;background:none;border:none;min-width:0;outline-offset:-3px}button,select{cursor:pointer}button{padding:0}
@@ -67,7 +67,7 @@ html,body,#results,#activity-panel,#sources{touch-action:pan-x pan-y}
 #activity progress::-webkit-progress-value{background:var(--activity-blue);border-radius:6px}
 #activity progress::-moz-progress-bar{background:var(--activity-blue)}
 .metric-info{font-size:13px;color:#475962;flex-wrap:wrap;gap:4px 0}
-.metric-info span+span:before{content:"·";color:#809099;margin:0 7px}
+.metric-info span+span:before{content:"-";color:#809099;margin:0 7px}
 #map-sources{justify-content:space-between;gap:5px;margin-top:17px;padding-top:12px;border-top:1px solid #e4e9ec;font-size:11px}
 #map-sources a{color:#50616b;text-decoration:none}
 #map-sources a:hover{text-decoration:underline}
@@ -198,7 +198,7 @@ async function showList(){
   const list=document.createDocumentFragment();
   for(const row of rows){
    const leaf=row.level===4||row.k==='K',entry=document.createElement('button'),name=document.createElement('span'),alt=document.createElement('small');
-   entry.className='item';name.textContent=row.en||row.name;alt.textContent=[row.name,row.district,row.oblast].filter(Boolean).join(' · ');name.append(document.createElement('br'),alt);entry.append(name);
+   entry.className='item';name.textContent=row.en||row.name;alt.textContent=[row.name,row.district,row.oblast].filter(Boolean).join(' - ');name.append(document.createElement('br'),alt);entry.append(name);
    if(!leaf){let count=document.createElement('b');count.textContent=row.count+' ›';entry.append(count)}
    entry.onclick=()=>{if(leaf){choose(row.id);return}field.blur();field.value='';branch.push(row);results.scrollTop=0;showList()};
    list.append(entry)
@@ -211,7 +211,7 @@ field.oninput=()=>{clearTimeout(deb);++seq;deb=setTimeout(showList,120)};
 field.onkeydown=e=>{if(e.key==='Enter')results.querySelector('.item')?.click();if(e.key==='Escape')closeList()};
 el('back').onclick=()=>{if(field.value)field.value='';else branch.pop();field.blur();showList()};
 el('clear').onclick=()=>{if(open){closeList();return}reset()};
-function reset(update=true){loadId++;atPlace=null;loadingPlace='';if(layer)map.removeLayer(layer);if(border)map.removeLayer(border);time.hidden=true;closeList();document.title='Ukraine · Historical maps';if(update)history.pushState({},'','/');drawPins()}
+function reset(update=true){loadId++;atPlace=null;loadingPlace='';if(layer)map.removeLayer(layer);if(border)map.removeLayer(border);time.hidden=true;closeList();document.title='Ukraine - Historical maps';if(update)history.pushState({},'','/');drawPins()}
 function cameraHash(){
  const p=map.getCenter();
  return '#'+map.getZoom()+'/'+p.lat.toFixed(6)+'/'+p.lng.toFixed(6)
@@ -265,11 +265,11 @@ async function choose(id,keep=false,desired='',push=true){
    notice('No scans here yet.');return
   }
   const previous=keep?date.value:desired;
-  atPlace=place;loadingPlace='';field.value=place.en;el('clear').hidden=false;time.hidden=false;document.title=place.en+' · Historical maps';dots.clearLayers();
+  atPlace=place;loadingPlace='';field.value=place.en;el('clear').hidden=false;time.hidden=false;document.title=place.en+' - Historical maps';dots.clearLayers();
   const days=Object.create(null);
   date.replaceChildren(...place.films.map(f=>{
    const n=days[f.day]=(days[f.day]||0)+1;
-   let opt=new Option(f.day.replaceAll('-','.')+(n>1?' · '+n:''),f.id);opt.title=f.id;return opt
+   let opt=new Option(f.day.replaceAll('-','.')+(n>1?' - '+n:''),f.id);opt.title=f.id;return opt
   }));
   date.value=place.films.some(x=>x.id===previous)?previous:(place.films.find(x=>x.cover>.96)||place.films[0]).id;
   if(!keep){
@@ -360,7 +360,7 @@ route();refresh(true);
   get('transfers').textContent=number(s.downloading)+' active';
   get('speed').textContent=bytes(s.bytesPerSecond??0)+'/s';
   const remaining=Math.max(0,s.totalBytes-s.bytes);
-  get('bytes').textContent=bytes(s.bytes)+' of '+bytes(s.totalBytes)+(remaining?' · '+bytes(remaining)+' left':'');
+  get('bytes').textContent=bytes(s.bytes)+' of '+bytes(s.totalBytes)+(remaining?' - '+bytes(remaining)+' left':'');
  }
  function unavailable(){
   setState('offline');
