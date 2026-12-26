@@ -803,9 +803,9 @@ Test(camera, long_sweep_models_opposite_edge_tilts_without_moving_controls) {
     sweep_tilt(-.000025, true);
 }
 
-// A camera 170 km up that looks to one side while it sweeps.
+// A camera 170 km up that looks to one side while it sweeps and flies on.
 static Camera side_view(double side) {
-    Camera c = {.theta = .5, .span = {5000, 600}, .bounds = {0, 0, 200000, 20000}};
+    Camera c = {.theta = .5, .span = {5000, 600}, .bounds = {0, 0, 200000, 20000}, .row = -.3};
     double altitude = 4250, middle = 2500, tall = .1 / (c.span.y * cos(.7 * c.theta)),
            half = tan(c.theta);
     Matrix place = {{1 / altitude, 0, -middle / altitude + tan(side), 0, 1 / altitude,
@@ -816,6 +816,7 @@ static Camera side_view(double side) {
     c.camera = compose(inverse(rays), compose(turn, place));
     c.nadir = pt(middle - altitude * tan(side), c.span.y / 2);
     c.curve = 40 / (2 * EARTH * altitude);
+    c.drift = pt(-20, 150);
 
     return c;
 }
@@ -834,6 +835,42 @@ Test(camera, a_long_sweep_sees_every_point_where_it_looks) {
                 cr_assert_lt(length(sub(back, film)), .5);
             }
     }
+}
+
+Test(camera, finds_the_direction_and_the_flight_of_a_side_view) {
+    enum { COLUMNS = 21, ROWS = 7 };
+
+    Frame f = {.aimed = true, .panorama = true, .camera = side_view(.4)};
+    Camera *c = &f.camera, truth = *c;
+    Match points[COLUMNS * ROWS];
+
+    for (int i = 0; i < COLUMNS * ROWS; i++) {
+        Point film = pt(i % COLUMNS * 10000, i / COLUMNS * 20000. / (ROWS - 1));
+
+        points[i] = (Match){out_of_view(c, film_view(c, film)), film};
+    }
+
+    // One wrong landmark must not turn the camera.
+    points[40].p.x += 60;
+    locate_nadir(&f);
+    cr_assert_float_eq(1 / f.parallax, 4250, 1);
+    cr_assert_float_eq(f.steepest, tan(.9), .001);
+    cr_assert_lt(length(sub(c->nadir, truth.nadir)), 1);
+    *c = side_view(.35);
+    c->drift = pt(0, 0);
+    c->row = 0;
+    locate_nadir(&f);
+    fit_view(&f, points, COLUMNS * ROWS);
+    cr_assert_float_eq(1 / f.parallax, 4250, 10);
+    cr_assert_lt(length(sub(c->nadir, truth.nadir)), 20);
+    cr_assert_lt(length(sub(c->drift, truth.drift)), 10);
+    cr_assert_float_eq(c->row, truth.row, .02);
+
+    for (int i = 0; i < COLUMNS * ROWS; i++)
+        if (i != 40)
+            cr_assert_lt(length(sub(out_of_view(c, film_view(c, points[i].d)), points[i].p)), .25);
+
+    rewind_work(NULL);
 }
 
 Test(camera, fits_measured_aperture_on_the_same_lattice) {

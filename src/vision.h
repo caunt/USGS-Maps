@@ -43,6 +43,7 @@ typedef struct {
     double *trust;
     bool reduced, refine_drift, rugged, shadows;
     Matches controls;
+    Matches strip; // Motion measured along the whole strip, on a wide lattice.
 } Frame;
 
 static inline bool tilted_sweep(const Frame *f) {
@@ -261,6 +262,7 @@ Matrix resize_map(int w, int h, int out_w, int out_h);
 void align_overview(Frame *f);
 void model_bounds(Frame *f, Bounds box);
 Point aperture_origin(const Frame *f);
+void locate_nadir(Frame *f);
 
 int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Image target, Point pad);
 void find_strip(Frame *f, Bounds box, double full_width);
@@ -287,6 +289,8 @@ void smooth_coverage(Image source, Image dest, double sigma);
 void calibrate_sweep(Frame *f, Point *observed);
 bool uneven_terrain(Image heights, double steepest);
 void coarse(Frame *f, Image film, Image target, bool first);
+void fit_view(Frame *f, const Match *points, int n);
+double refine_strip(Frame *f, const Image map[3], const Image photo[3]);
 void relief(Frame *f, Matches matches, float *scores, Point *motion);
 void fit_parallax(const Frame *f, Grid terrain, Matches matches, const float *scores, Point *motion);
 void terrain_motion(Grid *grid, Matches patches_here, int step);

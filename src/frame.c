@@ -180,7 +180,7 @@ static void aim_sweep(Frame *f, const Point shape[4]) {
 
 // Find the point below the camera and its altitude from the plane that maps
 // the ground into the view. Relief moves a point away from the nadir.
-static void locate_nadir(Frame *f) {
+void locate_nadir(Frame *f) {
     Camera *c = &f->camera;
     const double *b = c->bounds;
     double half = tan(c->theta), unit = 2 * half / c->span.x;
@@ -258,6 +258,8 @@ static void initial_model(Frame *f, Bounds box) {
 
     f->aimed = f->panorama && !optics.sweep;
     c->curve = 0;
+    c->drift = pt(0, 0);
+    c->row = 0;
 
     // Knowing the altitude, account for the curvature and aim again.
     for (int pass = 0; pass < (f->aimed ? 4 : 1); pass++) {
@@ -572,8 +574,9 @@ void locate(Frame *f, Areas *areas) {
         double ratio = (box.right - box.left) / full_width;
 
         // A sweep shorter than the focal length gives little leverage on
-        // camera tilt. Use denser controls throughout its refinement.
-        f->narrow = 2 * atan(f->steepest) * ratio < 1;
+        // camera tilt. Unless the whole strip already fixed the view, use
+        // denser controls throughout its refinement.
+        f->narrow = !f->strip.n && 2 * atan(f->steepest) * ratio < 1;
         f->scale.x *= ratio;
 
         for (int i = 0; i < areas->n; i++)

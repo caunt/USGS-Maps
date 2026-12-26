@@ -53,7 +53,9 @@ typedef struct {
     Matrix axis, camera;
     double bounds[4], theta;
     Point span, nadir; // The nadir is on the map, below the camera.
+    Point drift;       // How far the camera flies while it turns by one radian.
     double curve;      // How fast the earth falls away from the map around the nadir.
+    double row;        // The row of the film that sweeps along a straight line.
     bool flip;
     Grid base, grid;
     int n;
@@ -203,6 +205,7 @@ Point lonlat(Point world);
 Point negative(const Camera *c, Point world);
 Point scan_point(const Camera *c, Point xy);
 Point camera_point(const Camera *c, Point xy);
+double view_angle(const Camera *c, Point view);
 Point level_ground(const Camera *c, Point map);
 Point film_view(const Camera *c, Point film);
 Point into_view(const Camera *c, Point map);

@@ -302,19 +302,29 @@ static int search_section(Matcher *global, Image ref, Image src, int x, int half
     return n;
 }
 
-static Image overview_band(Image source, bool training) {
-    void *mark = checkpoint();
-    Image result = texture_band(filter_texture(source, training, false), DOWNSAMPLE);
+enum { LEVELS = 3 };
 
-    rewind_keeping(mark, result.p);
+// One band for each of the first steps of the camera fit, from the coarsest.
+static void overview_bands(Image source, bool training, int levels, Image *bands) {
+    Texture texture = filter_texture(source, training, false);
 
-    return result;
+    for (int i = 0; i < levels; i++) {
+        void *mark = checkpoint();
+
+        bands[i] = texture_band(texture, DOWNSAMPLE >> i);
+        rewind_keeping(mark, bands[i].p);
+    }
+
+    discard(texture.detail.p);
+    discard(texture.mask.p);
 }
 
-static Image strip_map(const Frame *frame, Point pad) {
+static void strip_map(const Frame *frame, Point pad, int levels, Image *bands) {
     int w = (int)ceil(frame->camera.span.x * 4 / 144) * 144 + 2 * (int)pad.x;
     int h = (int)ceil(frame->camera.span.y * 4 / 144) * 144 + 2 * (int)pad.y;
-    Image target = image(w / DOWNSAMPLE, h / DOWNSAMPLE);
+
+    for (int i = 0; i < levels; i++)
+        bands[i] = image(w / (DOWNSAMPLE >> i), h / (DOWNSAMPLE >> i));
 
     for (int x = 0; x < w; x += 6912) {
         Frame part = *frame;
@@ -322,16 +332,38 @@ static Image strip_map(const Frame *frame, Point pad) {
         part.origin = sub(pt(x, 0), pad);
         part.w = imin(6912, w - x);
         part.h = h;
-        Image map = esri(&part, 1), reduced = overview_band(map, true);
+        Image map = esri(&part, 1), reduced[LEVELS];
 
-        for (int y = 0; y < reduced.h; y++)
-            memcpy(at(target, x / DOWNSAMPLE, y), at(reduced, 0, y), (size_t)reduced.w * sizeof(float));
-
+        overview_bands(map, true, levels, reduced);
         discard(map.p);
-        discard(reduced.p);
+
+        for (int i = 0; i < levels; i++) {
+            for (int y = 0; y < reduced[i].h; y++)
+                memcpy(at(bands[i], x / (DOWNSAMPLE >> i), y), at(reduced[i], 0, y),
+                       (size_t)reduced[i].w * sizeof(float));
+
+            discard(reduced[i].p);
+        }
+    }
+}
+
+// Lay a reduced film over the map as the camera sees it.
+static Image overlay(const Camera *c, Bounds box, int factor, Image film, Image map, int step,
+                     Point pad) {
+    Image out = image(map.w, map.h);
+    Point *row = temporary((size_t)map.w, sizeof(Point));
+
+    for (int y = 0; y < map.h; y++) {
+        camera_row(c, sub(pt(.5 * step - .5, (y + .5) * step - .5), pad), step, map.w, row);
+
+        for (int x = 0; x < map.w; x++)
+            *at(out, x, y) = sample(film, (row[x].x - box.left + .5) / (factor * step) - .5,
+                                    (row[x].y - box.top + .5) / (factor * step) - .5);
     }
 
-    return target;
+    discard(row);
+
+    return out;
 }
 
 // The first sweep covers the entire map. When the peaks do not span
@@ -583,20 +615,78 @@ int overview_factor(Bounds box, double span) {
     return factor;
 }
 
+typedef struct {
+    Frame *whole;
+    const Image *map, *film;
+    double bend;
+} StripFit;
+
+static void follow_whole(void *arg) {
+    StripFit *fit = arg;
+
+    fit->bend = refine_strip(fit->whole, fit->map, fit->film);
+}
+
+// Lay the film over the map with the best view so far and correct that view
+// from the matches, until the strip hardly gets any straighter. Without
+// enough visible ground the sections alone place the strip.
+static void straighten_strip(Frame *f, Bounds box, int factor, const Image *film, const Image *map,
+                             Point pad) {
+    enum { PASSES = 6 };
+
+    Frame whole = *f;
+    double bend = INFINITY;
+
+    whole.origin = mul(pad, -1);
+    whole.w = map->w * DOWNSAMPLE;
+    whole.h = map->h * DOWNSAMPLE;
+
+    for (int pass = 0; pass < PASSES; pass++) {
+        Image view[LEVELS];
+        StripFit fit = {&whole, map, view, 0};
+
+        for (int i = 0; i < LEVELS; i++)
+            view[i] = overlay(&whole.camera, box, factor, film[i], map[i], DOWNSAMPLE >> i, pad);
+
+        if (!survive(follow_whole, &fit))
+            return;
+
+        for (int i = 0; i < LEVELS; i++)
+            discard(view[i].p);
+
+        f->camera = whole.camera;
+        f->parallax = whole.parallax;
+        f->steepest = whole.steepest;
+        f->strip = whole.strip;
+        if (fit.bend > .8 * bend)
+            return;
+
+        bend = fit.bend;
+    }
+}
+
 void find_strip(Frame *f, Bounds box, double width) {
     void *mark = checkpoint();
     Camera *c = &f->camera;
     double xspan = c->span.x * 4, yspan = c->span.y * 4;
-    int factor = overview_factor(box, yspan);
+    int factor = overview_factor(box, yspan), levels = f->aimed ? LEVELS : 1;
     Image initial = panorama(c, box, factor);
-    Image film = overview_band(initial, false);
+    Image film[LEVELS], target[LEVELS];
 
+    overview_bands(initial, false, levels, film);
     discard(initial.p);
     Point pad = pt(ceil(.06 * xspan / 144) * 144, ceil(.9 * yspan / 144) * 144);
-    Image target = strip_map(f, pad);
-    int n = match_strip(f, box, width, factor, film, target, pad);
+
+    strip_map(f, pad, levels, target);
+    int n = match_strip(f, box, width, factor, film[0], target[0], pad);
 
     log_line("%s panorama %d of %d sections%s", f->film->id, n, SECTIONS,
              f->guided ? " with footprint guidance" : "");
-    rewind_work(mark);
+    if (f->aimed)
+        straighten_strip(f, box, factor, film, target, pad);
+
+    if (f->strip.n)
+        rewind_keeping(mark, f->strip.a);
+    else
+        rewind_work(mark);
 }

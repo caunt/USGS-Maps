@@ -39,11 +39,18 @@ Point camera_point(const Camera *c, Point p) {
     return add(p, sample_grid(&c->base, p));
 }
 
+double view_angle(const Camera *c, Point view) {
+    return atan((view.x / c->span.x * 2. - 1.) * tan(c->theta));
+}
+
+// The plane of the view stands upright on the middle of the sweep. Rows
+// above and below the straight one bend in it. Their distance is given in
+// heights of the exposure from its middle.
 Point film_view(const Camera *c, Point film) {
     const double *b = c->bounds;
     double sign = c->flip ? -1. : 1.;
     double a = sign * (film.x - (b[0] + b[2]) * .5) / (b[2] - b[0]) * 2 * c->theta;
-    double y = sign * (film.y - (b[1] + b[3]) * .5) / (b[3] - b[1]);
+    double y = sign * (film.y - (b[1] + b[3]) * .5) / (b[3] - b[1]) - c->row;
 
     return pt(c->span.x * .5 * (1 + tan(a) / tan(c->theta)),
               c->span.y * (.5 + y * cos(.7 * c->theta) / cos(a)));
@@ -57,8 +64,18 @@ Point level_ground(const Camera *c, Point p) {
     return add(c->nadir, mul(d, 1 / (1 + c->curve * len2(d))));
 }
 
+// The camera flies on while it sweeps. Where it was depends on the angle
+// at which it saw the point, and that hardly changes with the correction.
 Point into_view(const Camera *c, Point p) {
-    return project(c->camera, c->curve > 0 ? level_ground(c, p) : p);
+    if (!(c->curve > 0))
+        return project(c->camera, p);
+
+    Point view = project(c->camera, level_ground(c, p));
+
+    for (int i = 0; i < 3; i++)
+        view = project(c->camera, level_ground(c, sub(p, mul(c->drift, view_angle(c, view)))));
+
+    return view;
 }
 
 Point out_of_view(const Camera *c, Point view) {
@@ -68,8 +85,9 @@ Point out_of_view(const Camera *c, Point view) {
         return p;
 
     Point d = sub(p, c->nadir);
+    double far = 2 / (1 + sqrt(fmax(0, 1 - 4 * c->curve * len2(d))));
 
-    return add(c->nadir, mul(d, 2 / (1 + sqrt(fmax(0, 1 - 4 * c->curve * len2(d))))));
+    return add(add(c->nadir, mul(d, far)), mul(c->drift, view_angle(c, view)));
 }
 
 void camera_row(const Camera *c, Point start, double step, int n, Point *out) {
@@ -83,7 +101,8 @@ void camera_row(const Camera *c, Point start, double step, int n, Point *out) {
         double a = atan((t.x / c->span.x * 2. - 1.) * tangent);
 
         out[i] = pt(cx + sign * a / (2 * c->theta) * (box[2] - box[0]),
-                    cy + sign * (t.y / c->span.y - .5) * (box[3] - box[1]) * cos(a) / ratio);
+                    cy + sign * ((t.y / c->span.y - .5) * (box[3] - box[1]) * cos(a) / ratio +
+                                 c->row * (box[3] - box[1])));
     }
 }
 

@@ -3,7 +3,7 @@
 
 typedef struct {
     int w, h, n, candidates;
-    bool narrow, limit_curvature;
+    bool narrow, limit_curvature, placed;
     double coefficients[22];
     Image heights;
     Point nadir;
@@ -68,28 +68,31 @@ static bool seed_pose(Sweep *s, Matches pairs, int step) {
     return true;
 }
 
+static void add_terrain(Sweep *s) {
+    Image z = s->heights;
+    int n = z.w * z.h;
+    double *heights = temporary((size_t)n, sizeof(double));
+
+    for (int i = 0; i < n; i++)
+        heights[i] = z.p[i];
+
+    double middle = percentile(heights, n, .5);
+
+    for (int i = 0; i < n; i++)
+        z.p[i] = (float)((z.p[i] - middle) / 10);
+
+    s->n = 11;
+    // A ray at horizontal distance r from nadir moves r*dz/H on
+    // the image plane. Seed the terrain solve with that displacement.
+    s->coefficients[16] = (s->w * .5 - s->nadir.x) * s->height_scale;
+    s->coefficients[17] = (s->h * .5 - s->nadir.y) * s->height_scale;
+    s->coefficients[18] = s->w * .5 * s->height_scale;
+    s->coefficients[21] = s->h * .5 * s->height_scale;
+}
+
 static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) {
-    if (step == (s->height_scale > 0 ? 8 : 2)) {
-        Image z = s->heights;
-        int n = z.w * z.h;
-        double *heights = temporary((size_t)n, sizeof(double));
-
-        for (int i = 0; i < n; i++)
-            heights[i] = z.p[i];
-
-        double middle = percentile(heights, n, .5);
-
-        for (int i = 0; i < n; i++)
-            z.p[i] = (float)((z.p[i] - middle) / 10);
-
-        s->n = 11;
-        // A ray at horizontal distance r from nadir moves r*dz/H on
-        // the image plane. Seed the terrain solve with that displacement.
-        s->coefficients[16] = (s->w * .5 - s->nadir.x) * s->height_scale;
-        s->coefficients[17] = (s->h * .5 - s->nadir.y) * s->height_scale;
-        s->coefficients[18] = s->w * .5 * s->height_scale;
-        s->coefficients[21] = s->h * .5 * s->height_scale;
-    }
+    if (s->n == 8 && step == (s->height_scale > 0 ? 8 : 2))
+        add_terrain(s);
 
     Matrix scale = resize_map(s->w, s->h, a.w, a.h), shrink = inverse(scale);
     Image aligned = image(a.w, a.h);
@@ -218,6 +221,13 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
     if (n < 15 || right - left <= s->w * .4)
         reject("inconsistent strip landmarks");
 
+    // Any place collects some matches by accident, in proportion to the area
+    // of the tolerance. The strip knows the place better than these.
+    double reach = fmax(6, step * 2) / step, side = 2 * radius + 1;
+
+    if (s->placed && n < 3 * pairs.n * M_PI * reach * reach / (side * side))
+        reject("accidental strip landmarks");
+
     log_line("Strip landmarks %d of %d", n, pairs.n);
     s->candidates = pairs.n;
     pairs.n = n;
@@ -345,6 +355,133 @@ static void known_rays(Sweep *s, const Frame *f) {
     s->height_scale = f->parallax / 4;
 }
 
+// Fit the direction of the camera, its flight during the sweep and the row
+// that sweeps straight to points on the map and on the film.
+void fit_view(Frame *f, const Match *points, int n) {
+    enum { DIRECTION = 8, UNKNOWN = 11, PASSES = 16 };
+
+    Camera *c = &f->camera;
+    double unit = c->span.x / 2, tall = c->span.y / unit * cos(.7 * c->theta);
+    Matrix local = {{1 / unit, 0, -1, 0, 1 / unit, -c->span.y / 2 / unit, 0, 0, 1}};
+    double *terms = temporary(area(2 * n, UNKNOWN), sizeof(double));
+    double *rhs = temporary((size_t)(2 * n), sizeof(double)),
+           *weight = temporary((size_t)(2 * n), sizeof(double));
+    double *error = temporary((size_t)n, sizeof(double)), *order = temporary((size_t)n, sizeof(double));
+
+    for (int pass = 0; pass < PASSES; pass++) {
+        Matrix back = compose(local, compose(inverse(c->camera), inverse(local)));
+        double base = back.v[8];
+
+        for (int i = 0; i < 9; i++)
+            back.v[i] /= base;
+
+        for (int i = 0; i < n; i++)
+            order[i] = error[i] = length(sub(out_of_view(c, film_view(c, points[i].d)), points[i].p));
+
+        // Large errors lose their weight once the view explains the rest.
+        double width = pass < PASSES / 2 ? INFINITY : fmax(1, 3 * percentile(order, n, .5));
+
+        for (int i = 0; i < n; i++) {
+            Point seen = film_view(c, points[i].d), view = project(local, seen);
+            double angle = view_angle(c, seen);
+            // Take the flight so far out on the round earth, then let the
+            // plane and the flight explain the rest together.
+            Point flown = mul(c->drift, angle);
+            Point map = project(local, add(level_ground(c, sub(points[i].p, flown)), flown));
+            double depth = back.v[6] * view.x + back.v[7] * view.y + 1;
+
+            for (int axis = 0; axis < 2; axis++) {
+                double *row = terms + (size_t)(2 * i + axis) * UNKNOWN, value = axis ? map.y : map.x;
+
+                memset(row, 0, UNKNOWN * sizeof(double));
+                row[3 * axis] = view.x / depth;
+                row[3 * axis + 1] = view.y / depth;
+                row[3 * axis + 2] = 1 / depth;
+                row[6] = -value * view.x / depth;
+                row[7] = -value * view.y / depth;
+                row[DIRECTION + axis] = angle;
+                row[10] = -(back.v[3 * axis + 1] - value * back.v[7]) * tall / cos(angle) / depth;
+                rhs[2 * i + axis] = value / depth;
+                weight[2 * i + axis] = 1 / (1 + error[i] * error[i] / (width * width));
+            }
+        }
+
+        double fit[UNKNOWN];
+
+        fit_linear(terms, rhs, weight, 2 * n, UNKNOWN, 1, fit);
+        memcpy(back.v, fit, DIRECTION * sizeof(double));
+        back.v[8] = 1;
+        c->camera = compose(inverse(local), compose(inverse(back), local));
+        c->drift = mul(pt(fit[8], fit[9]), unit);
+        c->row += fit[10];
+        locate_nadir(f);
+    }
+}
+
+// The sections place the strip roughly, and the footprint gives only a
+// first guess of the direction. Follow the whole strip on reduced images
+// and fit the view to its matches. What the view cannot explain is left as
+// a start for every window. Return its typical size in metres.
+double refine_strip(Frame *f, const Image map[3], const Image photo[3]) {
+    Camera *c = &f->camera;
+    void *mark = checkpoint();
+    Sweep s = {.w = f->w, .h = f->h, .n = 8, .heights = elevation(f, GAP)};
+    Matches ties = {0};
+    const Point half = pt(.5, .5);
+
+    known_rays(&s, f);
+
+    for (int i = 0; i < 3; i++)
+        ties = follow_strip(&s, map[i], photo[i], 16 >> i, !i);
+
+    Sweep level = s;
+    Matches points = {0}, rest = {0};
+    int step = 1 + ties.n / 4000;
+
+    // Relief moves a point in the view and does not turn the camera.
+    level.n = 8;
+
+    for (int i = 0; i < ties.n; i += step) {
+        Match m = ties.a[i];
+        Point q = add(m.d, sub(predict(&level, m.p), predict(&s, m.p)));
+
+        add_match(&points, mul(add(add(m.p, f->origin), half), .25), scan_point(c, add(q, f->origin)));
+    }
+
+    Camera before = *c;
+
+    fit_view(f, points.a, points.n);
+    double power = 0;
+
+    for (int y = 0; y < f->h; y += 8 * PATCH)
+        for (int x = 0; x < f->w; x += 8 * PATCH) {
+            Point p = pt(x, y), q = add(predict(&level, p), f->origin), film = scan_point(&before, q);
+
+            if (film.x < c->bounds[0] || film.x > c->bounds[2] || film.y < c->bounds[1] ||
+                film.y > c->bounds[3])
+                continue;
+
+            p = add(p, f->origin);
+            q = sub(mul(out_of_view(c, film_view(c, film)), 4), half);
+            // The new view puts the film point at q, but it belongs to p.
+            add_match(&rest, p, sub(q, p));
+            power += len2(sub(q, p));
+        }
+
+    if (!rest.n)
+        reject("inconsistent strip landmarks");
+
+    double left = 10 * sqrt(power / rest.n), side = view_angle(c, into_view(c, c->nadir));
+
+    log_line(
+        "%s strip follows %d of %d landmarks, looks %.1f degrees from the nadir and bends by %.0f m",
+        f->film->id, ties.n, s.candidates, fabs(side) * 180 / M_PI, left);
+    f->strip = rest;
+    rewind_keeping(mark, rest.a);
+
+    return left;
+}
+
 void coarse(Frame *f, Image film, Image target, bool first) {
     Camera *c = &f->camera;
     Grid g = c->grid;
@@ -371,9 +508,24 @@ void coarse(Frame *f, Image film, Image target, bool first) {
             }
         }
 
+        Matches start = {0};
+
+        for (int i = 0; i < f->strip.n; i++) {
+            Match m = f->strip.a[i];
+            Point p = sub(m.p, f->origin);
+
+            if (p.x >= 0 && p.x < f->w && p.y >= 0 && p.y < f->h)
+                add_match(&start, p, add(p, m.d));
+        }
+
+        // The rays belong to the position, even if no search succeeds.
+        s.placed = start.n > 0 && seed_pose(&s, start, 16);
+        if (s.placed)
+            add_terrain(&s);
+
         // Centre the next search on the projection fitted in the overlap.
         // The new window still has to supply its own inliers at each scale.
-        if (s.overlap.n)
+        if (s.overlap.n && !s.placed)
             seed_pose(&s, s.overlap, 16);
 
         // Filter the same training pixels once for all four scales.
@@ -383,15 +535,19 @@ void coarse(Frame *f, Image film, Image target, bool first) {
         if (f->partial)
             hide_covered(f, film_texture);
 
-        for (int step = 16; step >= 2; step /= 2) {
+        // The strip already places the window within a few samples. A wide
+        // search could only lose it again where little ground is visible.
+        int widest = s.placed ? 8 : 16;
+
+        for (int step = widest; step >= 2; step /= 2) {
             void *band = checkpoint();
             Image a = texture_band(map_texture, step), b = texture_band(film_texture, step);
 
-            Search level = {s, a, b, step, step == 16, {0}};
+            Search level = {s, a, b, step, step == widest, {0}};
 
             // Where little ground is visible, a level without landmarks
             // leaves the window where its neighbours put it.
-            if (s.overlap.n < 20)
+            if (s.overlap.n < 20 && !s.placed)
                 search(&level);
             else if (!survive(search, &level)) {
                 level.sweep = s;
@@ -420,7 +576,8 @@ void coarse(Frame *f, Image film, Image target, bool first) {
             for (int x = 0; x < g.w; x++)
                 delta[y * g.w + x] = predict(&s, pt(x * GAP, y * GAP));
 
-        if (first)
+        // One window cannot improve a view that fits the whole strip.
+        if (first && !f->strip.n)
             calibrate_sweep(f, delta);
     } else {
         Matrix transform = identity();
