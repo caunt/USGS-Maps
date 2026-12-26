@@ -142,6 +142,73 @@ Test(registration, joins_out_of_order_sheets_through_their_exposed_ends) {
     GDALDestroyDriverManager();
 }
 
+// An exposure between two black borders, with open water on one side.
+static void expose(const Sheet *s, int top, int bottom, int shore) {
+    GDALDatasetH ds = GDALCreate(GDALGetDriverByName("GTiff"), s->path, s->w, s->h, 1, GDT_Byte, NULL);
+
+    cr_assert_not_null(ds);
+    unsigned char row[WIDTH];
+
+    for (int y = 0; y < s->h; y++) {
+        for (int x = 0; x < s->w; x++)
+            row[x] = y >= top && y < bottom && x < shore ? 120 : 2;
+
+        cr_assert_eq(GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Write, 0, y, s->w, 1, row, s->w, 1,
+                                  GDT_Byte, 0, 0),
+                     CE_None);
+    }
+
+    GDALClose(ds);
+}
+
+typedef struct {
+    Camera camera;
+    Bounds covered;
+} Gate;
+
+static void measure_gate(void *arg) {
+    Gate *g = arg;
+
+    g->covered = film_extent(&g->camera);
+    Bounds gate = exposed_band(&g->camera, &g->covered);
+
+    cr_assert_float_eq(gate.top, 200, 16);
+    cr_assert_float_eq(gate.bottom, 1400, 16);
+    cr_assert_eq(gate.left, 0);
+    cr_assert_eq(gate.right, g->camera.n * WIDTH);
+}
+
+Test(registration, dark_or_loose_sheets_do_not_change_the_gate) {
+    GDALAllRegister();
+    Sheet sheets[] = {{.path = "/vsimem/land.tif",
+                       .w = WIDTH,
+                       .h = HEIGHT,
+                       .clip = {0, 0, WIDTH, HEIGHT},
+                       .transform = {{1, 0, 0, 0, 1, 0, 0, 0, 1}}},
+                      {.path = "/vsimem/sea.tif",
+                       .w = WIDTH,
+                       .h = HEIGHT,
+                       .clip = {0, 0, WIDTH, HEIGHT},
+                       .transform = {{1, 0, -WIDTH, 0, 1, 0, 0, 0, 1}}}};
+    Gate g = {.camera = {.n = 1, .sheet = sheets}};
+
+    expose(sheets, 200, 1400, WIDTH / 2);
+    expose(sheets + 1, 200, 1400, 0);
+    cr_assert(attempt(measure_gate, &g), "%s", failure_reason());
+    cr_assert_float_eq(g.covered.top, 200, 16);
+
+    // The sheet with land is trimmed. The black one still has to be checked.
+    g.camera.n = 2;
+    sheets[0].clip.top = 200;
+    sheets[0].clip.bottom = 1400;
+    cr_assert(attempt(measure_gate, &g), "%s", failure_reason());
+    cr_assert_eq(g.covered.top, 0);
+    cr_assert_eq(g.covered.bottom, HEIGHT);
+    VSIUnlink(sheets[0].path);
+    VSIUnlink(sheets[1].path);
+    GDALDestroyDriverManager();
+}
+
 enum StripImage { EMPTY, TEXTURE, GAP_IN_CENTER };
 
 static void sweep(void *arg) {

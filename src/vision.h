@@ -254,6 +254,7 @@ int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Imag
 void find_strip(Frame *f, Bounds box, double full_width);
 int overview_factor(Bounds box, double span);
 Bounds film_extent(const Camera *c);
+Bounds exposed_band(const Camera *camera, Bounds *covered);
 
 typedef struct {
     Point d;

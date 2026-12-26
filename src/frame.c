@@ -316,7 +316,8 @@ void model_bounds(Frame *f, Bounds box) {
 // lettering. Find the continuous exposed band in each vertical swath.
 // Calibrate the camera from median edges in the joined coordinate system.
 // The original per-sheet bounds still control rendering and coverage.
-static Bounds exposed_band(const Camera *camera, Bounds raw) {
+Bounds exposed_band(const Camera *camera, Bounds *covered) {
+    Bounds raw = *covered;
     int capacity = 0, used = 0, borders = 0;
 
     for (int j = 0; j < camera->n; j++)
@@ -373,8 +374,10 @@ static Bounds exposed_band(const Camera *camera, Bounds raw) {
                 }
             }
 
+            // Dark water, night or a scanner margin hides the band here.
+            // The other swaths still measure it.
             if (first > preview.h / 4 || after < 3 * preview.h / 4)
-                return raw;
+                continue;
 
             if (first * dy - b.top >= minrun * dy || b.bottom - after * dy >= minrun * dy)
                 borders++;
@@ -389,19 +392,26 @@ static Bounds exposed_band(const Camera *camera, Bounds raw) {
         discard(preview.p);
     }
 
-    // A median of already clipped sheets can cut into real imagery when
-    // seams are skewed. Require a visible border inside the sheet clips.
-    if (2 * borders <= used)
+    if (!used)
         return raw;
 
     double top = percentile(upper, used, .5), bottom = percentile(lower, used, .5);
+    double height = raw.bottom - raw.top;
 
     discard(upper);
     discard(lower);
-    if (top < bottom) {
-        raw.top = fmax(raw.top, top);
-        raw.bottom = fmin(raw.bottom, bottom);
-    }
+    // Edges closer than the shortest dark run are the same edges.
+    if (top >= bottom || height - (bottom - top) <= camera->sheet->h / 200.)
+        return raw;
+
+    raw.top = fmax(raw.top, top);
+    raw.bottom = fmin(raw.bottom, bottom);
+
+    // One loosely trimmed sheet must not change the camera scale. A median
+    // can still cut into real imagery when seams are skewed, so the checks
+    // cover every sheet unless most swaths show a border inside the clips.
+    if (2 * borders > used)
+        *covered = raw;
 
     return raw;
 }
@@ -413,13 +423,13 @@ void locate(Frame *f, Areas *areas) {
     if (c->n > 1)
         trim_ends(c);
 
-    Bounds box = film_extent(c);
+    Bounds covered = film_extent(c), box = covered;
 
     initial_model(f, box);
     if (f->panorama) {
         void *mark = checkpoint();
 
-        box = exposed_band(c, box);
+        box = exposed_band(c, &covered);
         rewind_work(mark);
         initial_model(f, box);
         log_line("Optical gate %.1f to %.1f", box.top, box.bottom);
@@ -439,11 +449,11 @@ void locate(Frame *f, Areas *areas) {
             discard(im.p);
         }
 
-        box = film_extent(c);
+        covered = box = film_extent(c);
         initial_model(f, box);
     }
 
-    scan_areas(f, box, areas);
+    scan_areas(f, covered, areas);
     if (f->panorama) {
         double focal = !strcmp(f->film->dataset, "corona2") ? .61 : 1.52;
         double full_width = fmax(box.right - box.left, 2 * c->theta * focal * c->sheet[0].dots_per_m);
