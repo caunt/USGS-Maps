@@ -20,6 +20,44 @@ static bool on_road(int x, int y) {
     return abs(x % (SHEET / LINES) - 48 * DETAIL) <= 1 || abs(y % (SHEET / LINES) - 48 * DETAIL) <= 1;
 }
 
+// Rolling land south of the equator with a level lake in the east.
+static void terrain(void) {
+    enum { SAMPLES = 1201 };
+
+    const double step = .18 / (SAMPLES - 1);
+    double geo[6] = {-.02 - step / 2, step, 0, .02 + step / 2, 0, -step};
+
+    for (int k = 0; k < 4; k++) {
+        char path[96];
+
+        snprintf(path, sizeof path, "data/elevation/Copernicus_DSM_COG_10_N%02d_00_E%03d_00_DEM.tif",
+                 -(k / 2), -(k % 2));
+        GDALDatasetH ds =
+            GDALCreate(GDALGetDriverByName("GTiff"), path, SAMPLES, SAMPLES, 1, GDT_Float32, NULL);
+
+        cr_assert_not_null(ds);
+        GDALSetProjection(ds, "EPSG:4326");
+        GDALSetGeoTransform(ds, geo);
+
+        for (int y = 0; y < SAMPLES; y++) {
+            float row[SAMPLES];
+
+            for (int x = 0; x < SAMPLES; x++) {
+                double lon = -.02 + x * step, lat = .02 - y * step;
+                bool lake = lon > .097;
+
+                row[x] = lake ? 7.f : (float)(100 + 20 * sin(700 * lon) + 15 * cos(900 * lat));
+            }
+
+            cr_assert_eq(GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Write, 0, y, SAMPLES, 1, row, SAMPLES,
+                                      1, GDT_Float32, 0, 0),
+                         CE_None);
+        }
+
+        GDALClose(ds);
+    }
+}
+
 // A textured photograph with a net of bright roads, 2.5 m to the pixel.
 static void photograph(const char *path) {
     GDALDatasetH ds = GDALCreate(GDALGetDriverByName("GTiff"), path, SHEET, SHEET, 1, GDT_Byte, NULL);
@@ -213,4 +251,92 @@ Test(verification, a_displaced_settlement_leaves_no_area_unchecked) {
 
 Test(verification, checks_the_other_window_when_one_has_no_matches) {
     verify((Scan){.blank = true}, "too few independent", "/9, bad settlements 0/2");
+}
+
+enum { FIELD = 1440 };
+
+static void look(void *arg) {
+    Sheet *sheet = arg;
+    Frame f = {.w = FIELD,
+               .h = FIELD / 2,
+               .scale = {10, 10},
+               .camera = {.sheet = sheet,
+                          .n = 1,
+                          .theta = .0001,
+                          .span = {FIELD / 4, FIELD / 8 - 12},
+                          .bounds = {-.5, -.5, FIELD - .5, FIELD / 2 - 48.5},
+                          .axis = {{.025, 0, .125, 0, -.025, .125, 0, 0, 1}},
+                          .camera = identity()}};
+
+    frame_axes(&f);
+    Image ground = visible_ground(&f);
+
+    cr_assert_eq(ground.w, FIELD / PATCH);
+
+    for (int y = 1; y < ground.h - 3; y++)
+        for (int x = 1; x < ground.w - 1; x++) {
+            int kind = x * 4 / ground.w;
+
+            // Stay clear of the borders between the four fields.
+            if (abs(x * 4 % ground.w - ground.w / 2) > ground.w / 2 - 20)
+                continue;
+
+            cr_expect_eq(*at(ground, x, y), kind == 0 ? 1.f : 0.f, "field %d at %d,%d", kind, x, y);
+        }
+
+    // Rows beyond the gate are not part of the exposure.
+    cr_assert_eq(*at(ground, 2, ground.h - 1), -1.f);
+}
+
+// From west to east: land, film grain, solid cloud and a textured lake.
+Test(ground, only_shared_detail_over_land_is_ground) {
+    Sheet sheet = {.path = "/vsimem/field.tif",
+                   .w = FIELD,
+                   .h = FIELD / 2,
+                   .clip = {0, 0, FIELD, FIELD / 2},
+                   .transform = {{1, 0, 0, 0, 1, 0, 0, 0, 1}}};
+    char dir[] = "/tmp/ground-XXXXXX";
+
+    GDALAllRegister();
+    cr_assert_not_null(mkdtemp(dir));
+    cr_assert_eq(chdir(dir), 0);
+    cr_assert_eq(mkdir("data", 0700), 0);
+    cr_assert_eq(mkdir("data/elevation", 0700), 0);
+    terrain();
+    unsigned state = 7;
+    Image grain = image(sheet.w, sheet.h), soft = image(sheet.w, sheet.h);
+
+    for (size_t i = 0; i < count_pixels(grain); i++) {
+        state = 1664525U * state + 1013904223U;
+        grain.p[i] = (float)(state >> 24) - 127.5f;
+    }
+
+    gaussian(grain, soft, 1.5, 0, false);
+    GDALDatasetH ds =
+        GDALCreate(GDALGetDriverByName("GTiff"), sheet.path, sheet.w, sheet.h, 1, GDT_Byte, NULL);
+
+    cr_assert_not_null(ds);
+
+    for (int y = 0; y < sheet.h; y++) {
+        unsigned char row[FIELD];
+
+        for (int x = 0; x < sheet.w; x++) {
+            int kind = x * 4 / sheet.w;
+            float v = kind == 1   ? 100 + .1f * *at(grain, x, y)
+                      : kind == 2 ? 230
+                                  : 100 + .5f * *at(soft, x, y);
+
+            row[x] = (unsigned char)lrintf(v);
+        }
+
+        cr_assert_eq(GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Write, 0, y, sheet.w, 1, row, sheet.w, 1,
+                                  GDT_Byte, 0, 0),
+                     CE_None);
+    }
+
+    GDALClose(ds);
+    rewind_work(NULL);
+    cr_assert(attempt(look, &sheet), "%s", failure_reason());
+    VSIUnlink(sheet.path);
+    GDALDestroyDriverManager();
 }

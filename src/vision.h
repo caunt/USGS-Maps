@@ -169,6 +169,8 @@ void cache_tile(TileCache *cache, int64_t key, const unsigned char *data, size_t
 void match_aperture(Image map, double ratio);
 void free_windows(struct FilmWindow *window);
 Image render(const Frame *frame, double pitch, bool training);
+Image develop(const Frame *frame, double pitch, bool training, bool *exposed);
+Image visible_ground(const Frame *frame);
 Point terrain_tile(Point location);
 Image elevation(const Frame *frame, int gap);
 Image terrain_cells(Image source);

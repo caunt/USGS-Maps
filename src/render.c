@@ -299,7 +299,8 @@ void recover_shadows(Image im, double pitch) {
     rewind_work(mark);
 }
 
-Image render(const Frame *f, double pitch, bool training) {
+// Report whether any part of the frame lies on the exposed film.
+Image develop(const Frame *f, double pitch, bool training, bool *exposed) {
     int w = (int)ceil(f->w / pitch), h = (int)ceil(f->h / pitch);
     Image out = image(w, h);
     void *start = checkpoint();
@@ -421,7 +422,16 @@ Image render(const Frame *f, double pitch, bool training) {
     if (f->rugged && f->shadows && pitch <= 1.)
         recover_shadows(out, pitch);
 
-    if (!have)
+    *exposed = have;
+
+    return out;
+}
+
+Image render(const Frame *f, double pitch, bool training) {
+    bool exposed = false;
+    Image out = develop(f, pitch, training, &exposed);
+
+    if (!exposed)
         reject("no photograph in projected frame");
 
     return out;
