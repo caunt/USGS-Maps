@@ -450,19 +450,28 @@ Grid terrain_field(const Frame *f, Image z, int gap, const double camera[11], co
     return field;
 }
 
-static Grid terrain_camera(Frame *f, Matches pairs) {
-    enum { INTERVAL = 6, HALF = INTERVAL / 2 };
+enum { CELL = 6 };
+
+static Image camera_heights(const Frame *f) {
+    enum { HALF = CELL / 2 };
 
     // Include a half-cell on both sides of the outermost camera nodes.
     Frame view = *f;
 
     view.origin = sub(f->origin, pt(HALF, HALF));
-    view.w = ((f->w + INTERVAL - 1) / INTERVAL + 1) * INTERVAL + HALF;
-    view.h = ((f->h + INTERVAL - 1) / INTERVAL + 1) * INTERVAL + HALF;
+    view.w = ((f->w + CELL - 1) / CELL + 1) * CELL + HALF;
+    view.h = ((f->h + CELL - 1) / CELL + 1) * CELL + HALF;
     Image source = elevation(&view, HALF);
     Image z = terrain_cells(source);
 
     discard(source.p);
+
+    return z;
+}
+
+// Fit a perspective camera to matched ground and film positions. The film
+// follows one terrain and the matches possibly a smoother one.
+Grid terrain_camera(const Frame *f, Matches pairs, Image heights, Image z) {
     int n = pairs.n;
     double center[3] = {0}, params[11] = {0};
     double *xyz = temporary(area(n, 3), sizeof(double)),
@@ -470,9 +479,9 @@ static Grid terrain_camera(Frame *f, Matches pairs) {
     double *rhs = temporary(area(2, n), sizeof(double)), *weight = temporary(area(2, n), sizeof(double));
 
     for (int i = 0; i < n; i++) {
-        Point p = pairs.a[i].p, d = mul(sub(p, f->origin), 1. / INTERVAL);
+        Point p = pairs.a[i].p, d = mul(sub(p, f->origin), 1. / CELL);
 
-        earth_xyz(f, p, linear(z, d.x, d.y), xyz + 3 * i);
+        earth_xyz(f, p, linear(heights, d.x, d.y), xyz + 3 * i);
 
         for (int j = 0; j < 3; j++)
             center[j] += xyz[3 * i + j] / n;
@@ -516,7 +525,38 @@ static Grid terrain_camera(Frame *f, Matches pairs) {
     if (support < 30)
         reject("insufficient terrain agreement");
 
-    return terrain_field(f, z, INTERVAL, params, center);
+    return terrain_field(f, z, CELL, params, center);
+}
+
+// The overview measures a frame camera on 60 m pixels, and its response to
+// height can be off by a tenth. Fit it again to the motion measured in all
+// windows. That motion follows the terrain only as far as its smoothing
+// allows, so smooth the terrain and its displacement alike.
+void refit_camera(Frame *f) {
+    const Grid old = f->camera.base;
+    Image z = camera_heights(f), soft = image(z.w, z.h), x = image(z.w, z.h), y = image(z.w, z.h);
+    const double sigma = 120. / CELL;
+
+    for (size_t i = 0; i < count_pixels(z); i++) {
+        x.p[i] = (float)old.v[i].x;
+        y.p[i] = (float)old.v[i].y;
+    }
+
+    gaussian(z, soft, sigma, 0, false);
+    gaussian(x, x, sigma, 0, false);
+    gaussian(y, y, sigma, 0, false);
+    Matches pairs = {0};
+
+    for (int i = 0; i < f->controls.n; i++) {
+        Point p = f->controls.a[i].p, q = add(p, sample_grid(&f->camera.grid, p));
+        Point cell = mul(sub(q, f->origin), 1. / CELL);
+
+        q = add(q, pt(linear(x, cell.x, cell.y), linear(y, cell.x, cell.y)));
+        q = project(f->camera.camera, mul(add(q, pt(.5, .5)), .25));
+        add_match(&pairs, p, sub(mul(q, 4), pt(.5, .5)));
+    }
+
+    f->camera.base = terrain_camera(f, pairs, soft, z);
 }
 
 void align_overview(Frame *f) {
@@ -550,8 +590,11 @@ void align_overview(Frame *f) {
     f->camera.camera = compose(axis, compose(pose, inverse(axis)));
     orient_axes(f, &controls);
     model_bounds(f, film_extent(&f->camera));
-    if (controls.n)
-        f->camera.base = terrain_camera(f, controls);
+    if (controls.n) {
+        Image z = camera_heights(f);
+
+        f->camera.base = terrain_camera(f, controls, z, z);
+    }
 
     discard(film.p);
     discard(ref.p);

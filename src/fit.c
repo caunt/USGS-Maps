@@ -174,7 +174,11 @@ static void refine_detail(Frame *f) {
     for (int i = 0; i < g->w * g->h; i++) {
         double weight = 1 / (1 + pow(d[i] / 85., 4));
 
-        delta[i] = add(delta[i], mul(sub(edges[i], delta[i]), weight));
+        // Nothing confirms the broad match far from fine contours. A fitted
+        // terrain camera is the better estimate there.
+        Point far = terrain_fitted(f) ? pt(0, 0) : delta[i];
+
+        delta[i] = add(far, mul(sub(edges[i], far), weight));
     }
 
     log_line("%s matched %d fine and %d broad contours", f->film->id, fine.n, anchors.n);
@@ -256,6 +260,12 @@ int training_step(const Frame *f) {
     return !f->panorama && imin(f->w, f->h) >= 1800 && fmin(f->scale.x, f->scale.y) >= 20 ? 2 : 1;
 }
 
+// Pixels below 5 m resolve the contours on the 5 m grid. A frame also needs
+// a camera fitted to the terrain, for the places without any contour.
+static bool resolves_contours(const Frame *f) {
+    return (f->panorama || terrain_fitted(f)) && fmax(f->scale.x, f->scale.y) < 5;
+}
+
 static bool measure_camera(Frame *f, bool first, bool detailed) {
     if (training_step(f) == 2) {
         // The initial camera fit reads its own wider view at 60 m.
@@ -294,7 +304,7 @@ static bool measure_camera(Frame *f, bool first, bool detailed) {
 }
 
 void start_window(Frame *f, bool first) {
-    f->reduced = measure_camera(f, first, f->panorama && fmax(f->scale.x, f->scale.y) < 5);
+    f->reduced = measure_camera(f, first, resolves_contours(f));
 }
 
 static void follow_terrain(Frame *f) {
@@ -329,7 +339,7 @@ static void follow_terrain(Frame *f) {
 }
 
 void fit_window(Frame *f, bool first) {
-    bool detailed = f->panorama && fmax(f->scale.x, f->scale.y) < 5;
+    bool detailed = resolves_contours(f);
 
     bool reduce = f->reference.p ? f->reduced : measure_camera(f, first, detailed);
 
@@ -462,8 +472,10 @@ void refine(Frame *f, Point *streets) {
         double w = trust[i] / 85.;
 
         trust[i] = exp(-.5 * w * w);
-        streets[i] =
-            add(mul(bound(streets[i], 100), trust[i]), mul(bound(mul(line[i], 10.), 8), 1 - trust[i]));
+        Point road = bound(streets[i], 100);
+        Point far = terrain_fitted(f) ? road : bound(mul(line[i], 10.), 8);
+
+        streets[i] = add(mul(road, trust[i]), mul(far, 1 - trust[i]));
         shift[i] = mul(streets[i], .1);
     }
 
@@ -711,7 +723,7 @@ void refine_skew(Frame *frame, Point *delta) {
 static void exposure_motion(Frame *f, Point *delta, bool final) {
     bool split = !f->refine_drift && !f->rugged;
 
-    if (!f->detail.p || (split && !f->panorama))
+    if (!f->detail.p || (split && !f->reference.p))
         return;
 
     void *mark = checkpoint();

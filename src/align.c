@@ -552,7 +552,19 @@ static void solve(void *arg) {
     f.camera.grid = new_grid(f.w / GAP + 2, f.h / GAP + 2, f.origin, GAP);
     double *weights = temporary(area(f.camera.grid.w, f.camera.grid.h), sizeof(double));
     int count = 0;
+    void *start = checkpoint();
     Frame *parts = fit_all(&f, &count, weights);
+
+    // Repeat the windows from a frame camera fitted to their own matches.
+    if (terrain_fitted(&f)) {
+        refit_camera(&f);
+        rewind_keeping(start, f.camera.base.v);
+        f.controls = (Matches){0};
+        memset(f.camera.grid.v, 0, area(f.camera.grid.w, f.camera.grid.h) * sizeof(Point));
+        memset(weights, 0, area(f.camera.grid.w, f.camera.grid.h) * sizeof(double));
+        parts = fit_all(&f, &count, weights);
+    }
+
     RoadData *lines = roads(&f);
     Point *streets = road_motion(&f, lines, false);
 

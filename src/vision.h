@@ -47,6 +47,11 @@ static inline bool tilted_sweep(const Frame *f) {
     return f->panorama && !f->narrow && f->camera.camera.v[1] != 0;
 }
 
+// A sweep recentred on its exposure also keeps an earlier grid as its base.
+static inline bool terrain_fitted(const Frame *f) {
+    return !f->panorama && f->camera.base.v;
+}
+
 typedef struct {
     int w, h, patch, reach;
     int spacing; // Distance between patch centres in units of a 240 m block.
@@ -175,6 +180,8 @@ Point terrain_tile(Point location);
 Image elevation(const Frame *frame, int gap);
 Image terrain_cells(Image source);
 Grid terrain_field(const Frame *f, Image z, int gap, const double camera[11], const double center[3]);
+Grid terrain_camera(const Frame *f, Matches pairs, Image heights, Image z);
+void refit_camera(Frame *f);
 Image read_sheet(const Sheet *s, Rect box, int w, int h);
 void join_sheets(Camera *camera);
 void sheet_order(const Camera *c, int *order, bool fill);

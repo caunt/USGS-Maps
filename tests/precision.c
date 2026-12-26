@@ -896,6 +896,51 @@ Test(terrain, hidden_slopes_do_not_condemn_a_camera_that_is_regular_over_level_g
     }
 }
 
+static void camera_from_matches(void *unused) {
+    enum { N = 81, GRID = 6, MID = N / 2 * GRID };
+
+    const double lat = .85, lon = .5, y = EARTH * asinh(tan(lat)), k = 10 * cosh(y / EARTH);
+    const double ecc = .0066943799901413165, normal = EARTH / sqrt(1 - ecc * sin(lat) * sin(lat));
+    const double east[] = {-sin(lon), cos(lon), 0};
+    const double north[] = {-sin(lat) * cos(lon), -sin(lat) * sin(lon), cos(lat)};
+    const double up[] = {cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat)};
+    double camera[11] = {[3] = MID, [7] = MID}, center[3];
+    Frame f = {.ground = {{k, 0, lon * EARTH - k * MID, 0, -k, y + k * MID, 0, 0, 1}}};
+
+    f.camera.camera = identity();
+
+    for (int i = 0; i < 3; i++) {
+        center[i] = normal * (i == 2 ? 1 - ecc : 1) * up[i];
+        camera[i] = 10000 * (east[i] - .6 * up[i]);
+        camera[i + 4] = -10000 * (north[i] + .2 * up[i]);
+    }
+
+    Image heights = image(N, N);
+
+    for (int j = 0; j < N; j++)
+        for (int i = 0; i < N; i++)
+            *at(heights, i, j) = (float)(300 + 200 * sin(i * .21) * cos(j * .17));
+
+    Grid truth = terrain_field(&f, heights, GRID, camera, center);
+    Matches pairs = {0};
+
+    // Every tenth match is wrong by 2.5 km.
+    for (int i = 0; i < N * N; i += 3) {
+        Point p = pt(i % N * GRID, i / N * GRID);
+
+        add_match(&pairs, p, add(add(p, truth.v[i]), i % 30 ? pt(0, 0) : pt(200, -150)));
+    }
+
+    Grid field = terrain_camera(&f, pairs, heights, heights);
+
+    for (int i = 0; i < N * N; i++)
+        cr_assert_lt(length(sub(field.v[i], truth.v[i])), .1);
+}
+
+Test(terrain, matches_recover_the_response_of_a_camera_to_height) {
+    cr_assert(attempt(camera_from_matches, NULL), "%s", failure_reason());
+}
+
 Test(terrain, assigns_boundary_points_to_the_correct_copernicus_tile) {
     Point a = terrain_tile(pt(31. - .25 / 3600, 47. + .25 / 3600));
     Point b = terrain_tile(pt(31. - .75 / 3600, 47. + .75 / 3600));
