@@ -69,7 +69,7 @@ struct RoadTest {
 };
 
 double place_overlap(GEOSContextHandle_t g, const GEOSGeometry *poly, const GEOSGeometry *frame,
-                     Camera *camera);
+                     Camera *camera, Point *middle);
 
 // Errors in metres, compared with the accuracy limits.
 typedef struct {
@@ -90,5 +90,12 @@ Accuracy accuracy(double *values, int n);
 Accuracy road_accuracy(const RoadTest *test, int *ids, int n);
 void miss(Misses *m, const char *format, ...) __attribute__((format(printf, 2, 3)));
 bool check_streets(const RoadTest *test, Point center, Accuracy *errors);
-void check_places(const Frame *frame, Map *map, const RoadTest *test, const Tree *measured,
-                  const Tree *seen, Scores *scores, int phase, Misses *misses);
+
+// Positions on the film: areas that the image measures, areas with visible
+// ground, and the blocks that show it.
+typedef struct {
+    const Tree *measured, *seen, *blocks;
+} Ground;
+
+void check_places(const Frame *frame, Map *map, const RoadTest *test, const Ground *ground,
+                  Scores *scores, int phase, Misses *misses);

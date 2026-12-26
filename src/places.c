@@ -48,8 +48,9 @@ static GEOSGeometry *exposure(GEOSContextHandle_t context, const Camera *c) {
     return all;
 }
 
+// The share of a settlement on the photograph and the middle of that part.
 double place_overlap(GEOSContextHandle_t g, const GEOSGeometry *poly, const GEOSGeometry *frame,
-                     Camera *camera) {
+                     Camera *camera, Point *middle) {
     GEOSGeometry *boundary = GEOSDensify_r(g, poly, 5.);
     GEOSGeometry *points = boundary ? GEOSGeom_transformXY_r(g, boundary, film_position, camera) : NULL;
 
@@ -63,6 +64,10 @@ double place_overlap(GEOSContextHandle_t g, const GEOSGeometry *poly, const GEOS
     // projected location against the same photo footprint as a polygon.
     if (GEOSGeomTypeId_r(g, poly) == GEOS_POINT) {
         int covered = GEOSisEmpty_r(g, points) ? 2 : GEOSCovers_r(g, frame, points);
+
+        if (covered == 1 &&
+            (!GEOSGeomGetX_r(g, points, &middle->x) || !GEOSGeomGetY_r(g, points, &middle->y)))
+            covered = 2;
 
         GEOSGeom_destroy_r(g, points);
 
@@ -78,6 +83,13 @@ double place_overlap(GEOSContextHandle_t g, const GEOSGeometry *poly, const GEOS
     GEOSGeometry *part = GEOSIntersection_r(g, valid, frame);
     double total = 0, inside = 0;
     bool ok = part && GEOSArea_r(g, valid, &total) && GEOSArea_r(g, part, &inside);
+    GEOSGeometry *center = ok && inside > 0 ? GEOSGetCentroid_r(g, part) : NULL;
+
+    if (inside > 0)
+        ok = center && GEOSGeomGetX_r(g, center, &middle->x) && GEOSGeomGetY_r(g, center, &middle->y);
+
+    if (center)
+        GEOSGeom_destroy_r(g, center);
 
     if (part)
         GEOSGeom_destroy_r(g, part);
@@ -87,10 +99,16 @@ double place_overlap(GEOSContextHandle_t g, const GEOSGeometry *poly, const GEOS
     return ok && total > 0 ? fmin(1., inside / total) : -1.;
 }
 
-// Without a verdict of its roads, the image has to measure the settlement.
+static bool within(const Tree *tree, Point p, double radius) {
+    Neighbour near;
+
+    return nearest(tree, p, 1, &near) && near.distance <= radius;
+}
+
+// Without a verdict of its roads, the image has to measure the settlement
+// if it shows any ground there.
 static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const RoadTest *test,
-                       const Tree *measured, const Tree *seen, Scores *stats, Accuracy *errors,
-                       int *total) {
+                       const Ground *ground, Point middle, Scores *stats, Accuracy *errors, int *total) {
     double l, t, r, b;
 
     if (!GEOSGeom_getExtent_r(g, poly, &l, &t, &r, &b))
@@ -103,8 +121,7 @@ static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const Ro
 
     Indices choices =
         around(test->world_index, pt((l + r) * .5, (t + b) * .5), hypot(r - l, b - t) * .5);
-    Point center = {0};
-    int n = 0, inside = 0;
+    int n = 0;
 
     for (int k = 0; k < choices.n; k++) {
         int j = choices.ids[k];
@@ -113,8 +130,6 @@ static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const Ro
         if (GEOSPreparedContainsXY_r(g, prepared, p.x, p.y) != 1)
             continue;
 
-        center = add(center, test->sensor[j]);
-        inside++;
         // A settlement under cloud cannot show its roads.
         *total += test->shown[j] || isfinite(test->error[j]);
         if (isfinite(test->error[j]))
@@ -133,19 +148,16 @@ static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const Ro
         return ok;
     }
 
-    if (!inside)
+    if (!isfinite(middle.x))
         return true;
 
-    Neighbour near;
-
-    center = mul(center, 1. / inside);
-
-    return (nearest(measured, center, 1, &near) && near.distance <= AREA_RADIUS) ||
-           !nearest(seen, center, 1, &near) || near.distance > AREA_RADIUS;
+    return within(ground->measured, middle, AREA_RADIUS) ||
+           !(within(ground->seen, middle, AREA_RADIUS) ||
+             within(ground->blocks, middle, 10 * PATCH * M_SQRT1_2));
 }
 
-void check_places(const Frame *f, Map *map, const RoadTest *test, const Tree *measured, const Tree *seen,
-                  Scores *scores, int phase, Misses *misses) {
+void check_places(const Frame *f, Map *map, const RoadTest *test, const Ground *ground, Scores *scores,
+                  int phase, Misses *misses) {
     Bounds bounds = {INFINITY, INFINITY, -INFINITY, -INFINITY};
 
     for (int j = 0; j < 4; j++) {
@@ -212,7 +224,8 @@ void check_places(const Frame *f, Map *map, const RoadTest *test, const Tree *me
             if (!poly)
                 break;
 
-            double ratio = place_overlap(g, poly, outline, &camera);
+            Point middle = {INFINITY, INFINITY};
+            double ratio = place_overlap(g, poly, outline, &camera, &middle);
 
             if (ratio > 0) {
                 entries[n++] = (Location){i, ratio};
@@ -221,8 +234,10 @@ void check_places(const Frame *f, Map *map, const RoadTest *test, const Tree *me
             Accuracy errors = {0};
             int total = 0;
             bool required = ratio != 0 || named[i];
-            bool ok = !required ||
-                      (ratio >= 0 && road_check(g, poly, test, measured, seen, scores, &errors, &total));
+            bool ok =
+                !required || (ratio >= 0 && road_check(g, poly, test, ground,
+                                                       pt(middle.x * f->scale.x, middle.y * f->scale.y),
+                                                       scores, &errors, &total));
 
             GEOSGeom_destroy_r(g, poly);
             misses->places += required;

@@ -752,11 +752,15 @@ Test(coverage, distinguishes_point_locations_from_area_boundaries) {
     GEOSGeometry *outside = GEOSGeom_createPointFromXY_r(g, 5, 50);
     GEOSGeometry *empty = GEOSGeom_createEmptyPoint_r(g);
     GEOSGeometry *town = GEOSGeom_createRectangle_r(g, 60, 25, 100, 55);
+    Point middle;
 
-    cr_assert_eq(place_overlap(g, inside, frame, &camera), 1.);
-    cr_assert_eq(place_overlap(g, outside, frame, &camera), 0.);
-    cr_assert_lt(place_overlap(g, empty, frame, &camera), 0.);
-    cr_assert_float_eq(place_overlap(g, town, frame, &camera), .5, .000001);
+    cr_assert_eq(place_overlap(g, inside, frame, &camera, &middle), 1.);
+    cr_assert_eq(place_overlap(g, outside, frame, &camera, &middle), 0.);
+    cr_assert_lt(place_overlap(g, empty, frame, &camera, &middle), 0.);
+    cr_assert_float_eq(place_overlap(g, town, frame, &camera, &middle), .5, .000001);
+    // The middle of the part on the photograph, not of the whole town.
+    cr_assert_float_eq(middle.x, 70, .01);
+    cr_assert_float_eq(middle.y, 40, .01);
     GEOSGeom_destroy_r(g, town);
     GEOSGeom_destroy_r(g, empty);
     GEOSGeom_destroy_r(g, inside);

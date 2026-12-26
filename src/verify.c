@@ -700,9 +700,10 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
                      scores[j].image[1]);
         }
 
-        Tree *seen = area_tree(areas, visible, NULL), *measured = area_tree(areas, visible, checked);
+        Ground shown = {area_tree(areas, visible, checked), area_tree(areas, visible, NULL),
+                        ground.index};
 
-        check_places(f, result, test, measured, seen, scores, pass, &misses);
+        check_places(f, result, test, &shown, scores, pass, &misses);
 
         for (int j = 1; j < 3; j++)
             scores[j].supported = scores->supported;
