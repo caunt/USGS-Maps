@@ -147,8 +147,14 @@ Test(disk_cache, a_full_disk_leaves_the_cached_tiles_readable) {
     close_tile_cache(&cache);
 }
 
-Test(disk_cache, a_killed_writer_leaves_a_sound_file) {
-    archive();
+static off_t log_size(void) {
+    struct stat st;
+
+    return stat("data/tiles.sqlite-wal", &st) ? 0 : st.st_size;
+}
+
+// Kill a process that is still writing after the given number of tiles.
+static void kill_writer(int count, bool grow) {
     int ready[2];
 
     cr_assert_eq(pipe(ready), 0);
@@ -158,10 +164,12 @@ Test(disk_cache, a_killed_writer_leaves_a_sound_file) {
         TileCache cache;
 
         open_tile_cache(&cache, file);
+        if (grow)
+            sqlite3_wal_autocheckpoint(cache.db, 0);
 
         for (int i = 0;; i++) {
             cache_pattern(&cache, i);
-            if (i == 700 && write(ready[1], "", 1) != 1)
+            if (i == count && write(ready[1], "", 1) != 1)
                 _exit(1);
         }
     }
@@ -171,11 +179,15 @@ Test(disk_cache, a_killed_writer_leaves_a_sound_file) {
     cr_assert_eq(read(ready[0], &byte, 1), 1);
     kill(child, SIGKILL);
     cr_assert_eq(waitpid(child, NULL, 0), child);
+}
+
+static void check_file(int count) {
     TileCache cache;
 
     open_tile_cache(&cache, file);
+    cr_assert_eq(log_size(), 0);
 
-    for (int i = 0; i <= 700; i++)
+    for (int i = 0; i <= count; i++)
         cr_assert(cached(&cache, i));
 
     sqlite3_stmt *check = NULL;
@@ -185,6 +197,48 @@ Test(disk_cache, a_killed_writer_leaves_a_sound_file) {
     cr_assert_str_eq((const char *)sqlite3_column_text(check, 0), "ok");
     sqlite3_finalize(check);
     close_tile_cache(&cache);
+}
+
+Test(disk_cache, a_killed_writer_leaves_a_sound_file) {
+    archive();
+    kill_writer(700, false);
+    check_file(700);
+    // Enough tiles to empty the log several times.
+    kill_writer(6000, false);
+    check_file(6000);
+}
+
+Test(disk_cache, a_large_log_shrinks_at_the_next_start) {
+    archive();
+    kill_writer(4000, true);
+    cr_assert_gt(log_size(), 40000000);
+    check_file(4000);
+}
+
+Test(disk_cache, the_log_stays_small_while_all_threads_write) {
+    off_t largest = 0;
+
+    archive();
+#pragma omp parallel num_threads(16) reduction(max : largest)
+    {
+        TileCache cache;
+
+        open_tile_cache(&cache, file);
+
+        for (int i = 0; i < 400; i++) {
+            int key = omp_get_thread_num() * 400 + i;
+
+            cache_pattern(&cache, key);
+            cr_assert(cached(&cache, key));
+            if (log_size() > largest)
+                largest = log_size();
+        }
+
+#pragma omp barrier
+        close_tile_cache(&cache);
+    }
+    cr_assert_lt(largest, 40000000);
+    cr_assert_eq(log_size(), 0);
 }
 
 Test(disk_cache, threads_read_while_others_write) {
@@ -198,7 +252,6 @@ Test(disk_cache, threads_read_while_others_write) {
         TileCache cache;
         int id = omp_get_thread_num();
 
-#pragma omp critical
         open_tile_cache(&cache, file);
 
         for (int i = 0; i < EACH; i++) {
