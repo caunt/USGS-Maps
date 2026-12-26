@@ -6,6 +6,8 @@ The aligner reads local Copernicus GLO-30 elevation tiles first. For missing lan
 
 On startup the map is empty. The app aligns one available scan at a time, smallest first, using all available CPU threads for parallel work within the scan. Downloads continue independently. Each photograph appears after it passes verification. Verification always covers the whole photograph, and any failed check rejects it. Alignment results live only in memory.
 
+Downloaded reference map tiles stay in `data/tiles.sqlite`, and later runs read them from there. Failed and missing tiles are requested again. Delete the file while the app is stopped to fetch current imagery.
+
 ## Run
 
 Mount the archive root at `/data` and open [localhost:26603](http://localhost:26603).
@@ -27,6 +29,7 @@ The image expects an existing archive. The following paths are relative to its r
 | `data/places.sqlite` | Ukrainian settlements and boundaries in Web Mercator |
 | `data/lines.db` | Road geometry and spatial index |
 | `data/elevation/` | Copernicus DEM tiles |
+| `data/tiles.sqlite` | Original images of the reference map tiles downloaded so far |
 | `scans/`, `store/` | Downloads and losslessly tiled TIFF sheets |
 | `scratch/`, `run/` | Incomplete transfers and the process lock |
 

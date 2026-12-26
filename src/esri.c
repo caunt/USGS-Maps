@@ -9,7 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { TILE_PX = 256, BUCKETS = 8192, WAYS = 4 };
+enum { TILE_PX = 256, BUCKETS = 8192, WAYS = 4, MAX_FETCHES = 16, MAX_BYTES = 1024 * 1024 };
 
 typedef struct {
     uint64_t key, tick;
@@ -46,9 +46,11 @@ static void jpeg_failed(j_common_ptr src) {
 typedef struct {
     unsigned char *data;
     size_t used;
+    bool intact; // Decoded without any warning.
 } Bytes;
 
-static bool decode(const Bytes *b, unsigned char *gray) {
+static bool decode(Bytes *b, unsigned char *gray) {
+    b->intact = false;
     if (b->used < 8)
         return false;
 
@@ -63,6 +65,7 @@ static bool decode(const Bytes *b, unsigned char *gray) {
             p.width == TILE_PX && p.height == TILE_PX && png_image_finish_read(&p, NULL, gray, 0, NULL);
 
         png_image_free(&p);
+        b->intact = ok;
 
         return ok;
     }
@@ -97,6 +100,7 @@ static bool decode(const Bytes *b, unsigned char *gray) {
     }
 
     jpeg_finish_decompress(&src);
+    b->intact = !error.base.num_warnings;
     jpeg_destroy_decompress(&src);
 
     return true;
@@ -106,7 +110,7 @@ static size_t receive(void *data, size_t size, size_t n, void *target) {
     Bytes *b = target;
     size_t count = size * n;
 
-    if (count > 1024 * 1024 - b->used)
+    if (count > MAX_BYTES - b->used)
         return 0;
 
     memcpy(b->data + b->used, data, count);
@@ -120,9 +124,72 @@ static void blit(unsigned char *dst, int pitch, const unsigned char *pixels) {
         memcpy(dst + i * pitch, pixels + i * TILE_PX, TILE_PX);
 }
 
+// The server only offers HTTP/1.1, and a new connection takes as long as a
+// request. Keep each connection open for the next region of the map.
+typedef struct Client Client;
+
+struct Client {
+    Client *next;
+    CURL *curl;
+    Bytes bytes;
+    TileStore store;
+};
+
+static Client *idle;
+static pthread_mutex_t clients = PTHREAD_MUTEX_INITIALIZER;
+
+static Client *take_client(void) {
+    pthread_mutex_lock(&clients);
+    Client *c = idle;
+    CURL *curl = c ? NULL : curl_easy_init();
+
+    if (c)
+        idle = c->next;
+    else if (curl) {
+        c = allocate(1, sizeof *c);
+        c->curl = curl;
+        c->bytes.data = allocate(MAX_BYTES, 1);
+        open_tiles(&c->store, "data/tiles.sqlite");
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 22L);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 7L);
+        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &c->bytes);
+        curl_easy_setopt(curl, CURLOPT_USERAGENT, "USGS-Maps/1");
+    }
+
+    pthread_mutex_unlock(&clients);
+
+    return c;
+}
+
+static void return_client(Client *c) {
+    pthread_mutex_lock(&clients);
+    c->next = idle;
+    idle = c;
+    pthread_mutex_unlock(&clients);
+}
+
 // A missing tile is different from a timeout or an invalid response.
-// Both sources use the same Web Mercator grid and row/column order.
-static long fetch(CURL *curl, Bytes *data, const char *url, unsigned char *gray) {
+// Both sources use the same Web Mercator grid and row/column order. Only
+// store an image under the source, zoom and position it was requested from.
+static long fetch(Client *c, TileSource source, int z, int x, int y, unsigned char *gray) {
+    CURL *curl = c->curl;
+    Bytes *data = &c->bytes;
+    int64_t key = tile_key(source, z, x, y);
+    char url[192];
+
+    data->used = load_tile(&c->store, key, data->data, MAX_BYTES);
+    if (decode(data, gray))
+        return 200;
+
+    if (source == WORLD_IMAGERY)
+        snprintf(url, sizeof url, ESRI "%d/%d/%d?blankTile=false", z, y, x);
+    else
+        snprintf(url, sizeof url,
+                 "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/%d/%d/%d.jpg", z,
+                 y, x);
+
     curl_easy_setopt(curl, CURLOPT_URL, url);
 
     enum { ATTEMPTS = 5 };
@@ -135,7 +202,14 @@ static long fetch(CURL *curl, Bytes *data, const char *url, unsigned char *gray)
         long status = 0;
 
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-        if (answer == CURLE_OK && (status == 404 || (status == 200 && decode(data, gray))))
+        if (answer == CURLE_OK && status == 200 && decode(data, gray)) {
+            if (data->intact)
+                save_tile(&c->store, key, data->data, data->used);
+
+            return status;
+        }
+
+        if (answer == CURLE_OK && status == 404)
             return status;
 
         if (status >= 400 && status < 500 && status != 408 && status != 429)
@@ -176,7 +250,7 @@ void tile_quadrant(const unsigned char *parent, int x, int y, unsigned char *out
     }
 }
 
-static bool tile(CURL *curl, Bytes *data, int z, int x, int y, unsigned char *dst, int pitch) {
+static bool tile(Client *c, int z, int x, int y, unsigned char *dst, int pitch) {
     uint64_t key = ((uint64_t)z << 40) | ((uint64_t)x << 20) | (uint64_t)y;
     uint64_t h = key * UINT64_C(11400714819323198485);
     Bucket *group = &cache[(h ^ (h >> 19) ^ (h >> 35)) % BUCKETS];
@@ -196,29 +270,22 @@ static bool tile(CURL *curl, Bytes *data, int z, int x, int y, unsigned char *ds
         }
     }
 
-    char url[192];
-
-    snprintf(url, sizeof url, ESRI "%d/%d/%d?blankTile=false", z, y, x);
     unsigned char *gray = allocate(TILE_PX, TILE_PX);
-    long primary = fetch(curl, data, url, gray), alternate = 0, parent = 0;
+    long primary = fetch(c, WORLD_IMAGERY, z, x, y, gray), alternate = 0, parent = 0;
 
     if (primary != 200 && !scan_stopped()) {
-        snprintf(url, sizeof url,
-                 "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/%d/%d/%d.jpg", z,
-                 y, x);
         // Avoid bursts of concurrent requests along an entire coastline.
         pthread_mutex_lock(&sentinel);
-        alternate = fetch(curl, data, url, gray);
+        alternate = fetch(c, SENTINEL, z, x, y, gray);
         pthread_mutex_unlock(&sentinel);
     }
 
     // Some ocean tiles stop one zoom level earlier. Only use an actual
     // parent image after a confirmed missing child and no same-level source.
     if (primary == 404 && alternate != 200 && z > 0 && !scan_stopped()) {
-        snprintf(url, sizeof url, ESRI "%d/%d/%d?blankTile=false", z - 1, y / 2, x / 2);
         unsigned char *pixels = allocate(TILE_PX, TILE_PX);
 
-        parent = fetch(curl, data, url, pixels);
+        parent = fetch(c, WORLD_IMAGERY, z - 1, x / 2, y / 2, pixels);
         if (parent == 200)
             tile_quadrant(pixels, x, y, gray);
 
@@ -256,6 +323,16 @@ void clear_tiles(void) {
             free(cache[i].entries[k].gray);
             cache[i].entries[k] = (Tile){0};
         }
+
+    while (idle) {
+        Client *c = idle;
+
+        idle = c->next;
+        curl_easy_cleanup(c->curl);
+        close_tiles(&c->store);
+        free(c->bytes.data);
+        free(c);
+    }
 }
 
 typedef struct {
@@ -268,22 +345,13 @@ typedef struct {
 
 static void *fill(void *arg) {
     Mosaic *m = arg;
-    CURL *curl = curl_easy_init();
+    Client *client = take_client();
 
-    if (!curl) {
+    if (!client) {
         atomic_store(&m->failed, true);
 
         return NULL;
     }
-
-    Bytes b = {.data = allocate(1024 * 1024, 1)};
-
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 22L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 7L);
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &b);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "USGS-Maps/1");
 
     while (!atomic_load(&m->failed) && !scan_stopped()) {
         int i = atomic_fetch_add(&m->next, 1);
@@ -295,12 +363,11 @@ static void *fill(void *arg) {
         int pitch = m->width * TILE_PX;
         size_t offset = ((size_t)y * pitch + x) * TILE_PX;
 
-        if (!tile(curl, &b, m->z, m->x0 + x, m->y0 + y, m->image + offset, pitch))
+        if (!tile(client, m->z, m->x0 + x, m->y0 + y, m->image + offset, pitch))
             atomic_store(&m->failed, true);
     }
 
-    curl_easy_cleanup(curl);
-    free(b.data);
+    return_client(client);
 
     return NULL;
 }
@@ -354,11 +421,11 @@ static void map_region(const Frame *f, Image dst, int left, int top, int w, int 
                 mosaic.cells[mosaic.count++] = (y - y0) * mosaic.width + x - x0;
         }
 
-    pthread_t workers[7];
+    pthread_t workers[MAX_FETCHES - 1];
     int n = 0;
     // Divide the same fetch capacity across concurrently fitted regions.
     bool serial = !omp_in_parallel();
-    int budget = imin(8, imax(1, 2 * app.threads / imax(1, atomic_load(&app.active))));
+    int budget = imin(MAX_FETCHES, imax(1, 2 * app.threads / imax(1, atomic_load(&app.active))));
     int team = omp_get_num_threads();
     int wanted = imax(1, budget / team + (omp_get_thread_num() < budget % team));
 
