@@ -13,7 +13,7 @@ typedef struct {
     Sheet *sheet;
     Map map;
     Point bump;
-    bool blank, cloud;
+    bool blank, cloud, unmapped;
 } Scan;
 
 static bool on_road(int x, int y) {
@@ -251,8 +251,13 @@ static void verify_scan(void *arg) {
     for (int i = 0; i < 9; i++)
         areas.centers[i] = sensor(&f, pt((i % 3 + .5) * SIZE / 3, (i / 3 + .5) * SIZE / 3));
 
+    RoadData *net = road_net();
+
+    if (scan->unmapped)
+        net->n = 0;
+
     scan->map.cells = areas.n;
-    verify_map(&f, windows, 2, areas, &scan->map, road_net());
+    verify_map(&f, windows, 2, areas, &scan->map, net);
 }
 
 // Every area belongs to all three checks of both passes, whatever fails.
@@ -311,6 +316,14 @@ Test(verification, skips_only_the_areas_under_cloud) {
 
 Test(verification, cloud_does_not_excuse_the_ground_beside_it) {
     verify((Scan){.cloud = true, .bump = {.8, 0}}, "image area median ", "/9, bad settlements 0/2");
+}
+
+Test(verification, the_image_decides_where_no_roads_are_mapped) {
+    verify((Scan){.unmapped = true}, NULL, NULL);
+}
+
+Test(verification, a_displaced_area_needs_no_roads_to_reject_the_film) {
+    verify((Scan){.unmapped = true, .bump = {.8, 0}}, "image area median ", "/9, bad settlements 0/2");
 }
 
 enum { FIELD = 1440 };

@@ -35,9 +35,9 @@ static void align_film(Film *film) {
     if (publish(film, m)) {
         const Scores *s = m->checks;
 
-        log_line("%s passed %d areas, %d places, image %.3f/%.3f m, roads %.3f/%.3f m in %.1f s",
-                 film->id, m->cells, m->nplaces, s->image[0], s->image[1], s->roads[0], s->roads[1],
-                 elapsed);
+        log_line("%s passed %d areas, %d places, image %.3f/%.3f m, %d roads %.3f/%.3f m in %.1f s",
+                 film->id, m->cells, m->nplaces, s->image[0], s->image[1], s->road_count, s->roads[0],
+                 s->roads[1], elapsed);
     } else {
         release_map(m);
         if (!atomic_load(&app.stop)) {

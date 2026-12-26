@@ -130,10 +130,14 @@ RoadTest *survey(const Frame *f, Readings raw, const Matches *photography, const
             values[out->valid++] = out->error[i];
     }
 
-    if (out->valid < 30)
+    // Only the reference decides whether there are roads to test. Those that it
+    // holds in the exposure have to show on the film.
+    if (n >= 30 && out->valid < 30)
         reject("too few native road observations");
 
-    quantiles(values, out->valid, out->scores);
+    if (out->valid)
+        quantiles(values, out->valid, out->scores);
+
     out->image_index = tree_build(out->sensor, n);
     out->world_index = tree_build(out->world, n);
     log_line("%s measured %d roads, median %.3f m, p80 %.3f m", f->film->id, out->valid, out->scores[0],
@@ -157,7 +161,8 @@ Accuracy accuracy(double *values, int n) {
 Accuracy road_accuracy(const RoadTest *test, int *ids, int n) {
     int first = 0, longest = 0;
 
-    qsort(ids, (size_t)n, sizeof(int), integer_order);
+    if (n)
+        qsort(ids, (size_t)n, sizeof(int), integer_order);
 
     for (int i = 0, start = 0; i < n; i++) {
         if (test->way[ids[i]] != test->way[ids[start]])

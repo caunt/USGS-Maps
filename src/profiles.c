@@ -463,6 +463,9 @@ static void measure_chunk(int index, void *arg) {
 }
 
 void road_centers(Reading *v, int n, Tree *tree) {
+    if (!n)
+        return;
+
     Ballot *votes = temporary((size_t)n, sizeof(Ballot));
     double *means = temporary((size_t)n, sizeof(double)), *sigma = temporary((size_t)n, sizeof(double));
 

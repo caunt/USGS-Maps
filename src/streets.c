@@ -122,8 +122,8 @@ RoadData *roads(const Frame *f) {
     sqlite3_finalize(s);
     sqlite3_close(db);
     GEOS_finish_r(geo);
-    if (rc != SQLITE_DONE || !data->n)
-        reject("no road measurements");
+    if (rc != SQLITE_DONE)
+        reject("cannot read the road reference");
 
     return data;
 }
@@ -347,9 +347,6 @@ Readings native_profiles(const Frame *f, RoadData *data, bool training) {
 
         r.obs[r.n++] = obs;
     }
-
-    if (r.n < 30 || r.measured < 30)
-        reject("insufficient independent road sections");
 
     qsort(groups, (size_t)r.measured, sizeof(Group), group_order);
 

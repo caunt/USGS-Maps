@@ -221,7 +221,7 @@ bool publish(Film *film, Map *m) {
     for (int i = 0; i < 6; i++) {
         const Scores *s = &m->checks[i];
 
-        if (s->cells != m->cells || s->image_count < 30 || s->road_count < 30)
+        if (s->cells != m->cells || s->image_count < 30)
             return false;
     }
 

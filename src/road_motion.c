@@ -83,6 +83,10 @@ static void measure_lines(Readings r, Line *lines, Point *centers, Point origin,
 }
 
 static Point camera_bias(const Line *lines, int used) {
+    // The few roads of a corner say nothing about the rest of the film.
+    if (used < 30)
+        return pt(0, 0);
+
     double *design = temporary(area(used, 2), sizeof(double));
     double *peak = temporary((size_t)used, sizeof(double));
     double *importance = temporary((size_t)used, sizeof(double));
