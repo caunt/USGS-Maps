@@ -4,7 +4,7 @@
 #include <string.h>
 
 typedef struct {
-    int x, y;
+    int window, x, y;
     double priority;
 } Start;
 
@@ -120,13 +120,124 @@ static void copy_region(const Frame *f, const Frame *part, const Point *src, Poi
         memcpy(dst + y * g.w, src + (y0 + y) * f->camera.grid.w + x0, (size_t)g.w * sizeof(Point));
 }
 
+// A window needs enough ground to hold its own position.
+static void look_for_ground(int i, void *data) {
+    Frame *part = (Frame *)data + i;
+
+    if (atomic_load(&app.stop))
+        reject("stopped");
+
+    Image ground = visible_ground(part);
+    size_t visible = 0, blocks = 0;
+
+    for (size_t k = 0; k < count_pixels(ground); k++) {
+        visible += ground.p[k] > 0;
+        blocks += ground.p[k] >= 0;
+    }
+
+    discard(ground.p);
+    part->blind = visible * 20 <= blocks;
+    part->partial = visible * 2 < blocks;
+}
+
+// Continue the measured displacement into windows without ground. Average
+// it over ever larger cells until every gap has a value, then interpolate
+// back down, keeping what was measured.
+static void bridge_gaps(int w, int h, Point *v, double *weight) {
+    if (w < 2 && h < 2)
+        return;
+
+    void *mark = checkpoint();
+    int a = (w + 1) / 2, b = (h + 1) / 2;
+    Point *wide = temporary(area(a, b), sizeof(Point));
+    double *mass = temporary(area(a, b), sizeof(double));
+
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int i = y * w + x, k = y / 2 * a + x / 2;
+
+            wide[k] = add(wide[k], mul(v[i], weight[i]));
+            mass[k] += weight[i];
+        }
+
+    for (size_t k = 0; k < area(a, b); k++)
+        if (mass[k] > 0) {
+            wide[k] = mul(wide[k], 1 / mass[k]);
+            mass[k] = fmin(1, mass[k]);
+        }
+
+    bridge_gaps(a, b, wide, mass);
+
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int i = y * w + x;
+            double u = clamp((x - .5) / 2, 0, a - 1), t = clamp((y - .5) / 2, 0, b - 1);
+            int x0 = (int)u, y0 = (int)t, x1 = imin(x0 + 1, a - 1), y1 = imin(y0 + 1, b - 1);
+            Point top = add(mul(wide[y0 * a + x0], 1 - (u - x0)), mul(wide[y0 * a + x1], u - x0));
+            Point low = add(mul(wide[y1 * a + x0], 1 - (u - x0)), mul(wide[y1 * a + x1], u - x0));
+            Point fill = add(mul(top, 1 - (t - y0)), mul(low, t - y0));
+
+            v[i] = add(mul(v[i], weight[i]), mul(fill, 1 - weight[i]));
+        }
+
+    rewind_work(mark);
+}
+
+static void fit_covered(void *part) {
+    fit_window(part, false);
+}
+
+static void start_covered(void *part) {
+    start_window(part, true);
+}
+
+static void forget_fit(Frame *part) {
+    memset(part->camera.grid.v, 0, area(part->camera.grid.w, part->camera.grid.h) * sizeof(Point));
+    part->reference = part->detail = (Image){0};
+    part->controls = (Matches){0};
+    part->trust = NULL;
+    part->refine_drift = part->shadows = false;
+}
+
 static void fit_part(int i, void *data) {
     Frame *part = (Frame *)data + i;
 
     if (atomic_load(&app.stop))
         reject("stopped");
 
-    fit_window(part, false);
+    if (!part->partial) {
+        fit_window(part, false);
+
+        return;
+    }
+
+    // Little ground may not be enough to fit a mostly covered window. Its
+    // neighbours place it then, and the checks judge what is visible.
+    if (!survive(fit_covered, part)) {
+        forget_fit(part);
+        part->blind = true;
+    }
+}
+
+// The camera is calibrated on the first window. If that one is mostly
+// covered and cannot be fitted, the next one takes its place.
+static void calibrate_first(Frame *parts, int seen) {
+    for (int i = 0; i < seen; i++) {
+        Frame part = parts[i];
+
+        if (i + 1 == seen || !part.partial)
+            start_window(&part, true);
+        else if (!survive(start_covered, &part)) {
+            memset(parts[i].camera.grid.v, 0,
+                   area(part.camera.grid.w, part.camera.grid.h) * sizeof(Point));
+            continue;
+        }
+
+        parts[i] = parts[0];
+        parts[0] = part;
+
+        return;
+    }
 }
 
 // Guided windows read measurements from earlier overlapping neighbours.
@@ -158,11 +269,35 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
 
     *count = nx * ny;
     Frame *parts = temporary((size_t)*count, sizeof(Frame));
+    Frame *windows = temporary((size_t)*count, sizeof(Frame));
     Start *starts = temporary((size_t)*count, sizeof(Start));
-    int n = 0;
+    int n = 0, seen = 0;
 
     for (int y = 0; y < ny; y++)
         for (int x = 0; x < nx; x++) {
+            Frame *part = windows + y * nx + x;
+
+            *part = *f;
+            part->origin = add(f->origin, pt(cols[x].start, rows[y].start));
+            part->w = cols[x].end - cols[x].start;
+            part->h = rows[y].end - rows[y].start;
+            part->core = (Bounds){f->origin.x + cols[x].first, f->origin.y + rows[y].first,
+                                  f->origin.x + cols[x].past, f->origin.y + rows[y].past};
+            part->camera.grid = (Grid){0};
+        }
+
+    parallel_for(*count, look_for_ground, windows);
+
+    // A window with little ground needs the landmarks of its neighbours.
+    for (int i = 0; i < *count; i++)
+        f->guided |= f->panorama && windows[i].partial;
+
+    for (int i = 0; i < *count; i++)
+        windows[i].guided = f->guided;
+
+    for (int y = 0; y < ny; y++)
+        for (int x = 0; x < nx; x++) {
+            const Frame *part = windows + y * nx + x;
             double radius = len2(pt(cols[x].offset, rows[y].offset));
             // A sparse strip can have a blank centre. Start the camera
             // fit at a measured section and follow its overlaps outward.
@@ -172,8 +307,16 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
                 radius = len2(sub(add(f->origin, middle), f->anchor));
             }
 
-            starts[n++] = (Start){x, y, f->panorama ? radius : -radius};
+            // Windows without ground come last and are never fitted.
+            seen += !part->blind;
+            starts[n++] = (Start){y * nx + x, x, y,
+                                  part->blind   ? INFINITY
+                                  : f->panorama ? radius
+                                                : -radius};
         }
+
+    if (!seen)
+        reject("no visible ground");
 
     qsort(starts, (size_t)n, sizeof(Start), compare_start);
 
@@ -181,19 +324,13 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
         if (atomic_load(&app.stop))
             reject("stopped");
 
-        FitSpan x = cols[starts[i].x], y = rows[starts[i].y];
         Frame *part = parts + i;
 
-        *part = *f;
-        part->origin = add(f->origin, pt(x.start, y.start));
-        part->w = x.end - x.start;
-        part->h = y.end - y.start;
-        part->core = (Bounds){f->origin.x + x.first, f->origin.y + y.first, f->origin.x + x.past,
-                              f->origin.y + y.past};
+        *part = windows[starts[i].window];
         part->camera.grid = new_grid(part->w / GAP + 2, part->h / GAP + 2, part->origin, GAP);
     }
 
-    log_line("%s fitting %d windows", f->film->id, n);
+    log_line("%s fitting %d windows, %d without visible ground", f->film->id, seen, n - seen);
     int next = 0;
 
     if (n == 1) {
@@ -204,17 +341,17 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
         f->camera.base = parts->camera.base;
         next = 1;
     } else {
-        start_window(parts, true);
+        calibrate_first(parts, seen);
     }
 
     f->camera.camera = parts->camera.camera;
     f->camera.flip = parts->camera.flip;
 
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < seen; i++) {
         Frame *part = parts + i;
 
         if (i == next) {
-            int batch = imin(app.threads, n - i);
+            int batch = imin(app.threads, seen - i);
 
             next += f->guided ? disjoint_windows(part, batch) : batch;
 
@@ -227,6 +364,9 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
 
             parallel_for(next - i, fit_part, part);
         }
+
+        if (part->blind)
+            continue;
 
         f->refine_drift |= part->refine_drift;
         f->shadows |= part->shadows;
@@ -254,17 +394,48 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
     }
 
     discard(starts);
+    discard(windows);
     discard(cols);
     discard(rows);
+    Grid *g = &f->camera.grid;
+    size_t nodes = area(g->w, g->h);
+    double *measured = temporary(nodes, sizeof(double));
+    int blind = 0;
 
-    for (size_t i = 0; i < area(f->camera.grid.w, f->camera.grid.h); i++) {
-        if (weights[i] <= 0)
-            reject("missing projection coverage");
+    for (int i = 0; i < n; i++)
+        blind += parts[i].blind;
 
-        f->camera.grid.v[i] = mul(f->camera.grid.v[i], 1 / weights[i]);
+    for (size_t i = 0; i < nodes; i++) {
+        if (weights[i] <= 0) {
+            if (!blind)
+                reject("missing projection coverage");
+
+            continue;
+        }
+
+        g->v[i] = mul(g->v[i], 1 / weights[i]);
+        measured[i] = 1;
     }
 
-    fit_grid(&f->camera.grid, f->camera.grid.v);
+    if (blind)
+        bridge_gaps(g->w, g->h, g->v, measured);
+
+    discard(measured);
+    fit_grid(g, g->v);
+
+    // Later corrections fade out where no window measures them.
+    for (int i = 0; i < n; i++) {
+        Frame *part = parts + i;
+
+        if (!part->blind)
+            continue;
+
+        combine(f, part, g->v, part->camera.grid.v, weights);
+        discard(part->camera.grid.v);
+        part->camera.grid.v = NULL;
+        part->camera.camera = f->camera.camera;
+        part->camera.flip = f->camera.flip;
+    }
 
     return parts;
 }
@@ -286,11 +457,13 @@ static void adjust(int j, void *arg) {
 
     grid->v = temporary(size, sizeof(Point));
     copy_region(a->f, part, a->f->camera.grid.v, grid->v);
-    if (a->input)
+    if (a->input && !part->blind)
         copy_region(a->f, part, a->input, local);
 
     part->road_evidence = a->f->road_evidence;
-    a->correction(part, local);
+    if (!part->blind)
+        a->correction(part, local);
+
     discard(grid->v);
     grid->v = NULL;
     a->result[j] = local;

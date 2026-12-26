@@ -198,6 +198,12 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
     double left = INFINITY, right = -INFINITY;
     int n = 0;
 
+    // The neighbours already hold the window where they overlap it.
+    for (int i = 0; i < s->overlap.n; i++) {
+        left = fmin(left, s->overlap.a[i].p.x);
+        right = fmax(right, s->overlap.a[i].p.x);
+    }
+
     for (int i = 0; i < pairs.n; i++) {
         Match m = pairs.a[i];
 
@@ -231,6 +237,19 @@ static void search(void *arg) {
     Search *r = arg;
 
     r->ties = follow_strip(&r->sweep, r->map, r->film, r->step, r->initial);
+}
+
+// Cloud, water and blank film have no texture to follow. Where they cover
+// most of a window they would outvote the ground.
+static void hide_covered(const Frame *f, Texture film) {
+    Image ground = visible_ground(f);
+
+    for (int y = 0; y < film.mask.h; y++)
+        for (int x = 0; x < film.mask.w; x++)
+            if (*at(ground, imin(x / PATCH, ground.w - 1), imin(y / PATCH, ground.h - 1)) <= 0)
+                *at(film.detail, x, y) = *at(film.mask, x, y) = 0;
+
+    discard(ground.p);
 }
 
 void calibrate_sweep(Frame *f, Point *observed) {
@@ -354,11 +373,26 @@ void coarse(Frame *f, Image film, Image target, bool first) {
         Texture map_texture = filter_texture(target, true, f->guided),
                 film_texture = filter_texture(film, true, f->guided);
 
+        if (f->partial)
+            hide_covered(f, film_texture);
+
         for (int step = 16; step >= 2; step /= 2) {
             void *band = checkpoint();
             Image a = texture_band(map_texture, step), b = texture_band(film_texture, step);
 
-            ties = follow_strip(&s, a, b, step, step == 16);
+            Search level = {s, a, b, step, step == 16, {0}};
+
+            // Where little ground is visible, a level without landmarks
+            // leaves the window where its neighbours put it.
+            if (s.overlap.n < 20)
+                search(&level);
+            else if (!survive(search, &level)) {
+                level.sweep = s;
+                level.ties = ties;
+            }
+
+            s = level.sweep;
+            ties = level.ties;
             // If most patches disagreed, recenter at the fitted camera pose
             // before reducing the search radius. Where little ground is
             // visible the wider search can lose the pose. Keep the first one
@@ -372,8 +406,7 @@ void coarse(Frame *f, Image film, Image target, bool first) {
                 }
             }
 
-            if (step > 2)
-                rewind_work(band);
+            rewind_keeping(band, ties.a);
         }
 
         for (int y = 0; y < g.h; y++)
