@@ -166,6 +166,43 @@ static int observations_in(const Evidence *e, int pass, int *index, Point *match
     return n;
 }
 
+typedef struct {
+    int n;
+    Point *film, *map; // The same blocks on the film and on the map.
+    const int *window;
+    Tree *index;
+} Blocks;
+
+static void count_sides(const Blocks *blocks, Point center, int sides[4]) {
+    Indices near = around(blocks->index, center, AREA_RADIUS);
+
+    for (int i = 0; i < near.n; i++) {
+        Point p = sub(blocks->film[near.ids[i]], center);
+
+        sides[(p.x > 0) * 2 + (p.y > 0)]++;
+    }
+
+    discard(near.ids);
+}
+
+// The support rule needs ten matches on three sides of the centre, and only
+// one block in three is held back for them. Ground is visible around an area
+// if that is possible at all, and if on three sides a quarter of the film
+// shows it. Where the film ends there is less of it to compare.
+static bool ground_around(const Blocks *exposed, const Blocks *ground, Point center) {
+    int film[4] = {0}, shown[4] = {0}, sides = 0, total = 0;
+
+    count_sides(exposed, center, film);
+    count_sides(ground, center, shown);
+
+    for (int i = 0; i < 4; i++) {
+        sides += shown[i] >= 3 && 4 * shown[i] >= film[i];
+        total += shown[i];
+    }
+
+    return sides >= 3 && total >= 30;
+}
+
 enum { RULES = 5 };
 
 // The rules an area breaks, the errors behind the first of them, and the
@@ -198,8 +235,9 @@ static void limit(Misses *misses, AreaCheck *area, const char *rule, Accuracy a,
     break_rule(area, rule, a);
 }
 
-static void check_cells(const Frame *f, Areas areas, const Evidence *e, int pass, int group,
-                        const RoadTest *roads_data, Scores *scores, Misses *misses, AreaCheck *checked) {
+static void check_cells(const Frame *f, Areas areas, const bool *visible, const Evidence *e, int pass,
+                        int group, const RoadTest *roads_data, Scores *scores, Misses *misses,
+                        AreaCheck *checked) {
     const Observations *data = &e->pass[pass];
     void *mark = checkpoint();
     Point *matches = temporary((size_t)e->count, sizeof(Point));
@@ -223,6 +261,13 @@ static void check_cells(const Frame *f, Areas areas, const Evidence *e, int pass
         void *point = checkpoint();
         Point center = areas.centers[k], shift = {0};
         AreaCheck *area = checked + k;
+
+        scores->cells++;
+        // Grain and waves match the map by accident. Without ground they
+        // can neither support an area nor speak against it.
+        if (!visible[k])
+            continue;
+
         Indices nearby = around(observations, center, AREA_RADIUS);
         Accuracy image, streets;
         bool picture = image_support(data, index, nearby, center, &image);
@@ -260,7 +305,6 @@ static void check_cells(const Frame *f, Areas areas, const Evidence *e, int pass
             }
         }
 
-        scores->cells++;
         rewind_work(point);
     }
 
@@ -271,10 +315,42 @@ typedef struct {
     Frame *part;
     Tree *controls;
     Evidence groups[3];
-    Matches context[2];
+    Matches context[2], exposed, ground;
     size_t capacity;
     char failure[256];
 } Sample;
+
+// A block is compared over a range that reaches into its neighbours. At the
+// edge of the exposure there is no film left to search.
+static bool comparable(Image ground, int x, int y) {
+    for (int j = y - 1; j <= y + 1; j++)
+        for (int i = x - 1; i <= x + 1; i++)
+            if (i < 0 || j < 0 || i >= ground.w || j >= ground.h || *at(ground, i, j) < 0)
+                return false;
+
+    return true;
+}
+
+// List the blocks that belong to this window, on the film and on the map.
+static void list_blocks(Sample *w) {
+    const Frame *part = w->part;
+    Image ground = visible_ground(part);
+
+    for (int y = 0; y < ground.h; y++)
+        for (int x = 0; x < ground.w; x++) {
+            Point p = xy_at(part, x, y, PATCH);
+
+            if (p.x < part->core.left || p.x >= part->core.right || p.y < part->core.top ||
+                p.y >= part->core.bottom || !comparable(ground, x, y))
+                continue;
+
+            add_match(&w->exposed, sensor(part, p), p);
+            if (*at(ground, x, y) > 0)
+                add_match(&w->ground, sensor(part, p), p);
+        }
+
+    discard(ground.p);
+}
 
 static void measure_window(void *arg) {
     Sample *w = arg;
@@ -292,12 +368,13 @@ static void measure_window(void *arg) {
     }
 }
 
-// A window without enough matches fails the film, but the other windows
-// still get their checks.
+// A window without enough matches fails the film if it shows ground, but the
+// other windows still get their checks.
 static void sample_frame(int i, void *arg) {
     Sample *w = (Sample *)arg + i;
     bool reload = !w->part->reference.p;
 
+    list_blocks(w);
     if (survive(measure_window, w))
         return;
 
@@ -309,6 +386,33 @@ static void sample_frame(int i, void *arg) {
         w->groups[j].count = 0;
 
     w->context[0].n = w->context[1].n = 0;
+}
+
+static Blocks join_blocks(const Sample *jobs, int count, bool shown) {
+    Blocks all = {0};
+
+    for (int i = 0; i < count; i++)
+        all.n += shown ? jobs[i].ground.n : jobs[i].exposed.n;
+
+    int *window = temporary((size_t)all.n, sizeof(int)), n = 0;
+
+    all.film = temporary((size_t)all.n, sizeof(Point));
+    all.map = temporary((size_t)all.n, sizeof(Point));
+
+    for (int i = 0; i < count; i++) {
+        Matches m = shown ? jobs[i].ground : jobs[i].exposed;
+
+        for (int j = 0; j < m.n; j++, n++) {
+            all.film[n] = m.a[j].p;
+            all.map[n] = m.a[j].d;
+            window[n] = i;
+        }
+    }
+
+    all.window = window;
+    all.index = tree_build(all.film, all.n);
+
+    return all;
 }
 
 static void gather(Evidence *all, const Evidence *s, size_t count) {
@@ -335,6 +439,7 @@ typedef struct {
     const Frame *f;
     RoadData *lines;
     const Matches *context;
+    const Tree *ground;
     Readings profiles;
     RoadTest *test;
 } Survey;
@@ -348,7 +453,7 @@ static void read_profiles(void *arg) {
 static void measure_roads(void *arg) {
     Survey *s = arg;
 
-    s->test = survey(s->f, s->profiles, s->context);
+    s->test = survey(s->f, s->profiles, s->context, s->ground);
 }
 
 static void log_area(const Film *film, Point center, const AreaCheck *area) {
@@ -440,9 +545,6 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
     for (int i = 0; i < count; i++) {
         Sample *job = jobs + i;
 
-        if (*job->failure)
-            miss(&misses, "%s", job->failure);
-
         for (int j = 0; j < 3; j++)
             gather(evidence + j, job->groups + j, job->capacity);
 
@@ -457,10 +559,30 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
         windows[i].reference = (Image){0};
     }
 
+    Blocks exposed = join_blocks(jobs, count, false), ground = join_blocks(jobs, count, true);
+    bool *visible = temporary((size_t)areas.n, sizeof(bool));
+    int skipped = 0;
+
+    for (int k = 0; k < areas.n; k++) {
+        Neighbour near;
+
+        visible[k] = ground_around(&exposed, &ground, areas.centers[k]);
+        skipped += !visible[k];
+        // A window without matches is harmless only if no area needs it.
+        if (visible[k] && nearest(ground.index, areas.centers[k], 1, &near) &&
+            *jobs[ground.window[near.i]].failure)
+            miss(&misses, "%s", jobs[ground.window[near.i]].failure);
+    }
+
+    if (skipped == areas.n)
+        reject("no visible ground");
+
+    log_line("%s skipped %d of %d areas without visible ground", f->film->id, skipped, areas.n);
+
     // Without measured roads the image checks still cover every area.
     Tree *nowhere = tree_build(NULL, 0);
     RoadTest none = {.image_index = nowhere, .world_index = nowhere};
-    Survey roads_here = {.f = f, .lines = lines};
+    Survey roads_here = {.f = f, .lines = lines, .ground = tree_build(ground.map, ground.n)};
 
     if (!survive(read_profiles, &roads_here))
         miss(&misses, "%s", failure_reason());
@@ -482,7 +604,7 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
         for (int j = 0; j < 3; j++) {
             road_scores(test, scores + j);
             scores[j].supported = scores->supported;
-            check_cells(f, areas, evidence + j, pass, j, test, scores + j, &misses, checked);
+            check_cells(f, areas, visible, evidence + j, pass, j, test, scores + j, &misses, checked);
             if (scores[j].cells != areas.n)
                 reject("incomplete validation");
 

@@ -35,7 +35,7 @@ typedef struct {
 } Readings;
 
 Readings native_profiles(const Frame *f, RoadData *data, bool training);
-RoadTest *survey(const Frame *frame, Readings raw, const Matches *optical);
+RoadTest *survey(const Frame *frame, Readings raw, const Matches *optical, const Tree *ground);
 void filter_rows(const float *src, float *out, int rows, int n, double sigma);
 
 typedef struct {
@@ -58,6 +58,7 @@ struct RoadTest {
     int n, valid;
     Point *world, *sensor, *normal;
     double *error;
+    bool *shown; // The section lies on visible ground.
     Tree *image_index, *world_index;
     double scores[3];
 };

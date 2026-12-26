@@ -111,7 +111,8 @@ static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const Ro
         if (GEOSPreparedContainsXY_r(g, prepared, p.x, p.y) != 1)
             continue;
 
-        ++*total;
+        // A settlement under cloud cannot show its roads.
+        *total += test->shown[j] || isfinite(test->error[j]);
         if (isfinite(test->error[j]))
             values[n++] = test->error[j];
     }

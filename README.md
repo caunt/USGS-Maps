@@ -4,7 +4,7 @@ One C executable aligns declassified satellite photographs with Esri World Image
 
 The aligner reads local Copernicus GLO-30 elevation tiles first. For missing land tiles it requests the same raster from the [Copernicus elevation archive](https://copernicus-dem-30m.s3.amazonaws.com/readme.html). Only a confirmed ocean tile can use sea level. Missing land elevations still stop the alignment.
 
-On startup the map is empty. The app aligns one available scan at a time, smallest first, using all available CPU threads for parallel work within the scan. Downloads continue independently. Each photograph appears after it passes verification. Verification always covers the whole photograph, and any failed check rejects it. Alignment results live only in memory.
+On startup the map is empty. The app aligns one available scan at a time, smallest first, using all available CPU threads for parallel work within the scan. Downloads continue independently. Each photograph appears after it passes verification. Verification covers every part of the photograph that shows ground, and any failed check rejects it. Solid cloud, open water and blank film have nothing to compare. These areas are skipped and counted in the log. Alignment results live only in memory.
 
 The app caches reference map tiles on disk in `data/tiles.sqlite`, and later runs use the cached tiles. Failed and missing tiles are not cached. Delete the file while the app is stopped to fetch current imagery.
 

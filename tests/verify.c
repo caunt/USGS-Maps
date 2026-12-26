@@ -13,7 +13,7 @@ typedef struct {
     Sheet *sheet;
     Map map;
     Point bump;
-    bool blank;
+    bool blank, cloud;
 } Scan;
 
 static bool on_road(int x, int y) {
@@ -59,7 +59,8 @@ static void terrain(void) {
 }
 
 // A textured photograph with a net of bright roads, 2.5 m to the pixel.
-static void photograph(const char *path) {
+// Cloud can hide its eastern end.
+static void photograph(const char *path, int clear) {
     GDALDatasetH ds = GDALCreate(GDALGetDriverByName("GTiff"), path, SHEET, SHEET, 1, GDT_Byte, NULL);
 
     cr_assert_not_null(ds);
@@ -77,7 +78,9 @@ static void photograph(const char *path) {
     for (int y = 0; y < SHEET; y++)
         for (int x = 0; x < SHEET; x++) {
             double v = 80 + 8 * (*at(soft, x, y) - 127.5);
-            pixels[(size_t)y * SHEET + x] = on_road(x, y) ? 240 : (unsigned char)clamp(v, 20, 150);
+            pixels[(size_t)y * SHEET + x] = x >= clear      ? 230
+                                            : on_road(x, y) ? 240
+                                                            : (unsigned char)clamp(v, 20, 150);
         }
 
     cr_assert_eq(GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Write, 0, 0, SHEET, SHEET, pixels, SHEET,
@@ -94,6 +97,8 @@ static void settlements(void) {
     cr_assert_not_null(mkdtemp(dir));
     cr_assert_eq(chdir(dir), 0);
     cr_assert_eq(mkdir("data", 0700), 0);
+    cr_assert_eq(mkdir("data/elevation", 0700), 0);
+    terrain();
     sqlite3 *db = database("data/places.sqlite", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
     sqlite3_stmt *s = NULL;
 
@@ -213,7 +218,7 @@ static void verify(Scan scan, const char *reason, const char *counts) {
                           .transform = {{1, 0, 0, 0, 1, 0, 0, 0, 1}}};
 
     GDALAllRegister();
-    photograph(sheet.path);
+    photograph(sheet.path, scan.cloud ? 5 * SHEET / 6 : SHEET);
     settlements();
     scan.film = &film;
     scan.sheet = &sheet;
@@ -251,6 +256,14 @@ Test(verification, a_displaced_settlement_leaves_no_area_unchecked) {
 
 Test(verification, checks_the_other_window_when_one_has_no_matches) {
     verify((Scan){.blank = true}, "too few independent", "/9, bad settlements 0/2");
+}
+
+Test(verification, skips_only_the_areas_under_cloud) {
+    verify((Scan){.cloud = true}, NULL, NULL);
+}
+
+Test(verification, cloud_does_not_excuse_the_ground_beside_it) {
+    verify((Scan){.cloud = true, .bump = {.8, 0}}, "image area median ", "/9, bad settlements 0/2");
 }
 
 enum { FIELD = 1440 };

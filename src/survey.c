@@ -63,7 +63,7 @@ static Tree *match_tree(const Matches *m) {
     return tree_build(list, m->n);
 }
 
-RoadTest *survey(const Frame *f, Readings raw, const Matches *photography) {
+RoadTest *survey(const Frame *f, Readings raw, const Matches *photography, const Tree *ground) {
     int n = raw.measured;
     Reading *samples = temporary((size_t)n, sizeof(Reading));
     Point *all = temporary((size_t)raw.n, sizeof(Point)), *centers = temporary((size_t)n, sizeof(Point));
@@ -104,6 +104,7 @@ RoadTest *survey(const Frame *f, Readings raw, const Matches *photography) {
     out->sensor = temporary((size_t)n, sizeof(Point));
     out->normal = temporary((size_t)n, sizeof(Point));
     out->error = temporary((size_t)n, sizeof(double));
+    out->shown = temporary((size_t)n, sizeof(bool));
     double *values = temporary((size_t)n, sizeof(double));
 
     for (int i = 0; i < n; i++) {
@@ -112,6 +113,8 @@ RoadTest *survey(const Frame *f, Readings raw, const Matches *photography) {
         bool close = nearest(controls, s->center, 1, &near) > 0 && near.distance < 170;
         Point world = project(f->ground, s->center);
 
+        // Half the diagonal of a block reaches every point inside it.
+        out->shown[i] = nearest(ground, s->center, 1, &near) > 0 && near.distance <= PATCH * M_SQRT1_2;
         out->world[i] = world;
         out->normal[i] = s->normal;
         out->sensor[i] = sensor(f, s->center);
