@@ -110,6 +110,52 @@ int blank_margin(Image im, bool right) {
     return width;
 }
 
+// Film between two exposures can be scanned well above black, and the next
+// exposure may already follow. Walk outwards from the middle of the strip
+// to the first straight edge from picture to an even band of dark film.
+int gutter_margin(Image im, bool right) {
+    int top = im.h / 8, rows = im.h - 2 * top, run = 0, least = imax(5, im.w / 100);
+    double *level = temporary((size_t)im.w, sizeof(double)),
+           *copy = temporary((size_t)im.w, sizeof(double));
+    double *spread = temporary((size_t)im.w, sizeof(double)),
+           *line = temporary((size_t)rows, sizeof(double));
+
+    for (int x = 0; x < im.w; x++) {
+        for (int y = 0; y < rows; y++)
+            line[y] = *at(im, right ? x : im.w - 1 - x, top + y);
+
+        copy[x] = level[x] = percentile(line, rows, .5);
+        spread[x] = percentile(line, rows, .9) - percentile(line, rows, .1);
+    }
+
+    double picture = percentile(copy, im.w, .8);
+    int margin = 0;
+
+    for (int x = 0; x < im.w && !margin; x++) {
+        run = level[x] < .4 * picture && spread[x] < .15 * picture ? run + 1 : 0;
+        if (run < least)
+            continue;
+
+        int edge = x + 1 - run, inside = edge - 4, lit = 0;
+
+        if (inside < 0)
+            break;
+
+        for (int y = 0; y < rows; y++)
+            lit += *at(im, right ? inside : im.w - 1 - inside, top + y) > level[x] + .15 * picture;
+
+        if (lit * 5 >= rows * 4)
+            margin = im.w - edge;
+    }
+
+    discard(level);
+    discard(copy);
+    discard(spread);
+    discard(line);
+
+    return margin;
+}
+
 // A badly placed scanner rectangle may include part of the black leader
 // above or below the exposure. Measure only from the outside, never from
 // a dark band inside the photograph. Keep the original edges if uncertain.

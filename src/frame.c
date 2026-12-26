@@ -61,6 +61,10 @@ static Point film_corner(const Sheet *s, int i) {
     return project(inverse(s->transform), p);
 }
 
+static int outer_margin(Image preview, bool right) {
+    return imax(blank_margin(preview, right), gutter_margin(preview, right));
+}
+
 static void trim_ends(Camera *camera) {
     Sheet *ends[2] = {camera->sheet, camera->sheet};
 
@@ -81,10 +85,10 @@ static void trim_ends(Camera *camera) {
         Image preview = read_sheet(s, b, imin(1024, w), imin(512, h));
 
         if (s == ends[0])
-            b.left += (int)((int64_t)blank_margin(preview, false) * w / preview.w);
+            b.left += (int)((int64_t)outer_margin(preview, false) * w / preview.w);
 
         if (s == ends[1])
-            b.right -= (int)((int64_t)blank_margin(preview, true) * w / preview.w);
+            b.right -= (int)((int64_t)outer_margin(preview, true) * w / preview.w);
 
         s->clip = exposure_rows(preview, b);
         discard(preview.p);

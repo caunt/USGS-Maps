@@ -297,6 +297,7 @@ bool area_shift(const Evidence *e, const Indices *group, Point *value);
 double residual(const Frame *f, Point p, Point q);
 Point displacement(const Frame *f, Point p, Point q);
 int blank_margin(Image im, bool right);
+int gutter_margin(Image im, bool right);
 Rect exposure_rows(Image preview, Rect box);
 Rect gate_bounds(Image im, int w, int h, Rect prior);
 void orient_axes(Frame *f, Matches *ties);

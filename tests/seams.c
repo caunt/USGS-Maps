@@ -290,6 +290,27 @@ Test(registration, calibrates_on_a_visible_section_when_the_middle_is_empty) {
     cr_assert(attempt(sweep, &texture), "%s", failure_reason());
 }
 
+Test(registration, finds_the_end_of_an_exposure_on_grey_film) {
+    Image a = image(480, 120);
+
+    // Picture, unexposed film with some fog, and the next exposure.
+    for (int y = 0; y < a.h; y++)
+        for (int x = 0; x < a.w; x++)
+            *at(a, x, y) =
+                x < 200 || x > 320 ? 90.f + (float)((x * 7 + y * 5) % 60) : 25.f + (float)(x % 2);
+
+    cr_assert_eq(gutter_margin(a, true), 280);
+    cr_assert_eq(gutter_margin(a, false), 321);
+
+    // A lake with a slanted shore is part of the picture.
+    for (int y = 0; y < a.h; y++)
+        for (int x = 0; x < a.w; x++)
+            *at(a, x, y) = x < 200 + y || x > 320 ? 90.f + (float)((x * 7 + y * 5) % 60) : 25.f;
+
+    cr_assert_eq(gutter_margin(a, true), 0);
+    discard(a.p);
+}
+
 Test(registration, detects_only_a_straight_unexposed_margin) {
     Image preview = image(480, 120);
 
