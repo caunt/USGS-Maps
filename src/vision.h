@@ -172,6 +172,7 @@ Image render(const Frame *frame, double pitch, bool training);
 Point terrain_tile(Point location);
 Image elevation(const Frame *frame, int gap);
 Image terrain_cells(Image source);
+Grid terrain_field(const Frame *f, Image z, int gap, const double camera[11], const double center[3]);
 Image read_sheet(const Sheet *s, Rect box, int w, int h);
 void join_sheets(Camera *camera);
 void sheet_order(const Camera *c, int *order, bool fill);

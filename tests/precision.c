@@ -845,6 +845,57 @@ Test(terrain, camera_cells_integrate_elevation_without_moving_slopes) {
     rewind_work(NULL);
 }
 
+// A distant camera moves every point of a ridge by three quarters of its
+// height, so the far side of the ridge folds. A stretch breaks the camera.
+static void hidden_slope(void *arg) {
+    enum { N = 41, GRID = 6, MID = N / 2 };
+
+    const double lat = .85, lon = .5, y = EARTH * asinh(tan(lat)), k = 10 * cosh(y / EARTH);
+    const double ecc = .0066943799901413165, normal = EARTH / sqrt(1 - ecc * sin(lat) * sin(lat));
+    const double east[] = {-sin(lon), cos(lon), 0};
+    const double north[] = {-sin(lat) * cos(lon), -sin(lat) * sin(lon), cos(lat)};
+    const double up[] = {cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat)};
+    double stretch = *(const double *)arg, camera[11] = {0}, center[3];
+    Frame f = {.origin = pt(-MID * GRID, -MID * GRID),
+               .ground = {{k, 0, lon * EARTH, 0, -k, y, 0, 0, 1}}};
+
+    f.camera.camera = identity();
+
+    for (int i = 0; i < 3; i++) {
+        center[i] = normal * (i == 2 ? 1 - ecc : 1) * up[i];
+        camera[i] = 10000 * (stretch * east[i] - .75 * up[i]);
+        camera[i + 4] = -10000 * north[i];
+    }
+
+    Image heights = image(N, N);
+
+    for (int j = 0; j < N; j++)
+        for (int i = 0; i < N; i++)
+            *at(heights, i, j) = (float)fmax(0, 240 - 120 * abs(i - MID));
+
+    Grid field = terrain_field(&f, heights, GRID, camera, center);
+    const Point *row = field.v + MID * N;
+
+    cr_assert_float_eq(row[MID].x, -18, .1);
+    cr_assert_float_eq(row[MID + 1].x, -9, .1);
+    cr_assert_float_eq(row[MID + 2].x, 0, .1);
+    cr_assert_float_eq(row[MID + 3].x, 0, .1);
+}
+
+Test(terrain, hidden_slopes_do_not_condemn_a_camera_that_is_regular_over_level_ground) {
+    double stretch = 1;
+
+    cr_assert(attempt(hidden_slope, &stretch), "%s", failure_reason());
+
+    const double broken[] = {-1, 0, .4, 1.8};
+
+    for (int i = 0; i < 4; i++) {
+        stretch = broken[i];
+        cr_assert_not(attempt(hidden_slope, &stretch));
+        cr_assert_str_eq(failure_reason(), "fold or excessive change of scale");
+    }
+}
+
 Test(terrain, assigns_boundary_points_to_the_correct_copernicus_tile) {
     Point a = terrain_tile(pt(31. - .25 / 3600, 47. + .25 / 3600));
     Point b = terrain_tile(pt(31. - .75 / 3600, 47. + .75 / 3600));

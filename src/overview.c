@@ -415,6 +415,41 @@ Image terrain_cells(Image source) {
     return out;
 }
 
+// A slope steeper than the line of sight hides ground from the camera and
+// folds the displacement there. That is real relief, not a camera error.
+// Check the camera over level ground instead, at both ends of the terrain.
+Grid terrain_field(const Frame *f, Image z, int gap, const double camera[11], const double center[3]) {
+    Matrix back = inverse(f->camera.camera);
+    Grid field = new_grid(z.w, z.h, f->origin, gap);
+    double low = INFINITY, high = -INFINITY;
+
+    for (size_t i = 0; i < count_pixels(z); i++) {
+        low = fmin(low, z.p[i]);
+        high = fmax(high, z.p[i]);
+    }
+
+    for (int pass = 0; pass < 3; pass++) {
+        for (int j = 0; j < z.h; j++)
+            for (int i = 0; i < z.w; i++) {
+                Point p = add(f->origin, pt(i * gap, j * gap));
+                double a[3];
+                earth_xyz(f, p, pass == 0 ? low : pass == 1 ? high : *at(z, i, j), a);
+
+                for (int k = 0; k < 3; k++)
+                    a[k] = (a[k] - center[k]) / 100000;
+
+                Point film = perspective(camera, a);
+                Point actual = sub(mul(project(back, mul(add(film, pt(.5, .5)), .25)), 4), pt(.5, .5));
+                field.v[j * z.w + i] = sub(actual, p);
+            }
+
+        if (pass < 2)
+            check_shape(&field, false);
+    }
+
+    return field;
+}
+
 static Grid terrain_camera(Frame *f, Matches pairs) {
     enum { INTERVAL = 6, HALF = INTERVAL / 2 };
 
@@ -481,26 +516,7 @@ static Grid terrain_camera(Frame *f, Matches pairs) {
     if (support < 30)
         reject("insufficient terrain agreement");
 
-    Matrix back = inverse(f->camera.camera);
-    Grid field = new_grid(z.w, z.h, f->origin, INTERVAL);
-
-    for (int j = 0; j < z.h; j++)
-        for (int i = 0; i < z.w; i++) {
-            Point p = add(f->origin, pt(i * INTERVAL, j * INTERVAL));
-            double a[3];
-            earth_xyz(f, p, *at(z, i, j), a);
-
-            for (int k = 0; k < 3; k++)
-                a[k] = (a[k] - center[k]) / 100000;
-
-            Point film = perspective(params, a);
-            Point actual = sub(mul(project(back, mul(add(film, pt(.5, .5)), .25)), 4), pt(.5, .5));
-            field.v[j * z.w + i] = sub(actual, p);
-        }
-
-    check_shape(&field, false);
-
-    return field;
+    return terrain_field(f, z, INTERVAL, params, center);
 }
 
 void align_overview(Frame *f) {
