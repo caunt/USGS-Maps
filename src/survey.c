@@ -136,16 +136,15 @@ RoadTest *survey(const Frame *f, Readings raw, const Matches *photography) {
     return out;
 }
 
-void limits(double *values, int n, const char *where, Point center) {
+Accuracy accuracy(double *values, int n) {
     double q[3];
 
     quantiles(values, n, q);
-    if (q[0] > 5 || q[1] > 10)
-        reject("%s median %.3f m, p80 %.3f m (%d samples at %.0f,%.0f m)", where, q[0], q[1], n,
-               center.x, center.y);
+
+    return (Accuracy){n, q[0], q[1], q[0] <= 5 && q[1] <= 10};
 }
 
-bool check_streets(const RoadTest *test, Point center) {
+bool check_streets(const RoadTest *test, Point center, Accuracy *errors) {
     void *mark = checkpoint();
     Indices block = around(test->image_index, center, AREA_RADIUS);
     double *measurements = temporary((size_t)block.n, sizeof(double));
@@ -167,8 +166,7 @@ bool check_streets(const RoadTest *test, Point center) {
         nearest_dist = fmin(nearest_dist, length(sub(test->sensor[i], center)));
     }
 
-    if (n >= 10)
-        limits(measurements, n, "road area", center);
+    *errors = n >= 10 ? accuracy(measurements, n) : (Accuracy){.within = true};
 
     bool supported = n >= 10 && n * 5 >= block.n && .5 * (xx + yy - hypot(xx - yy, 2 * xy)) / n >= .09 &&
                      nearest_dist <= 1500;

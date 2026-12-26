@@ -502,7 +502,8 @@ static void coarse_exposure(void *arg) {
                     v.err[n++] = v.err[i];
 
             cr_assert_geq(n, 30);
-            limits(v.err, n, "detector", pt(W / 2, H / 2));
+            if (!accuracy(v.err, n).within)
+                reject("displaced detector");
         }
 }
 

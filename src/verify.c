@@ -1,7 +1,19 @@
 #include "road.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+void miss(Misses *m, const char *format, ...) {
+    if (*m->reason)
+        return;
+
+    va_list args;
+
+    va_start(args, format);
+    vsnprintf(m->reason, sizeof m->reason, format, args);
+    va_end(args);
+}
 
 typedef struct {
     int id;
@@ -102,10 +114,12 @@ static bool local_peak(const Evidence *e, const Indices *group, Point *value) {
     return true;
 }
 
-static bool image_support(const Observations *e, const int *valid, Indices region, Point center) {
+static bool image_support(const Observations *e, const int *valid, Indices region, Point center,
+                          Accuracy *result) {
     int n = region.n;
 
-    if (n < 10)
+    *result = (Accuracy){.within = true};
+    if (!n)
         return false;
 
     double *errors = temporary((size_t)n, sizeof(double));
@@ -129,10 +143,12 @@ static bool image_support(const Observations *e, const int *valid, Indices regio
     xx -= sx * sx / n;
     yy -= sy * sy / n;
     xy -= sx * sy / n;
-    bool spread = .5 * (xx + yy - hypot(xx - yy, 2 * xy)) / (n - 1) >= 300. * 300. && closest <= 1500.;
+    bool spread =
+        n >= 10 && closest <= 1500. && .5 * (xx + yy - hypot(xx - yy, 2 * xy)) / (n - 1) >= 300. * 300.;
 
-    if (spread)
-        limits(errors, n, "image area", center);
+    // The limits need a minimum of matches all around the centre.
+    *result = accuracy(errors, n);
+    result->within |= !spread;
 
     return spread && __builtin_popcount(quadrants) >= 3;
 }
@@ -150,8 +166,40 @@ static int observations_in(const Evidence *e, int pass, int *index, Point *match
     return n;
 }
 
-static void check_cells(const Frame *f, Areas areas, const Evidence *e, int pass,
-                        const RoadTest *roads_data, Scores *scores) {
+enum { RULES = 5 };
+
+// The rules an area breaks, the errors behind the first of them, and the
+// mean shift in each of the three checks.
+typedef struct {
+    const char *rule[RULES];
+    Accuracy errors;
+    Point shift[3];
+} AreaCheck;
+
+static void break_rule(AreaCheck *area, const char *rule, Accuracy errors) {
+    int i = 0;
+
+    while (i < RULES && area->rule[i] && strcmp(area->rule[i], rule) != 0)
+        i++;
+
+    if (!area->rule[0])
+        area->errors = errors;
+
+    if (i < RULES)
+        area->rule[i] = rule;
+}
+
+static void limit(Misses *misses, AreaCheck *area, const char *rule, Accuracy a, Point center) {
+    if (a.within)
+        return;
+
+    miss(misses, "%s median %.3f m, p80 %.3f m (%d samples at %.0f,%.0f m)", rule, a.median, a.p80, a.n,
+         center.x, center.y);
+    break_rule(area, rule, a);
+}
+
+static void check_cells(const Frame *f, Areas areas, const Evidence *e, int pass, int group,
+                        const RoadTest *roads_data, Scores *scores, Misses *misses, AreaCheck *checked) {
     const Observations *data = &e->pass[pass];
     void *mark = checkpoint();
     Point *matches = temporary((size_t)e->count, sizeof(Point));
@@ -163,29 +211,39 @@ static void check_cells(const Frame *f, Areas areas, const Evidence *e, int pass
         errors[i] = data->err[index[i]];
 
     if (n < 30)
-        reject("insufficient verified landmarks");
+        miss(misses, "insufficient verified landmarks");
 
     scores->image_count = n;
-    quantiles(errors, n, scores->image);
+    if (n)
+        quantiles(errors, n, scores->image);
+
     Tree *blocks = tree_build(e->p, e->count), *observations = tree_build(matches, n);
 
     for (int k = 0; k < areas.n; k++) {
         void *point = checkpoint();
-        Point center = areas.centers[k];
+        Point center = areas.centers[k], shift = {0};
+        AreaCheck *area = checked + k;
         Indices nearby = around(observations, center, AREA_RADIUS);
-        bool picture = image_support(data, index, nearby, center);
-        bool road = check_streets(roads_data, center);
+        Accuracy image, streets;
+        bool picture = image_support(data, index, nearby, center, &image);
+        bool road = check_streets(roads_data, center, &streets);
 
-        if (!picture && !road)
-            reject("%s area %d lacks independent support", f->film->id, k);
+        for (int j = 0; j < nearby.n; j++)
+            shift = add(shift, data->offset[index[nearby.ids[j]]]);
+
+        area->shift[group] = nearby.n ? mul(shift, 1. / nearby.n) : pt(NAN, NAN);
+        limit(misses, area, "image area", image, center);
+        limit(misses, area, "road area", streets, center);
+
+        if (!picture && !road) {
+            miss(misses, "%s area %d lacks independent support", f->film->id, k);
+            break_rule(area, "no support", image);
+        }
 
         Indices patches_here = around(blocks, center, AREA_RADIUS);
         Point motion = {0};
 
         if (local_peak(e, &patches_here, &motion)) {
-            if (!nearby.n)
-                reject("%s area %d has no independent local support", f->film->id, k);
-
             double *local = temporary((size_t)nearby.n, sizeof(double));
 
             for (int j = 0; j < nearby.n; j++) {
@@ -194,7 +252,12 @@ static void check_cells(const Frame *f, Areas areas, const Evidence *e, int pass
                 local[j] = residual(f, p, add(p, motion));
             }
 
-            limits(local, nearby.n, "local image shift", center);
+            if (nearby.n)
+                limit(misses, area, "local image shift", accuracy(local, nearby.n), center);
+            else {
+                miss(misses, "%s area %d has no independent local support", f->film->id, k);
+                break_rule(area, "unconfirmed shift", image);
+            }
         }
 
         scores->cells++;
@@ -210,84 +273,11 @@ typedef struct {
     Evidence groups[3];
     Matches context[2];
     size_t capacity;
-    Areas areas;
-    int *owner;
+    char failure[256];
 } Sample;
 
-// Enclose every possible observation from this core, including the
-// displacement search and both interpolated camera grids. A homography
-// with no pole in a rectangle has its extrema at the corners.
-Bounds observation_bounds(const Frame *frame, double padding) {
-    Bounds b = frame->core;
-    const Camera *c = &frame->camera;
-    const double *m = c->camera.v, *box = c->bounds;
-    double x0 = INFINITY, y0 = INFINITY, x1 = -INFINITY, y1 = -INFINITY;
-
-    for (int i = 0; i < 4; i++) {
-        Point p = pt((i & 1) ? b.right + padding : b.left - padding,
-                     (i & 2) ? b.bottom + padding : b.top - padding);
-
-        p = mul(add(p, pt(.5, .5)), .25);
-        if (!(m[6] * p.x + m[7] * p.y + m[8] > 0)) {
-            return (Bounds){-INFINITY, -INFINITY, INFINITY, INFINITY};
-        }
-
-        Point u = project(c->camera, p);
-        double sign = c->flip ? -1. : 1.;
-        double a = sign * atan((2 * u.x / c->span.x - 1.) * tan(c->theta));
-        double v = sign * (u.y / c->span.y - .5) / cos(.7 * c->theta);
-
-        x0 = fmin(x0, a);
-        x1 = fmax(x1, a);
-        y0 = fmin(y0, v);
-        y1 = fmax(y1, v);
-    }
-
-    // The vertical coordinate includes cos(angle). Its maximum can
-    // occur between corners, so include the full range up to one.
-    double low = cos(fmax(fabs(x0), fabs(x1)));
-    double cx = (box[0] + box[2]) * .5, cy = (box[1] + box[3]) * .5;
-    double dx = (box[2] - box[0]) / (2 * c->theta), dy = box[3] - box[1];
-
-    return (Bounds){(cx + dx * x0) * frame->scale.x, (cy + dy * fmin(y0, low * y0)) * frame->scale.y,
-                    (cx + dx * x1) * frame->scale.x, (cy + dy * fmax(y1, low * y1)) * frame->scale.y};
-}
-
-static double grid_limit(Grid g) {
-    double bound = 0;
-
-    if (g.v)
-        for (size_t i = 0; i < area(g.w, g.h); i++)
-            bound = fmax(bound, fmax(fabs(g.v[i].x), fabs(g.v[i].y)));
-
-    return bound;
-}
-
-// A failed image precision check is final even when a road is available.
-// Only run it early if no other window can supply any point in the circle.
-// All cells still go through the full photo and road checks before publication.
-static void check_interior(const Sample *w, int job) {
-    void *mark = checkpoint();
-    const Evidence *e = w->groups;
-    const Observations *data = e->pass;
-    int *index = temporary(e->count, sizeof(int));
-    Point *matches = temporary(e->count, sizeof(Point));
-    int n = observations_in(e, 0, index, matches);
-    Tree *tree = tree_build(matches, n);
-
-    for (int i = 0; i < w->areas.n; i++)
-        if (w->owner[i] == job) {
-            void *point = checkpoint();
-            Point center = w->areas.centers[i];
-            image_support(data, index, around(tree, center, AREA_RADIUS), center);
-            rewind_work(point);
-        }
-
-    rewind_work(mark);
-}
-
-static void sample_frame(int i, void *arg) {
-    Sample *w = (Sample *)arg + i;
+static void measure_window(void *arg) {
+    Sample *w = arg;
 
     bool reload = !w->part->reference.p;
 
@@ -295,13 +285,30 @@ static void sample_frame(int i, void *arg) {
         w->part->reference = esri(w->part, 1.);
 
     image_checks(w->part, w->controls, w->groups, w->context);
-    if (w->owner)
-        check_interior(w, i);
 
     if (reload) {
         discard(w->part->reference.p);
         w->part->reference = (Image){0};
     }
+}
+
+// A window without enough matches fails the film, but the other windows
+// still get their checks.
+static void sample_frame(int i, void *arg) {
+    Sample *w = (Sample *)arg + i;
+    bool reload = !w->part->reference.p;
+
+    if (survive(measure_window, w))
+        return;
+
+    snprintf(w->failure, sizeof w->failure, "%s", failure_reason());
+    if (reload)
+        w->part->reference.p = NULL;
+
+    for (int j = 0; j < 3; j++)
+        w->groups[j].count = 0;
+
+    w->context[0].n = w->context[1].n = 0;
 }
 
 static void gather(Evidence *all, const Evidence *s, size_t count) {
@@ -318,9 +325,43 @@ static void gather(Evidence *all, const Evidence *s, size_t count) {
         memmove(all->pass[j].good + a, s->pass[j].good, n * sizeof(bool));
         memmove(all->pass[j].err + a, s->pass[j].err, n * sizeof(double));
         memmove(all->pass[j].observed + a, s->pass[j].observed, n * sizeof(Point));
+        memmove(all->pass[j].offset + a, s->pass[j].offset, n * sizeof(Point));
     }
 
     all->count += s->count;
+}
+
+typedef struct {
+    const Frame *f;
+    RoadData *lines;
+    const Matches *context;
+    Readings profiles;
+    RoadTest *test;
+} Survey;
+
+static void read_profiles(void *arg) {
+    Survey *s = arg;
+
+    s->profiles = native_profiles(s->f, s->lines, false);
+}
+
+static void measure_roads(void *arg) {
+    Survey *s = arg;
+
+    s->test = survey(s->f, s->profiles, s->context);
+}
+
+static void log_area(const Film *film, Point center, const AreaCheck *area) {
+    char rules[128] = "";
+    const Point *s = area->shift;
+
+    for (int i = 0, n = 0; i < RULES && area->rule[i]; i++)
+        n += snprintf(rules + n, sizeof rules - (size_t)n, "%s%s", i ? " + " : "", area->rule[i]);
+
+    log_line("%s bad area at %.0f,%.0f m: %s, %d samples, median %.3f m, p80 %.3f m, "
+             "shifts %.1f,%.1f %.1f,%.1f %.1f,%.1f m",
+             film->id, center.x, center.y, rules, area->errors.n, area->errors.median, area->errors.p80,
+             s[0].x, s[0].y, s[1].x, s[1].y, s[2].x, s[2].y);
 }
 
 void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *result, RoadData *lines) {
@@ -380,6 +421,7 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
             for (int pass = 0; pass < 2; pass++) {
                 q->pass[pass].good += offset;
                 q->pass[pass].observed += offset;
+                q->pass[pass].offset += offset;
                 q->pass[pass].err += offset;
             }
         }
@@ -390,33 +432,16 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
     if (offset != capacity)
         reject("incomplete verification partition");
 
-    if (count > parallelism()) {
-        double padding = SIDE / 2 + 1 + grid_limit(f->camera.grid) + grid_limit(f->camera.base);
-        int *owner = temporary(areas.n, sizeof(int));
-
-        for (int k = 0; k < areas.n; k++)
-            owner[k] = -1;
-
-        for (int i = 0; i < count; i++) {
-            Bounds b = observation_bounds(windows + i, padding);
-
-            jobs[i].owner = owner;
-            jobs[i].areas = areas;
-
-            for (int k = 0; k < areas.n; k++) {
-                Point p = areas.centers[k];
-
-                if (p.x >= b.left - AREA_RADIUS && p.x <= b.right + AREA_RADIUS &&
-                    p.y >= b.top - AREA_RADIUS && p.y <= b.bottom + AREA_RADIUS)
-                    owner[k] = owner[k] == -1 ? i : -2;
-            }
-        }
-    }
+    Misses misses = {.place = temporary((size_t)app.nplaces, sizeof(bool))};
+    AreaCheck *checked = temporary((size_t)areas.n, sizeof(AreaCheck));
 
     parallel_for(count, sample_frame, jobs);
 
     for (int i = 0; i < count; i++) {
         Sample *job = jobs + i;
+
+        if (*job->failure)
+            miss(&misses, "%s", job->failure);
 
         for (int j = 0; j < 3; j++)
             gather(evidence + j, job->groups + j, job->capacity);
@@ -432,19 +457,32 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
         windows[i].reference = (Image){0};
     }
 
-    Readings profiles = native_profiles(f, lines, false);
+    // Without measured roads the image checks still cover every area.
+    Tree *nowhere = tree_build(NULL, 0);
+    RoadTest none = {.image_index = nowhere, .world_index = nowhere};
+    Survey roads_here = {.f = f, .lines = lines};
+
+    if (!survive(read_profiles, &roads_here))
+        miss(&misses, "%s", failure_reason());
 
     for (int pass = 0; pass < 2; pass++) {
         void *phase = checkpoint();
-        RoadTest *test = survey(f, profiles, &context[pass]);
         Scores *scores = result->checks + pass * 3;
 
-        check_places(f, result, test, scores, pass);
+        roads_here.context = &context[pass];
+        if (!survive(measure_roads, &roads_here)) {
+            miss(&misses, "%s", failure_reason());
+            roads_here.test = &none;
+        }
+
+        RoadTest *test = roads_here.test;
+
+        check_places(f, result, test, scores, pass, &misses);
 
         for (int j = 0; j < 3; j++) {
             road_scores(test, scores + j);
             scores[j].supported = scores->supported;
-            check_cells(f, areas, evidence + j, pass, test, scores + j);
+            check_cells(f, areas, evidence + j, pass, j, test, scores + j, &misses, checked);
             if (scores[j].cells != areas.n)
                 reject("incomplete validation");
 
@@ -455,6 +493,20 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
 
         rewind_work(phase);
     }
+
+    int bad = 0;
+
+    for (int k = 0; k < areas.n; k++)
+        if (checked[k].rule[0]) {
+            log_area(f->film, areas.centers[k], checked + k);
+            bad++;
+        }
+
+    log_line("%s bad areas %d/%d, bad settlements %d/%d", f->film->id, bad, areas.n, misses.bad_places,
+             misses.places);
+    if (*misses.reason)
+        reject("%s, bad areas %d/%d, bad settlements %d/%d", misses.reason, bad, areas.n,
+               misses.bad_places, misses.places);
 
     rewind_work(start);
 }

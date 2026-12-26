@@ -148,6 +148,21 @@ bool attempt(void (*fn)(void *), void *context) {
     return ok;
 }
 
+// Run part of a scan inside another attempt. A failure releases only the
+// memory of this part, and the caller decides how to go on.
+bool survive(void (*fn)(void *), void *context) {
+    void *mark = checkpoint();
+
+    if (call(fn, context))
+        return true;
+
+    rewind_work(mark);
+    if (atomic_load(&app.stop))
+        reject("stopped");
+
+    return false;
+}
+
 typedef struct {
     void (*fn)(int, void *);
     void *context;

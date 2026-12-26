@@ -64,4 +64,24 @@ struct RoadTest {
 
 double place_overlap(GEOSContextHandle_t g, const GEOSGeometry *poly, const GEOSGeometry *frame,
                      Camera *camera);
-void limits(double *values, int n, const char *where, Point center);
+
+// Errors in metres, compared with the accuracy limits.
+typedef struct {
+    int n;
+    double median, p80;
+    bool within;
+} Accuracy;
+
+// Verification covers the whole film. The first miss names the reason, and
+// each settlement counts once even if both passes reject it.
+typedef struct {
+    char reason[256];
+    bool *place;
+    int places, bad_places;
+} Misses;
+
+Accuracy accuracy(double *values, int n);
+void miss(Misses *m, const char *format, ...) __attribute__((format(printf, 2, 3)));
+bool check_streets(const RoadTest *test, Point center, Accuracy *errors);
+void check_places(const Frame *frame, Map *map, const RoadTest *test, Scores *scores, int phase,
+                  Misses *misses);

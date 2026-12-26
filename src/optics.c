@@ -266,6 +266,15 @@ double residual(const Frame *f, Point p, Point q) {
            cosh(project(f->ground, p).y / EARTH);
 }
 
+// The same error as a vector, east and north, from p to q.
+Point displacement(const Frame *f, Point p, Point q) {
+    Point d = sub(camera_point(&f->camera, q), camera_point(&f->camera, p));
+    const double *g = f->ground.v;
+
+    return mul(pt(d.x * g[0] + d.y * g[1], d.x * g[3] + d.y * g[4]),
+               1. / cosh(project(f->ground, p).y / EARTH));
+}
+
 static Shift *resolve(const Frame *f, const bool *use, int count, const float *quality,
                       const float *reliable, Costs c, const Costs *sharp, bool powered) {
     void *mark = checkpoint();
@@ -381,6 +390,7 @@ static void evaluate(const Frame *f, const bool *eligible, const float *quality,
                 data->good[k] = true;
                 data->observed[k] = sensor(f, observed);
                 data->err[k] = residual(f, p, observed);
+                data->offset[k] = displacement(f, p, observed);
             } else
                 add_match(&streets[pass], p, move.d);
         }
@@ -410,6 +420,7 @@ Evidence new_evidence(size_t capacity) {
         Observations *data = &e.pass[pass];
 
         data->observed = scratch_array(capacity, sizeof(Point));
+        data->offset = scratch_array(capacity, sizeof(Point));
         data->err = scratch_array(capacity, sizeof(double));
         data->good = temporary(capacity, sizeof(bool));
     }

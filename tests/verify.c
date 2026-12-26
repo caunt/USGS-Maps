@@ -1,0 +1,216 @@
+#include "road.h"
+#include <criterion/criterion.h>
+#include <gdal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+enum { SIZE = 576, DETAIL = 4, LINES = 6, SHEET = SIZE * DETAIL };
+
+typedef struct {
+    Film *film;
+    Sheet *sheet;
+    Map map;
+    Point bump;
+    bool blank;
+} Scan;
+
+static bool on_road(int x, int y) {
+    return abs(x % (SHEET / LINES) - 48 * DETAIL) <= 1 || abs(y % (SHEET / LINES) - 48 * DETAIL) <= 1;
+}
+
+// A textured photograph with a net of bright roads, 2.5 m to the pixel.
+static void photograph(const char *path) {
+    GDALDatasetH ds = GDALCreate(GDALGetDriverByName("GTiff"), path, SHEET, SHEET, 1, GDT_Byte, NULL);
+
+    cr_assert_not_null(ds);
+    Image soft = image(SHEET, SHEET);
+    unsigned state = 7;
+
+    for (size_t i = 0; i < count_pixels(soft); i++) {
+        state = 1664525U * state + 1013904223U;
+        soft.p[i] = (float)(state >> 24);
+    }
+
+    gaussian(soft, soft, 4, 0, false);
+    unsigned char *pixels = temporary(count_pixels(soft), 1);
+
+    for (int y = 0; y < SHEET; y++)
+        for (int x = 0; x < SHEET; x++) {
+            double v = 80 + 8 * (*at(soft, x, y) - 127.5);
+            pixels[(size_t)y * SHEET + x] = on_road(x, y) ? 240 : (unsigned char)clamp(v, 20, 150);
+        }
+
+    cr_assert_eq(GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Write, 0, 0, SHEET, SHEET, pixels, SHEET,
+                              SHEET, GDT_Byte, 0, 0),
+                 CE_None);
+    GDALClose(ds);
+    rewind_work(NULL);
+}
+
+static void settlements(void) {
+    const char *id[] = {"UA01", "UA02"};
+    char dir[] = "/tmp/verify-XXXXXX";
+
+    cr_assert_not_null(mkdtemp(dir));
+    cr_assert_eq(chdir(dir), 0);
+    cr_assert_eq(mkdir("data", 0700), 0);
+    sqlite3 *db = database("data/places.sqlite", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+    sqlite3_stmt *s = NULL;
+
+    cr_assert_eq(sqlite3_exec(db, "CREATE TABLE places(id,k,level,lon,lat,wkb)", 0, 0, 0), SQLITE_OK);
+    sqlite3_prepare_v2(db, "INSERT INTO places VALUES(?,'M',4,0,0,?)", -1, &s, NULL);
+    GEOSContextHandle_t g = GEOS_init_r();
+
+    app.nplaces = 2;
+    app.place = allocate(2, sizeof(Place));
+
+    // One settlement at each end of the photograph.
+    for (int i = 0; i < 2; i++) {
+        GEOSGeometry *town = GEOSGeom_createRectangle_r(g, 200 + 3600 * i, -5500, 2000 + 3600 * i, -200);
+        size_t bytes = 0;
+        unsigned char *wkb = GEOSGeomToWKB_buf_r(g, town, &bytes);
+
+        cr_assert(copy_text(app.place[i].id, sizeof app.place[i].id, id[i]));
+        app.place[i].en = strdup(id[i]);
+        sqlite3_bind_text(s, 1, id[i], -1, SQLITE_STATIC);
+        sqlite3_bind_blob(s, 2, wkb, (int)bytes, SQLITE_TRANSIENT);
+        cr_assert_eq(sqlite3_step(s), SQLITE_DONE);
+        sqlite3_reset(s);
+        GEOSFree_r(g, wkb);
+        GEOSGeom_destroy_r(g, town);
+    }
+
+    GEOS_finish_r(g);
+    sqlite3_finalize(s);
+    sqlite3_close(db);
+}
+
+static RoadData *road_net(void) {
+    enum { PIECES = 45 };
+
+    RoadData *data = temporary(1, sizeof(RoadData));
+
+    data->section = temporary(2 * LINES * PIECES, sizeof(Section));
+
+    for (int k = 0; k < 2 * LINES * PIECES; k++) {
+        Section *s = data->section + data->n++;
+        int line = k / PIECES, vertical = line % 2;
+        double across = (line / 2 + .5) * SIZE / LINES + .5 / DETAIL - .5,
+               along = 20 + 12. * (k % PIECES);
+
+        s->key = 5 * (line + 1);
+        s->normal = vertical ? pt(1, 0) : pt(0, 1);
+        s->center = vertical ? pt(across, along) : pt(along, across);
+
+        for (int i = 0; i < SLICES; i++)
+            s->path[i] = add(s->center, mul(pt(s->normal.y, s->normal.x), (i - 12) / 3.));
+    }
+
+    return data;
+}
+
+// Verify two windows. Move the right half of the camera away from the map
+// or leave one window without any reference to compare.
+static void verify_scan(void *arg) {
+    Scan *scan = arg;
+    Frame f = {.film = scan->film,
+               .w = SIZE,
+               .h = SIZE,
+               .scale = {10. / DETAIL, 10. / DETAIL},
+               .camera = {.sheet = scan->sheet,
+                          .n = 1,
+                          .theta = .0001,
+                          .span = {SIZE / 4, SIZE / 4},
+                          .bounds = {-.5, -.5, SHEET - .5, SHEET - .5},
+                          .axis = {{.025, 0, .125, 0, -.025, .125, 0, 0, 1}},
+                          .camera = identity()}};
+
+    frame_axes(&f);
+    // The map shows the photograph where it belongs.
+    Image map = render(&f, 1, false);
+
+    f.camera.grid = new_grid(SIZE / GAP + 2, SIZE / GAP + 2, pt(0, 0), GAP);
+
+    for (int y = 0; y < f.camera.grid.h; y++)
+        for (int x = 0; x < f.camera.grid.w; x++) {
+            double ramp = clamp((x * GAP - SIZE / 2.) / 96, 0, 1);
+            f.camera.grid.v[y * f.camera.grid.w + x] = mul(scan->bump, ramp);
+        }
+
+    for (int y = 30; y < SIZE; y += 100)
+        for (int x = 30; x < SIZE; x += 100)
+            add_match(&f.controls, pt(x, y), pt(0, 0));
+
+    Frame *windows = temporary(2, sizeof(Frame));
+
+    for (int i = 0; i < 2; i++) {
+        windows[i] = f;
+        windows[i].w = SIZE / 2;
+        windows[i].origin = pt(SIZE / 2 * i, 0);
+        windows[i].core = (Bounds){SIZE / 2 * i, 0, SIZE / 2 * (i + 1), SIZE};
+        windows[i].reference = image(SIZE / 2, SIZE);
+
+        for (int y = 0; y < SIZE && !(scan->blank && i); y++)
+            memcpy(at(windows[i].reference, 0, y), at(map, SIZE / 2 * i, y), SIZE / 2 * sizeof(float));
+    }
+
+    Areas areas = {.n = 9, .centers = temporary(9, sizeof(Point))};
+
+    for (int i = 0; i < 9; i++)
+        areas.centers[i] = sensor(&f, pt((i % 3 + .5) * SIZE / 3, (i / 3 + .5) * SIZE / 3));
+
+    scan->map.cells = areas.n;
+    verify_map(&f, windows, 2, areas, &scan->map, road_net());
+}
+
+// Every area belongs to all three checks of both passes, whatever fails.
+static void verify(Scan scan, const char *reason, const char *counts) {
+    static Film film = {.id = "DS01-1"};
+    static Sheet sheet = {.path = "/vsimem/scan.tif",
+                          .w = SHEET,
+                          .h = SHEET,
+                          .clip = {0, 0, SHEET, SHEET},
+                          .transform = {{1, 0, 0, 0, 1, 0, 0, 0, 1}}};
+
+    GDALAllRegister();
+    photograph(sheet.path);
+    settlements();
+    scan.film = &film;
+    scan.sheet = &sheet;
+    app.threads = 1;
+    app.active = 1;
+    bool passed = attempt(verify_scan, &scan);
+
+    cr_assert_eq(passed, !reason, "%s", failure_reason());
+    if (reason) {
+        cr_assert_eq(strncmp(failure_reason(), reason, strlen(reason)), 0, "%s", failure_reason());
+        cr_assert_not_null(strstr(failure_reason(), counts), "%s", failure_reason());
+    }
+
+    for (int i = 0; i < 6; i++)
+        cr_assert_eq(scan.map.checks[i].cells, 9);
+
+    cr_assert_eq(scan.map.nplaces, 2);
+    free(scan.map.places);
+    clear_catalog();
+    VSIUnlink(sheet.path);
+    GDALDestroyDriverManager();
+}
+
+Test(verification, accepts_an_aligned_film) {
+    verify((Scan){0}, NULL, NULL);
+}
+
+Test(verification, a_displaced_area_rejects_the_film_after_every_check) {
+    verify((Scan){.bump = {.8, 0}}, "image area median ", "/9, bad settlements 0/2");
+}
+
+Test(verification, a_displaced_settlement_leaves_no_area_unchecked) {
+    verify((Scan){.bump = {.6, .6}}, "DS01-1 settlement coverage failed", "/9, bad settlements 1/2");
+}
+
+Test(verification, checks_the_other_window_when_one_has_no_matches) {
+    verify((Scan){.blank = true}, "too few independent", "/9, bad settlements 0/2");
+}

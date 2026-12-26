@@ -194,18 +194,14 @@ Test(correlation, isolated_corners_leave_all_flat_shifts_at_zero) {
     }
 }
 
-static void check(void *p) {
-    limits(p, 10, "synthetic", pt(0, 0));
-}
-
 Test(accuracy, enforces_both_precision_limits) {
     double good[10] = {1, 2, 3, 4, 5, 5, 8, 10, 10, 20};
     double median[10] = {1, 2, 3, 4, 5.01, 5.01, 8, 9, 9, 9};
     double upper[10] = {1, 2, 3, 4, 4, 4, 4, 10.01, 10.01, 10.01};
 
-    cr_assert(attempt(check, good));
-    cr_assert_not(attempt(check, median));
-    cr_assert_not(attempt(check, upper));
+    cr_assert(accuracy(good, 10).within);
+    cr_assert_not(accuracy(median, 10).within);
+    cr_assert_not(accuracy(upper, 10).within);
 }
 
 Test(accuracy, coarse_focus_ignores_verification_blocks) {
@@ -424,44 +420,6 @@ Test(terrain, corrects_the_applied_field_and_rejects_impossible_slopes) {
     slope = 2.5;
     cr_assert_not(attempt(parallax_field, &slope));
     cr_assert_str_eq(failure_reason(), "inconsistent terrain parallax");
-}
-
-Test(camera, window_bounds_include_displaced_observations_in_both_directions) {
-    Frame f = {.core = {140, 120, 860, 420},
-               .scale = {2.5, 3.5},
-               .camera = {.span = {250, 200},
-                          .bounds = {50, 80, 4050, 2080},
-                          .theta = .607,
-                          .camera = {{.97, .06, 1, -.01, 1.04, 12, -.00003, .00004, 1}}}};
-    Camera *c = &f.camera;
-
-    c->grid = new_grid(5, 5, pt(0, 0), 240);
-    c->base = new_grid(5, 5, pt(0, 0), 240);
-
-    for (int i = 0; i < 25; i++) {
-        c->grid.v[i] = pt(i % 5 - 2, i / 5 - 2);
-        c->base.v[i] = pt(4 - i / 3, i / 3 - 4);
-    }
-
-    for (int flip = 0; flip < 2; flip++) {
-        c->flip = flip != 0;
-        Bounds b = observation_bounds(&f, 10 + 2 + 4);
-
-        cr_assert(isfinite(b.left) && isfinite(b.bottom));
-
-        for (int y = 110; y <= 430; y += 10)
-            for (int x = 130; x <= 870; x += 10) {
-                Point p = sensor(&f, pt(x, y));
-                cr_assert(p.x >= b.left && p.x <= b.right && p.y >= b.top && p.y <= b.bottom);
-            }
-    }
-
-    // A pole inside the core prevents an early decision.
-    c->camera.v[6] = -.01;
-    Bounds all = observation_bounds(&f, 16);
-
-    cr_assert(isinf(all.left) && isinf(all.right));
-    rewind_work(NULL);
 }
 
 static void terrain_variation(void *unused) {

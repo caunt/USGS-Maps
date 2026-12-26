@@ -88,7 +88,7 @@ double place_overlap(GEOSContextHandle_t g, const GEOSGeometry *poly, const GEOS
 }
 
 static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const RoadTest *test,
-                       Scores *stats, const char *code, const Camera *camera) {
+                       Scores *stats, Accuracy *errors, int *total) {
     double l, t, r, b;
 
     if (!GEOSGeom_getExtent_r(g, poly, &l, &t, &r, &b))
@@ -102,7 +102,7 @@ static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const Ro
     Indices choices =
         around(test->world_index, pt((l + r) * .5, (t + b) * .5), hypot(r - l, b - t) * .5);
     double *values = temporary((size_t)choices.n, sizeof(double));
-    int n = 0, total = 0, worst = -1;
+    int n = 0;
 
     for (int k = 0; k < choices.n; k++) {
         int j = choices.ids[k];
@@ -111,12 +111,9 @@ static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const Ro
         if (GEOSPreparedContainsXY_r(g, prepared, p.x, p.y) != 1)
             continue;
 
-        total++;
-        if (isfinite(test->error[j])) {
+        ++*total;
+        if (isfinite(test->error[j]))
             values[n++] = test->error[j];
-            if (worst < 0 || test->error[j] > test->error[worst])
-                worst = j;
-        }
     }
 
     GEOSPreparedGeom_destroy_r(g, prepared);
@@ -124,27 +121,9 @@ static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const Ro
     bool ok = true;
 
     if (n >= 10) {
-        double q[3];
-
-        quantiles(values, n, q);
-        ok = n * 5 >= total && q[0] <= 5 && q[1] <= 10;
-        if (!ok) {
-            log_line("%s %d/%d road observations, median %.3f m, p80 %.3f m", code, n, total, q[0],
-                     q[1]);
-            // Locate the original pixels before the rejected camera is released.
-            Point raw = negative(camera, test->world[worst]);
-
-            for (int i = 0; i < camera->n; i++) {
-                const Sheet *s = camera->sheet + i;
-                Point p = project(s->transform, raw);
-
-                if (p.x >= s->clip.left && p.x < s->clip.right && p.y >= s->clip.top &&
-                    p.y < s->clip.bottom)
-                    log_line("%s largest road error %.3f m at sheet %d pixel %.0f,%.0f", code,
-                             test->error[worst], i, p.x, p.y);
-            }
-        } else
-            stats->supported++;
+        *errors = accuracy(values, n);
+        ok = n * 5 >= *total && errors->within;
+        stats->supported += ok;
     }
 
     discard(values);
@@ -152,7 +131,8 @@ static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const Ro
     return ok;
 }
 
-void check_places(const Frame *f, Map *map, const RoadTest *test, Scores *scores, int phase) {
+void check_places(const Frame *f, Map *map, const RoadTest *test, Scores *scores, int phase,
+                  Misses *misses) {
     Bounds bounds = {INFINITY, INFINITY, -INFINITY, -INFINITY};
 
     for (int j = 0; j < 4; j++) {
@@ -196,8 +176,10 @@ void check_places(const Frame *f, Map *map, const RoadTest *test, Scores *scores
     GEOSGeometry *outline = exposure(g, &f->camera);
     Camera camera = f->camera;
     int n = 0;
+    bool failed = false;
     Location *entries = temporary((size_t)app.nplaces, sizeof(Location));
 
+    misses->places = 0;
     if (status == SQLITE_OK && outline) {
         sqlite3_bind_double(s, 1, bounds.left - .25);
         sqlite3_bind_double(s, 2, bounds.right + .25);
@@ -223,12 +205,23 @@ void check_places(const Frame *f, Map *map, const RoadTest *test, Scores *scores
                 entries[n++] = (Location){i, ratio};
             }
 
-            bool ok = ratio >= 0 &&
-                      (!(ratio > 0 || named[i]) || road_check(g, poly, test, scores, code, &camera));
+            Accuracy errors = {0};
+            int total = 0;
+            bool required = ratio != 0 || named[i];
+            bool ok = !required || (ratio >= 0 && road_check(g, poly, test, scores, &errors, &total));
 
             GEOSGeom_destroy_r(g, poly);
-            if (!ok)
-                break;
+            misses->places += required;
+            if (ok)
+                continue;
+
+            failed = true;
+            if (!misses->place[i]) {
+                misses->place[i] = true;
+                misses->bad_places++;
+                log_line("%s bad settlement %s: %d/%d roads, median %.3f m, p80 %.3f m", f->film->id,
+                         code, errors.n, total, errors.median, errors.p80);
+            }
         }
     }
 
@@ -238,8 +231,8 @@ void check_places(const Frame *f, Map *map, const RoadTest *test, Scores *scores
         GEOSGeom_destroy_r(g, outline);
 
     GEOS_finish_r(g);
-    if (status != SQLITE_DONE || !n)
-        reject("%s settlement coverage failed", f->film->id);
+    if (status != SQLITE_DONE || !n || failed)
+        miss(misses, "%s settlement coverage failed", f->film->id);
 
     if (!phase) {
         map->places = allocate((size_t)n, sizeof(Location));

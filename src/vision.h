@@ -55,7 +55,7 @@ typedef struct {
 } Costs;
 
 typedef struct {
-    Point *observed;
+    Point *observed, *offset; // The offset is in metres, east and north.
     double *err;
     bool *good;
 } Observations;
@@ -86,6 +86,7 @@ typedef struct RoadData RoadData;
 typedef struct RoadTest RoadTest;
 
 bool attempt(void (*fn)(void *), void *context);
+bool survive(void (*fn)(void *), void *context);
 _Noreturn void reject(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
 bool scan_stopped(void);
@@ -196,13 +197,10 @@ Matches shifts(Image film, Image target, const Costs *costs, double sigma, bool 
 Matches consistent_drift(const Costs *c);
 Image optical_resolution(Image film, Image reference, int spacing, Image *softness);
 void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *result, RoadData *roads);
-Bounds observation_bounds(const Frame *frame, double padding);
 RoadData *roads(const Frame *frame);
 Point *road_motion(Frame *frame, RoadData *roads, bool fine);
 void final_exposure(Frame *frame, Point *delta);
 void constrain_lines(Frame *frame, RoadData *roads, const Point *prior);
-bool check_streets(const RoadTest *test, Point center);
-void check_places(const Frame *frame, Map *map, const RoadTest *test, Scores *scores, int phase);
 void road_scores(RoadTest *test, Scores *s);
 
 typedef struct Matcher Matcher;
@@ -267,6 +265,7 @@ Evidence new_evidence(size_t capacity);
 void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matches streets[2]);
 
 double residual(const Frame *f, Point p, Point q);
+Point displacement(const Frame *f, Point p, Point q);
 int blank_margin(Image im, bool right);
 Rect exposure_rows(Image preview, Rect box);
 Rect gate_bounds(Image im, int w, int h, Rect prior);
