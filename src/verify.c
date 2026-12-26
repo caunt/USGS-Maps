@@ -15,15 +15,23 @@ void miss(Misses *m, const char *format, ...) {
     va_end(args);
 }
 
-typedef struct {
-    int id;
-    double y;
-} Row;
+static int order_size(const void *a, const void *b) {
+    double p = fabs(*(const double *)a), q = fabs(*(const double *)b);
 
-static int order_y(const void *a, const void *b) {
-    const Row *p = a, *q = b;
+    return (p > q) - (p < q);
+}
 
-    return (p->y > q->y) - (p->y < q->y);
+// Wilcoxon's signed ranks in standard deviations. Every block counts, but
+// none by more than its rank, so a few strong blocks cannot decide alone.
+static double signed_ranks(double *values, int n) {
+    double sum = 0;
+
+    qsort(values, (size_t)n, sizeof(double), order_size);
+
+    for (int i = 0; i < n; i++)
+        sum += (i + 1) * ((values[i] > 0) - (values[i] < 0));
+
+    return sum / sqrt(n * (n + 1.) * (2. * n + 1.) / 6.);
 }
 
 static int max_index(const double *a) {
@@ -37,63 +45,46 @@ static int max_index(const double *a) {
 }
 
 // Check a coherent shift of the entire area even if a few individual
-// landmarks agree. Both halves are drawn from independent image blocks.
-static bool local_peak(const Evidence *e, const Indices *group, Point *value) {
-    if (group->n < 10)
+// landmarks agree. The blocks must prefer it to the present position
+// beyond doubt by the mean of their scores or, away from the slopes of
+// the present peak, by their ranks. A flat score surface also has a
+// highest point, and it says nothing about the position.
+bool area_shift(const Evidence *e, const Indices *group, Point *value) {
+    int n = group->n;
+
+    if (n < 10)
         return false;
 
-    Row *rows = temporary((size_t)group->n, sizeof(Row));
+    double *gains = temporary((size_t)n, sizeof(double));
     double mean[BINS] = {0};
 
-    for (int i = 0; i < group->n; i++) {
-        int k = group->ids[i];
-
-        rows[i] = (Row){k, e->p[k].y};
-        const float *s = e->score + (size_t)k * BINS;
+    for (int i = 0; i < n; i++) {
+        const float *s = e->score + (size_t)group->ids[i] * BINS;
 
         for (int j = 0; j < BINS; j++)
             mean[j] += s[j];
     }
 
     for (int j = 0; j < BINS; j++)
-        mean[j] /= group->n;
+        mean[j] /= n;
 
     int peak = max_index(mean), x = peak % SIDE, y = peak / SIDE;
     double sum = 0, power = 0;
 
-    for (int i = 0; i < group->n; i++) {
-        const float *s = e->score + (size_t)rows[i].id * BINS;
-        double difference = s[peak] - s[CENTER];
+    for (int i = 0; i < n; i++) {
+        const float *s = e->score + (size_t)group->ids[i] * BINS;
 
-        sum += difference;
-        power += difference * difference;
+        gains[i] = s[peak] - s[CENTER];
+        sum += gains[i];
+        power += gains[i] * gains[i];
     }
 
-    double avg = sum / group->n;
-    double z = avg * sqrt(group->n) / fmax(1e-5, sqrt(fmax(0, power / group->n - avg * avg)));
-    bool repeated = hypot(x - 10, y - 10) > 1.5;
+    double avg = sum / n;
+    double z = avg * sqrt(n) / fmax(1e-5, sqrt(fmax(0, power / n - avg * avg)));
+    bool shifted = z >= 2.58 || (hypot(x - 10, y - 10) > 1.5 && signed_ranks(gains, n) >= 2.58);
 
-    if (repeated && z < 2.58) {
-        qsort(rows, (size_t)group->n, sizeof(Row), order_y);
-
-        for (int h = 0; h < 2; h++) {
-            double scores[BINS] = {0};
-            int half = (group->n + 1) / 2;
-
-            for (int i = h ? half : 0; i < (h ? group->n : half); i++) {
-                const float *s = e->score + (size_t)rows[i].id * BINS;
-
-                for (int j = 0; j < BINS; j++)
-                    scores[j] += s[j];
-            }
-
-            if (max_index(scores) != peak)
-                repeated = false;
-        }
-    }
-
-    discard(rows);
-    if (z < 2.58 && !repeated)
+    discard(gains);
+    if (!shifted)
         return false;
 
     *value = pt(x - 10, y - 10);
@@ -288,7 +279,7 @@ static void check_cells(const Frame *f, Areas areas, const bool *visible, const 
         Indices patches_here = around(blocks, center, AREA_RADIUS);
         Point motion = {0};
 
-        if (local_peak(e, &patches_here, &motion)) {
+        if (area_shift(e, &patches_here, &motion)) {
             double *local = temporary((size_t)nearby.n, sizeof(double));
 
             for (int j = 0; j < nearby.n; j++) {

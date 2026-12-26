@@ -204,6 +204,44 @@ Test(accuracy, enforces_both_precision_limits) {
     cr_assert_not(accuracy(upper, 10).within);
 }
 
+// Forty blocks score only one position two pixels east of the present one.
+static bool shifted(const double gains[40], Point *shift) {
+    Evidence e = {
+        .count = 40, .p = temporary(40, sizeof(Point)), .score = temporary(40 * BINS, sizeof(float))};
+    int ids[40];
+
+    for (int i = 0; i < 40; i++) {
+        ids[i] = i;
+        e.p[i] = pt(0, i);
+        e.score[i * BINS + CENTER + 2] = (float)gains[i];
+    }
+
+    bool found = area_shift(&e, &(Indices){40, ids}, shift);
+
+    rewind_work(NULL);
+
+    return found;
+}
+
+Test(accuracy, an_area_shift_needs_the_agreement_of_its_blocks) {
+    double chance[40], most[40];
+    Point shift = {0};
+
+    // Both halves have the same highest point, but as many blocks oppose it.
+    for (int i = 0; i < 40; i++)
+        chance[i] = .004 + .0025 * (i * 7 % 40 - 19.5);
+
+    cr_assert_not(shifted(chance, &shift));
+
+    // Four strong blocks cannot hide what all the others agree on.
+    for (int i = 0; i < 40; i++)
+        most[i] = i % 10 ? .01 + .0001 * i : -.06;
+
+    cr_assert(shifted(most, &shift));
+    cr_assert_float_eq(shift.x, 2, .01);
+    cr_assert_float_eq(shift.y, 0, .01);
+}
+
 Test(accuracy, coarse_focus_ignores_verification_blocks) {
     Image target = image(12 * PATCH, 12 * PATCH), film = image(target.w, target.h);
     unsigned state = 6;
