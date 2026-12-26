@@ -140,6 +140,18 @@ void frame_axes(Frame *f) {
     f->ground = inverse(f->plane);
 }
 
+// The focal length of a panoramic camera in metres, and half its sweep in
+// radians. Without a fixed sweep the film length gives the angle.
+typedef struct {
+    double focal, sweep;
+} Optics;
+
+static Optics panoramic_optics(const Film *film) {
+    return !strcmp(film->dataset, "corona2")      ? (Optics){.61, .607}
+           : !strcmp(film->dataset, "declassiii") ? (Optics){1.524, 0}
+                                                  : (Optics){0};
+}
+
 // A sweep to one side covers a wider and longer strip far from the nadir.
 // The corners of the footprint and of the film fix the plane that turns the
 // map into the view of the camera, whatever direction it faced.
@@ -233,16 +245,18 @@ static void initial_model(Frame *f, Bounds box) {
     c->bounds[1] = box.top;
     c->bounds[2] = box.right;
     c->bounds[3] = box.bottom;
-    c->theta = !strcmp(f->film->dataset, "corona2")      ? .607
-               : !strcmp(f->film->dataset, "declassiii") ? .27
-                                                         : .0001;
-    if (longest < shortest * 2 && box.right - box.left < 2 * (box.bottom - box.top))
-        c->theta = .0001;
+    Optics optics = panoramic_optics(f->film);
+    bool narrow = longest < shortest * 2 && box.right - box.left < 2 * (box.bottom - box.top);
 
+    f->panorama = optics.focal > 0 && !narrow;
     c->camera = identity();
-    f->panorama = c->theta > .01;
-    // KH-4 always sweeps from side to side. Later cameras also look away.
-    f->aimed = f->panorama && strcmp(f->film->dataset, "corona2") != 0;
+    c->theta = !f->panorama       ? .0001
+               : optics.sweep > 0 ? optics.sweep
+                                  : (box.right - box.left) / (2 * optics.focal * c->sheet->dots_per_m);
+    if (!(c->theta < 1.3))
+        reject("invalid sweep angle");
+
+    f->aimed = f->panorama && !optics.sweep;
     c->curve = 0;
 
     // Knowing the altitude, account for the curvature and aim again.
@@ -547,11 +561,12 @@ void locate(Frame *f, Areas *areas) {
 
     scan_areas(f, covered, areas);
     if (f->panorama) {
-        double focal = !strcmp(f->film->dataset, "corona2") ? .61 : 1.52;
+        double focal = panoramic_optics(f->film).focal;
         double full_width = fmax(box.right - box.left, 2 * c->theta * focal * c->sheet[0].dots_per_m);
         double side = atan((2 * into_view(c, c->nadir).x / c->span.x - 1) * tan(c->theta));
 
-        log_line("%s sweep centred %.1f degrees from the nadir", f->film->id, fabs(side) * 180 / M_PI);
+        log_line("%s sweeps %.1f degrees, centred %.1f degrees from the nadir", f->film->id,
+                 c->theta * 360 / M_PI, fabs(side) * 180 / M_PI);
 
         find_strip(f, box, full_width);
         double ratio = (box.right - box.left) / full_width;
