@@ -10,6 +10,7 @@ typedef struct {
     int64_t key;
     Point center, normal;
     Point path[SLICES];
+    bool hidden; // The reference picture shows no clear road here.
 } Section;
 
 struct RoadData {
@@ -35,6 +36,8 @@ typedef struct {
 } Readings;
 
 Readings native_profiles(const Frame *f, RoadData *data, bool training);
+Profile *map_views(const Frame *f, const RoadData *data);
+void move_lines(const Frame *f, RoadData *data, const Profile *views);
 RoadTest *survey(const Frame *frame, Readings raw, const Matches *optical, const Tree *ground);
 void filter_rows(const float *src, float *out, int rows, int n, double sigma);
 
@@ -51,6 +54,7 @@ typedef struct {
     int ways;
 } Prediction;
 
+int integer_order(const void *a, const void *b);
 void road_centers(Reading *samples, int n, Tree *tree);
 void choose_lane(Reading *samples, int n, Tree *tree);
 

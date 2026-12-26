@@ -73,7 +73,7 @@ static Ridge scaled(const Profile *p, double width, int polarity, bool wide) {
     return out;
 }
 
-static int integer_order(const void *a, const void *b) {
+int integer_order(const void *a, const void *b) {
     const int *x = a, *y = b;
 
     return (*x > *y) - (*x < *y);

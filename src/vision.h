@@ -232,6 +232,7 @@ RoadData *roads(const Frame *frame);
 Point *road_motion(Frame *frame, RoadData *roads, bool fine);
 void final_exposure(Frame *frame, Point *delta);
 void constrain_lines(Frame *frame, RoadData *roads, const Point *prior);
+void place_lines(const Frame *frame, RoadData *roads);
 void road_scores(RoadTest *test, Scores *s);
 
 typedef struct Matcher Matcher;

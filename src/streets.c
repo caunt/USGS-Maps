@@ -338,7 +338,7 @@ Readings native_profiles(const Frame *f, RoadData *data, bool training) {
         if (obs.sheet < 0)
             continue;
 
-        if (training ? fitting_road(way) : way->key % 5 == 0) {
+        if (!way->hidden && (training ? fitting_road(way) : way->key % 5 == 0)) {
             obs.profile = temporary(1, sizeof(Profile));
             groups[r.measured++] = (Group){
                 ((int64_t)obs.sheet << 40) + ((int64_t)(best.x / 4096) << 20) + (int64_t)(best.y / 8192),
@@ -369,4 +369,68 @@ Readings native_profiles(const Frame *f, RoadData *data, bool training) {
     discard(groups);
 
     return r;
+}
+
+enum { CHUNK = 1024, EDGE = 24 };
+
+typedef struct {
+    const Frame *f;
+    const RoadData *data;
+    Profile *views;
+    int across;
+} MapReader;
+
+static void read_map(int index, void *arg) {
+    const MapReader *m = arg;
+    Frame part = *m->f;
+    Point corner = add(part.origin, pt(index % m->across * CHUNK, index / m->across * CHUNK));
+    Point step = sub(project(part.ground, add(corner, pt(1, 0))), project(part.ground, corner));
+    // The pixels of the zoom level that the fit already uses, never finer.
+    double pitch = 1.01 * 2 * WORLD / ((double)TILE * (1 << 14)) / length(step);
+    Image map = {0};
+    void *mark = checkpoint();
+
+    part.scale = (Point){0};
+    part.origin = sub(corner, pt(EDGE, EDGE));
+    part.w = part.h = CHUNK + 2 * EDGE;
+
+    for (int i = 0; i < m->data->n; i++) {
+        const Section *s = m->data->section + i;
+        Point p = sub(s->center, corner);
+
+        if (p.x < 0 || p.y < 0 || p.x >= CHUNK || p.y >= CHUNK)
+            continue;
+
+        if (!map.p)
+            map = esri(&part, pitch);
+
+        float raw[SLICES * LANE];
+        Profile *view = m->views + i;
+
+        for (int j = 0; j < SLICES; j++)
+            for (int k = 0; k < WIDE_LANE; k++) {
+                Point q = add(s->path[j], mul(s->normal, .05 * (k - WIDE_LANE / 2)));
+
+                q = add(sub(q, part.origin), pt(.5, .5));
+                float v = linear(map, q.x / pitch - .5, q.y / pitch - .5);
+                int lane = k - (WIDE_LANE - LANE) / 2, row = j < 8 ? 0 : j < 17 ? 1 : 2;
+
+                view->rows[row][k] += v / (row == 1 ? 9.f : 8.f);
+                if (lane >= 0 && lane < LANE)
+                    raw[j * LANE + lane] = v;
+            }
+
+        ribbons(raw, view->line);
+    }
+
+    rewind_work(mark);
+}
+
+// Read every section of the mapped roads on the reference picture.
+Profile *map_views(const Frame *f, const RoadData *data) {
+    MapReader m = {f, data, temporary((size_t)data->n, sizeof(Profile)), f->w / CHUNK + 1};
+
+    parallel_for(m.across * (f->h / CHUNK + 1), read_map, &m);
+
+    return m.views;
 }

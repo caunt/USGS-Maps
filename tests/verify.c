@@ -154,6 +154,53 @@ static RoadData *road_net(void) {
     return data;
 }
 
+// The mapped net lies 4 m beside the roads of the reference picture, which
+// does not show its last road at all.
+Test(placement, lines_move_onto_the_roads_of_the_reference) {
+    Frame f = {.film = &(Film){.id = "DS01-1"}, .w = SIZE, .h = SIZE};
+    RoadData *net = road_net();
+    Profile *views = temporary((size_t)net->n, sizeof(Profile));
+    Point *before = temporary((size_t)net->n, sizeof(Point));
+    double error = 0;
+    int shown = 0;
+
+    app.threads = 1;
+    app.active = 1;
+
+    for (int i = 0; i < net->n; i++) {
+        bool empty = net->section[i].key == 10 * LINES;
+
+        before[i] = net->section[i].center;
+
+        for (int k = 0; k < WIDE_LANE; k++) {
+            double x = (k - WIDE_LANE / 2 - 8) / 5., road = empty ? 0 : exp(-.5 * x * x);
+
+            for (int j = 0; j < 3; j++)
+                views[i].rows[j][k] = (float)(80 + 100 * road);
+
+            if (abs(k - WIDE_LANE / 2) <= LANE / 2)
+                views[i].line[k - (WIDE_LANE - LANE) / 2] = (float)(2 * road);
+        }
+    }
+
+    move_lines(&f, net, views);
+
+    for (int i = 0; i < net->n; i++) {
+        const Section *s = net->section + i;
+
+        cr_assert_eq(s->hidden, s->key == 10 * LINES);
+        if (s->hidden)
+            continue;
+
+        shown++;
+        error = fmax(error, fabs(10 * dot2(sub(s->center, before[i]), s->normal) - 4));
+    }
+
+    cr_assert_eq(shown, net->n * (2 * LINES - 1) / (2 * LINES));
+    cr_assert_lt(error, 1);
+    rewind_work(NULL);
+}
+
 // Verify two windows. Move the right half of the camera away from the map
 // or leave one window without any reference to compare.
 static void verify_scan(void *arg) {

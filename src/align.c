@@ -566,6 +566,8 @@ static void solve(void *arg) {
     }
 
     RoadData *lines = roads(&f);
+
+    place_lines(&f, lines);
     Point *streets = road_motion(&f, lines, false);
 
     apply(&f, parts, count, weights, streets, refine);
