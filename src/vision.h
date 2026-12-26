@@ -196,6 +196,7 @@ void start_window(Frame *f, bool first);
 void fit_window(Frame *frame, bool first);
 void refine(Frame *frame, Point *streets);
 void refine_exposure(Frame *frame, Point *delta);
+void guided_exposure(Frame *frame, Point *delta);
 void refine_skew(Frame *frame, Point *delta);
 Point edge_trend(const Matches *samples, const Tree *tree, Point p, Point motion, double radius);
 void refine_roads(Frame *frame, Point *delta);

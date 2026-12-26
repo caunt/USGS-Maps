@@ -342,7 +342,7 @@ void refine_ridges(Frame *f, Point *delta) {
 
     Point *base = temporary(area(g->w, g->h), sizeof(Point));
 
-    refine_exposure(f, base);
+    guided_exposure(f, base);
     Image weight = image(g->w, g->h);
     Image dx = image(g->w, g->h), dy = image(g->w, g->h), freedom = image(g->w, g->h);
 

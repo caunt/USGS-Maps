@@ -719,8 +719,9 @@ void refine_skew(Frame *frame, Point *delta) {
 
 // Measure remaining drift on training blocks after the road and tilt fits.
 // Avoid applying the full motion twice where fine contours already
-// corrected the camera.
-static void exposure_motion(Frame *f, Point *delta, bool final) {
+// corrected the camera. If roads and lines correct the result afterwards,
+// a small drift counts as well.
+static void exposure_motion(Frame *f, Point *delta, bool final, bool guided) {
     bool split = !f->refine_drift && !f->rugged;
 
     if (!f->detail.p || (split && !f->reference.p))
@@ -770,8 +771,9 @@ static void exposure_motion(Frame *f, Point *delta, bool final) {
 
         if (distance) {
             // The mean of two independent 10 m matches contributes half
-            // the two-axis quantization variance of a single match.
-            double noise = variance + 10. * 10. / 12.;
+            // the two-axis quantization variance of a single match. Both
+            // halves pool many blocks and need this only without a guide.
+            double noise = variance + (guided ? 0. : 10. * 10. / 12.);
 
             gain = fmax(0., 1. - noise / fmax(1e-12, len2(d)));
             gain /= 1. + pow(distance[i] / 85., 4);
@@ -798,9 +800,13 @@ static void exposure_motion(Frame *f, Point *delta, bool final) {
 }
 
 void refine_exposure(Frame *f, Point *delta) {
-    exposure_motion(f, delta, false);
+    exposure_motion(f, delta, false, false);
+}
+
+void guided_exposure(Frame *f, Point *delta) {
+    exposure_motion(f, delta, false, true);
 }
 
 void final_exposure(Frame *f, Point *delta) {
-    exposure_motion(f, delta, true);
+    exposure_motion(f, delta, true, false);
 }
