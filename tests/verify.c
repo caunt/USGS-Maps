@@ -298,7 +298,7 @@ Test(verification, a_displaced_area_rejects_the_film_after_every_check) {
 }
 
 Test(verification, a_displaced_settlement_leaves_no_area_unchecked) {
-    verify((Scan){.bump = {.6, .6}}, "DS01-1 settlement coverage failed", "/9, bad settlements 1/2");
+    verify((Scan){.bump = {.6, .6}}, "image area median ", "/9, bad settlements 1/2");
 }
 
 Test(verification, checks_the_other_window_when_one_has_no_matches) {

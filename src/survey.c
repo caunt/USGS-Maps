@@ -1,5 +1,6 @@
 #include "road.h"
 #include <stdio.h>
+#include <stdlib.h>
 
 static double optical_shift(const Tree *tree, const Matches *matches, const Section *way) {
     Neighbour q[64];
@@ -100,6 +101,7 @@ RoadTest *survey(const Frame *f, Readings raw, const Matches *photography, const
     RoadTest *out = temporary(1, sizeof(RoadTest));
 
     out->n = n;
+    out->way = temporary((size_t)n, sizeof(int64_t));
     out->world = temporary((size_t)n, sizeof(Point));
     out->sensor = temporary((size_t)n, sizeof(Point));
     out->normal = temporary((size_t)n, sizeof(Point));
@@ -115,6 +117,7 @@ RoadTest *survey(const Frame *f, Readings raw, const Matches *photography, const
 
         // Half the diagonal of a block reaches every point inside it.
         out->shown[i] = nearest(ground, s->center, 1, &near) > 0 && near.distance <= PATCH * M_SQRT1_2;
+        out->way[i] = s->key;
         out->world[i] = world;
         out->normal[i] = s->normal;
         out->sensor[i] = sensor(f, s->center);
@@ -147,14 +150,56 @@ Accuracy accuracy(double *values, int n) {
     return (Accuracy){n, q[0], q[1], q[0] <= 5 && q[1] <= 10};
 }
 
+// Judge the measured roads of a place. A road rebuilt beside its old course
+// is off everywhere along it, so its readings are not independent. Take no
+// more of them than of all the other roads together, evenly along the road.
+// With fewer than ten readings left, there is no verdict and n is zero.
+Accuracy road_accuracy(const RoadTest *test, int *ids, int n) {
+    int first = 0, longest = 0;
+
+    qsort(ids, (size_t)n, sizeof(int), integer_order);
+
+    for (int i = 0, start = 0; i < n; i++) {
+        if (test->way[ids[i]] != test->way[ids[start]])
+            start = i;
+
+        if (i - start + 1 > longest) {
+            longest = i - start + 1;
+            first = start;
+        }
+    }
+
+    int others = n - longest, kept = imin(longest, others), used = 0;
+
+    if (others + kept < 10)
+        return (Accuracy){.within = true}
+
+        ;
+
+    void *mark = checkpoint();
+    double *values = temporary((size_t)n, sizeof(double));
+
+    for (int i = 0; i < n; i++) {
+        int k = i - first;
+
+        if (k < 0 || k >= longest || k * kept / longest != (k + 1) * kept / longest)
+            values[used++] = test->error[ids[i]];
+    }
+
+    Accuracy result = accuracy(values, used);
+
+    rewind_work(mark);
+
+    return result;
+}
+
 bool check_streets(const RoadTest *test, Point center, Accuracy *errors) {
     void *mark = checkpoint();
     Indices block = around(test->image_index, center, AREA_RADIUS);
-    double *measurements = temporary((size_t)block.n, sizeof(double));
-    int n = 0;
+    int n = 0, total = block.n;
     double xx = 0, yy = 0, xy = 0, nearest_dist = INFINITY;
 
-    for (int k = 0; k < block.n; k++) {
+    for (int k = 0; k < total; k++) {
         int i = block.ids[k];
 
         if (!isfinite(test->error[i]))
@@ -165,14 +210,14 @@ bool check_streets(const RoadTest *test, Point center, Accuracy *errors) {
         xx += p.x * p.x;
         xy += p.x * p.y;
         yy += p.y * p.y;
-        measurements[n++] = test->error[i];
+        block.ids[n++] = i;
         nearest_dist = fmin(nearest_dist, length(sub(test->sensor[i], center)));
     }
 
-    *errors = n >= 10 ? accuracy(measurements, n) : (Accuracy){.within = true};
+    *errors = road_accuracy(test, block.ids, n);
 
-    bool supported = n >= 10 && n * 5 >= block.n && .5 * (xx + yy - hypot(xx - yy, 2 * xy)) / n >= .09 &&
-                     nearest_dist <= 1500;
+    bool supported = errors->n > 0 && n * 5 >= total &&
+                     .5 * (xx + yy - hypot(xx - yy, 2 * xy)) / n >= .09 && nearest_dist <= 1500;
 
     rewind_work(mark);
 

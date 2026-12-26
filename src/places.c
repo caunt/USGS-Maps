@@ -87,8 +87,10 @@ double place_overlap(GEOSContextHandle_t g, const GEOSGeometry *poly, const GEOS
     return ok && total > 0 ? fmin(1., inside / total) : -1.;
 }
 
+// Without a verdict of its roads, the image has to measure the settlement.
 static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const RoadTest *test,
-                       Scores *stats, Accuracy *errors, int *total) {
+                       const Tree *measured, const Tree *seen, Scores *stats, Accuracy *errors,
+                       int *total) {
     double l, t, r, b;
 
     if (!GEOSGeom_getExtent_r(g, poly, &l, &t, &r, &b))
@@ -101,8 +103,8 @@ static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const Ro
 
     Indices choices =
         around(test->world_index, pt((l + r) * .5, (t + b) * .5), hypot(r - l, b - t) * .5);
-    double *values = temporary((size_t)choices.n, sizeof(double));
-    int n = 0;
+    Point center = {0};
+    int n = 0, inside = 0;
 
     for (int k = 0; k < choices.n; k++) {
         int j = choices.ids[k];
@@ -111,29 +113,39 @@ static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const Ro
         if (GEOSPreparedContainsXY_r(g, prepared, p.x, p.y) != 1)
             continue;
 
+        center = add(center, test->sensor[j]);
+        inside++;
         // A settlement under cloud cannot show its roads.
         *total += test->shown[j] || isfinite(test->error[j]);
         if (isfinite(test->error[j]))
-            values[n++] = test->error[j];
+            choices.ids[n++] = j;
     }
 
     GEOSPreparedGeom_destroy_r(g, prepared);
+    *errors = road_accuracy(test, choices.ids, n);
     discard(choices.ids);
-    bool ok = true;
 
-    if (n >= 10) {
-        *errors = accuracy(values, n);
-        ok = n * 5 >= *total && errors->within;
+    if (errors->n > 0) {
+        bool ok = n * 5 >= *total && errors->within;
+
         stats->supported += ok;
+
+        return ok;
     }
 
-    discard(values);
+    if (!inside)
+        return true;
 
-    return ok;
+    Neighbour near;
+
+    center = mul(center, 1. / inside);
+
+    return (nearest(measured, center, 1, &near) && near.distance <= AREA_RADIUS) ||
+           !nearest(seen, center, 1, &near) || near.distance > AREA_RADIUS;
 }
 
-void check_places(const Frame *f, Map *map, const RoadTest *test, Scores *scores, int phase,
-                  Misses *misses) {
+void check_places(const Frame *f, Map *map, const RoadTest *test, const Tree *measured, const Tree *seen,
+                  Scores *scores, int phase, Misses *misses) {
     Bounds bounds = {INFINITY, INFINITY, -INFINITY, -INFINITY};
 
     for (int j = 0; j < 4; j++) {
@@ -209,7 +221,8 @@ void check_places(const Frame *f, Map *map, const RoadTest *test, Scores *scores
             Accuracy errors = {0};
             int total = 0;
             bool required = ratio != 0 || named[i];
-            bool ok = !required || (ratio >= 0 && road_check(g, poly, test, scores, &errors, &total));
+            bool ok = !required ||
+                      (ratio >= 0 && road_check(g, poly, test, measured, seen, scores, &errors, &total));
 
             GEOSGeom_destroy_r(g, poly);
             misses->places += required;

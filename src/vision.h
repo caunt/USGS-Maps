@@ -304,6 +304,7 @@ Matches local_pose(const Frame *f, Image target, Image film, Matrix *pose);
 Evidence new_evidence(size_t capacity);
 void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matches streets[2]);
 bool area_shift(const Evidence *e, const Indices *group, Point *value);
+double informed_radius(const Evidence *e, const Tree *blocks, Point center, double *noise);
 
 double residual(const Frame *f, Point p, Point q);
 Point displacement(const Frame *f, Point p, Point q);

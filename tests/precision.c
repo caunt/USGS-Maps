@@ -242,6 +242,61 @@ Test(accuracy, an_area_shift_needs_the_agreement_of_its_blocks) {
     cr_assert_float_eq(shift.y, 0, .01);
 }
 
+// An area without information is measured on the clear blocks around it.
+Test(accuracy, an_empty_area_widens_its_circle) {
+    enum { ACROSS = 60 };
+
+    Evidence e = {.count = ACROSS * ACROSS,
+                  .p = temporary(ACROSS * ACROSS, sizeof(Point)),
+                  .xy = temporary(ACROSS * ACROSS, sizeof(Point)),
+                  .score = temporary(ACROSS * ACROSS, BINS * sizeof(float))};
+    Point center = pt(120. * ACROSS, 120. * ACROSS);
+
+    for (int i = 0; i < e.count; i++) {
+        int x = i % ACROSS, y = i / ACROSS;
+
+        e.xy[i] = pt(x * PATCH + 11.5, y * PATCH + 11.5);
+        e.p[i] = mul(add(e.xy[i], pt(.5, .5)), 10);
+        // Within 4 km the squares of a chess board disagree by 80 m.
+        bool empty = length(sub(e.p[i], center)) < 4000;
+        int shift = !empty ? 0 : (x / 2 + y / 2) % 2 ? 4 : -4;
+
+        e.score[(size_t)i * BINS + CENTER + shift] = .1f;
+    }
+
+    Tree *blocks = tree_build(e.p, e.count);
+
+    double noise;
+
+    cr_assert_gt(informed_radius(&e, blocks, center, &noise), 2900);
+    cr_assert_float_eq(noise, 40, 1e-6);
+    cr_assert_float_eq(informed_radius(&e, blocks, pt(2400, 2400), &noise), 2100, 1e-6);
+    cr_assert_float_eq(noise, 0, 1e-6);
+    rewind_work(NULL);
+}
+
+// Ten readings of one road are one road. They cannot condemn a place, and
+// next to others they count for no more than half.
+Test(accuracy, one_road_alone_gives_no_verdict) {
+    int64_t way[24];
+    double error[24];
+    int ids[24];
+    RoadTest test = {.n = 24, .way = way, .error = error};
+
+    for (int i = 0; i < 24; i++) {
+        way[i] = i < 14 ? 5 : i < 19 ? 10 : 15;
+        error[i] = i < 14 ? 6 : 1;
+        ids[i] = i;
+    }
+
+    cr_assert_eq(road_accuracy(&test, ids, 14).n, 0);
+    cr_assert(road_accuracy(&test, ids, 14).within);
+    cr_assert_eq(road_accuracy(&test, ids, 18).n, 0);
+    cr_assert_eq(road_accuracy(&test, ids, 24).n, 20);
+    cr_assert_float_eq(road_accuracy(&test, ids, 24).median, 3.5, 1e-9);
+    rewind_work(NULL);
+}
+
 // Both pixel sizes add up their scores on the finer grid of shifts.
 Test(accuracy, a_peak_keeps_its_place_on_the_finer_grid) {
     float wide[BINS], fine[BINS];

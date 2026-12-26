@@ -60,6 +60,7 @@ void choose_lane(Reading *samples, int n, Tree *tree);
 
 struct RoadTest {
     int n, valid;
+    int64_t *way;
     Point *world, *sensor, *normal;
     double *error;
     bool *shown; // The section lies on visible ground.
@@ -86,7 +87,8 @@ typedef struct {
 } Misses;
 
 Accuracy accuracy(double *values, int n);
+Accuracy road_accuracy(const RoadTest *test, int *ids, int n);
 void miss(Misses *m, const char *format, ...) __attribute__((format(printf, 2, 3)));
 bool check_streets(const RoadTest *test, Point center, Accuracy *errors);
-void check_places(const Frame *frame, Map *map, const RoadTest *test, Scores *scores, int phase,
-                  Misses *misses);
+void check_places(const Frame *frame, Map *map, const RoadTest *test, const Tree *measured,
+                  const Tree *seen, Scores *scores, int phase, Misses *misses);

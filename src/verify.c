@@ -44,6 +44,77 @@ static int max_index(const double *a) {
     return k;
 }
 
+// The highest point of a score surface in pixels, between the shifts if the
+// surface curves enough to tell.
+static Point peak_position(const double *mean) {
+    int peak = max_index(mean), x = peak % SIDE, y = peak / SIDE;
+    Point value = pt(x - 10, y - 10);
+
+    if (x > 0 && x < SIDE - 1 && y > 0 && y < SIDE - 1) {
+        const double *m = mean + peak;
+        double a = 2 * m[0] - m[-1] - m[1], b = 2 * m[0] - m[-SIDE] - m[SIDE];
+        double c = .25 * (m[1 - SIDE] + m[SIDE - 1] - m[-1 - SIDE] - m[SIDE + 1]);
+
+        if (.5 * (a + b - hypot(a - b, 2 * c)) > .0001) {
+            double det = a * b - c * c, dx = .5 * (m[1] - m[-1]), dy = .5 * (m[SIDE] - m[-SIDE]);
+            Point q = pt((b * dx - c * dy) / det, (a * dy - c * dx) / det);
+
+            if (fabs(q.x) < .9 && fabs(q.y) < .9)
+                value = add(value, q);
+        }
+    }
+
+    return value;
+}
+
+// Each block takes its position from the votes of a wide surrounding. Half
+// the difference between two halves of these votes without a common held-out
+// square is the noise of that position. Where the ground has changed too
+// much, it exceeds the limit of 5 m, and the area says nothing about its
+// place. The surrounding and the circle of the area then grow together until
+// it does. Return 0 if it never does, and the noise of the area in metres.
+double informed_radius(const Evidence *e, const Tree *blocks, Point center, double *noise) {
+    double radius = AREA_RADIUS, found = 0;
+
+    *noise = INFINITY;
+
+    for (int step = 0; step <= 8 && found == 0; step++, radius *= M_SQRT2) {
+        // The same weights as in the broadest estimate of a block.
+        double sigma = 12 * PATCH * 10 * radius / AREA_RADIUS;
+        Indices near = around(blocks, center, 2.5 * sigma);
+        double *mean = temporary(2 * BINS, sizeof(double));
+        int n[2] = {0};
+
+        for (int i = 0; i < near.n; i++) {
+            Point p = e->xy[near.ids[i]];
+            int side = ((int)floor(p.x / (2 * PATCH)) + (int)floor(p.y / (2 * PATCH))) & 1;
+            const float *s = e->score + (size_t)near.ids[i] * BINS;
+            double weight = exp(-.5 * len2(sub(e->p[near.ids[i]], center)) / (sigma * sigma));
+
+            for (int j = 0; j < BINS; j++)
+                mean[side * BINS + j] += weight * s[j];
+
+            n[side]++;
+        }
+
+        double distance = INFINITY;
+
+        if (n[0] >= 5 && n[1] >= 5)
+            distance = length(sub(peak_position(mean), peak_position(mean + BINS)));
+
+        if (!step)
+            *noise = 10 * distance / 2;
+
+        if (distance <= 1)
+            found = radius;
+
+        discard(mean);
+        discard(near.ids);
+    }
+
+    return found;
+}
+
 // Check a coherent shift of the entire area even if a few individual
 // landmarks agree. The blocks must prefer it to the present position
 // beyond doubt by the mean of their scores or, away from the slopes of
@@ -69,6 +140,7 @@ bool area_shift(const Evidence *e, const Indices *group, Point *value) {
         mean[j] /= n;
 
     int peak = max_index(mean), x = peak % SIDE, y = peak / SIDE;
+    Point top = peak_position(mean);
     double sum = 0, power = 0;
 
     for (int i = 0; i < n; i++) {
@@ -87,20 +159,7 @@ bool area_shift(const Evidence *e, const Indices *group, Point *value) {
     if (!shifted)
         return false;
 
-    *value = pt(x - 10, y - 10);
-    if (x > 0 && x < SIDE - 1 && y > 0 && y < SIDE - 1) {
-        const double *m = mean + peak;
-        double a = 2 * m[0] - m[-1] - m[1], b = 2 * m[0] - m[-SIDE] - m[SIDE];
-        double c = .25 * (m[1 - SIDE] + m[SIDE - 1] - m[-1 - SIDE] - m[SIDE + 1]);
-
-        if (.5 * (a + b - hypot(a - b, 2 * c)) > .0001) {
-            double det = a * b - c * c, dx = .5 * (m[1] - m[-1]), dy = .5 * (m[SIDE] - m[-SIDE]);
-            Point q = pt((b * dx - c * dy) / det, (a * dy - c * dx) / det);
-
-            if (fabs(q.x) < .9 && fabs(q.y) < .9)
-                *value = add(*value, q);
-        }
-    }
+    *value = top;
 
     return true;
 }
@@ -194,7 +253,7 @@ static bool ground_around(const Blocks *exposed, const Blocks *ground, Point cen
     return sides >= 3 && total >= 30;
 }
 
-enum { RULES = 5 };
+enum { RULES = 6 };
 
 // The rules an area breaks, the errors behind the first of them, and the
 // mean shift in each of the three checks.
@@ -202,6 +261,8 @@ typedef struct {
     const char *rule[RULES];
     Accuracy errors;
     Point shift[3];
+    double radius; // The widest circle that a check needed.
+    bool pictured; // The image measures the area in every check of a pass.
 } AreaCheck;
 
 static void break_rule(AreaCheck *area, const char *rule, Accuracy errors) {
@@ -259,7 +320,8 @@ static void check_cells(const Frame *f, Areas areas, const bool *visible, const 
         if (!visible[k])
             continue;
 
-        Indices nearby = around(observations, center, AREA_RADIUS);
+        double noise, radius = informed_radius(e, blocks, center, &noise);
+        Indices nearby = around(observations, center, fmax(radius, AREA_RADIUS));
         Accuracy image, streets;
         bool picture = image_support(data, index, nearby, center, &image);
         bool road = check_streets(roads_data, center, &streets);
@@ -268,7 +330,23 @@ static void check_cells(const Frame *f, Areas areas, const bool *visible, const 
             shift = add(shift, data->offset[index[nearby.ids[j]]]);
 
         area->shift[group] = nearby.n ? mul(shift, 1. / nearby.n) : pt(NAN, NAN);
+        area->radius = fmax(area->radius, radius);
+        area->pictured &= picture && radius > 0;
+        if (radius == 0) {
+            miss(misses, "%s area %d shows no information", f->film->id, k);
+            break_rule(area, "no information", image);
+        }
+
         limit(misses, area, "image area", image, center);
+        if (radius > AREA_RADIUS) {
+            // A shift of the area itself still counts beyond that noise.
+            Accuracy alone;
+
+            image_support(data, index, around(observations, center, AREA_RADIUS), center, &alone);
+            alone.within = alone.n < 10 || alone.median <= 5 + noise;
+            limit(misses, area, "image area", alone, center);
+        }
+
         limit(misses, area, "road area", streets, center);
 
         if (!picture && !road) {
@@ -276,7 +354,7 @@ static void check_cells(const Frame *f, Areas areas, const bool *visible, const 
             break_rule(area, "no support", image);
         }
 
-        Indices patches_here = around(blocks, center, AREA_RADIUS);
+        Indices patches_here = around(blocks, center, fmax(radius, AREA_RADIUS));
         Point motion = {0};
 
         if (area_shift(e, &patches_here, &motion)) {
@@ -466,6 +544,18 @@ static void log_area(const Film *film, Point center, const AreaCheck *area) {
              s[0].x, s[0].y, s[1].x, s[1].y, s[2].x, s[2].y);
 }
 
+// The centres of all visible areas, or of those that the image measures.
+static Tree *area_tree(Areas areas, const bool *visible, const AreaCheck *checked) {
+    Point *list = temporary((size_t)areas.n, sizeof(Point));
+    int n = 0;
+
+    for (int k = 0; k < areas.n; k++)
+        if (visible[k] && (!checked || checked[k].pictured))
+            list[n++] = areas.centers[k];
+
+    return tree_build(list, n);
+}
+
 void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *result, RoadData *lines) {
     size_t capacity = 0;
     int w = f->w / PATCH, h = f->h / PATCH;
@@ -596,11 +686,11 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
 
         RoadTest *test = roads_here.test;
 
-        check_places(f, result, test, scores, pass, &misses);
+        for (int k = 0; k < areas.n; k++)
+            checked[k].pictured = visible[k];
 
         for (int j = 0; j < 3; j++) {
             road_scores(test, scores + j);
-            scores[j].supported = scores->supported;
             check_cells(f, areas, visible, evidence + j, pass, j, test, scores + j, &misses, checked);
             if (scores[j].cells != areas.n)
                 reject("incomplete validation");
@@ -610,10 +700,22 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
                      scores[j].image[1]);
         }
 
+        Tree *seen = area_tree(areas, visible, NULL), *measured = area_tree(areas, visible, checked);
+
+        check_places(f, result, test, measured, seen, scores, pass, &misses);
+
+        for (int j = 1; j < 3; j++)
+            scores[j].supported = scores->supported;
+
         rewind_work(phase);
     }
 
-    int bad = 0;
+    int bad = 0, wider = 0;
+
+    for (int k = 0; k < areas.n; k++)
+        wider += checked[k].radius > AREA_RADIUS;
+
+    log_line("%s measured %d areas over a wider circle", f->film->id, wider);
 
     for (int k = 0; k < areas.n; k++)
         if (checked[k].rule[0]) {
