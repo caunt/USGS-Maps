@@ -420,8 +420,11 @@ static void parallax_field(void *arg) {
 
     const double slope = *(const double *)arg;
     Film film = {.id = "terrain"};
-    Frame f = {
-        .w = W * GAP, .film = &film, .camera = {.theta = .607, .span = {W * GAP / 4, W * GAP / 4}}};
+    Frame f = {.w = W * GAP,
+               .film = &film,
+               .steepest = tan(.607),
+               .parallax = 8 * tan(.607) / (W * GAP),
+               .camera = {.theta = .607, .span = {W * GAP / 4, W * GAP / 4}}};
     Grid height = new_grid(W, W, pt(0, 0), GAP);
     Point shift[N];
     Match samples[N];
@@ -466,14 +469,14 @@ static void terrain_variation(void *unused) {
     for (size_t i = 0; i < count_pixels(heights); i++)
         heights.p[i] = 1400;
 
-    cr_assert_not(uneven_terrain(heights, .6));
+    cr_assert_not(uneven_terrain(heights, tan(.6)));
 
     for (int y = 0; y < heights.h; y++)
         for (int x = 0; x < heights.w; x++)
             *at(heights, x, y) += 100.f * (float)cos(x * M_PI / 8.);
 
-    cr_assert(uneven_terrain(heights, .6));
-    cr_assert_not(uneven_terrain(heights, .1));
+    cr_assert(uneven_terrain(heights, tan(.6)));
+    cr_assert_not(uneven_terrain(heights, tan(.1)));
 }
 
 Test(camera, relief_depends_on_viewing_angle_and_local_height_changes) {
@@ -798,6 +801,39 @@ static void sweep_tilt(double gradient, bool dim) {
 Test(camera, long_sweep_models_opposite_edge_tilts_without_moving_controls) {
     sweep_tilt(.00007, false);
     sweep_tilt(-.000025, true);
+}
+
+// A camera 170 km up that looks to one side while it sweeps.
+static Camera side_view(double side) {
+    Camera c = {.theta = .5, .span = {5000, 600}, .bounds = {0, 0, 200000, 20000}};
+    double altitude = 4250, middle = 2500, tall = .1 / (c.span.y * cos(.7 * c.theta)),
+           half = tan(c.theta);
+    Matrix place = {{1 / altitude, 0, -middle / altitude + tan(side), 0, 1 / altitude,
+                     -c.span.y / 2 / altitude, 0, 0, 1}};
+    Matrix turn = {{cos(side), 0, -sin(side), 0, 1, 0, sin(side), 0, cos(side)}};
+    Matrix rays = {{2 * half / c.span.x, 0, -half, 0, tall, -tall * c.span.y / 2, 0, 0, 1}};
+
+    c.camera = compose(inverse(rays), compose(turn, place));
+    c.nadir = pt(middle - altitude * tan(side), c.span.y / 2);
+    c.curve = 40 / (2 * EARTH * altitude);
+
+    return c;
+}
+
+Test(camera, a_long_sweep_sees_every_point_where_it_looks) {
+    for (int turned = 0; turned < 2; turned++) {
+        Camera c = side_view(.4);
+
+        c.flip = turned;
+
+        for (int x = 0; x <= 200000; x += 40000)
+            for (int y = 0; y <= 20000; y += 5000) {
+                Point film = pt(x, y), map = out_of_view(&c, film_view(&c, film));
+                Point back = scan_point(&c, sub(mul(map, 4), pt(.5, .5)));
+
+                cr_assert_lt(length(sub(back, film)), .5);
+            }
+    }
 }
 
 Test(camera, fits_measured_aperture_on_the_same_lattice) {

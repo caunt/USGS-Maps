@@ -264,8 +264,8 @@ void calibrate_sweep(Frame *f, Point *observed) {
         Point top = observed[i], bottom = observed[(h - 1) * w + i];
 
         max_slope = fmax(max_slope, fabs(bottom.x - top.x) / ((h - 1) * GAP));
-        Point a = project(c->camera, mul(add(top, center), .25)),
-              b = project(c->camera, mul(add(bottom, center), .25));
+        Point a = into_view(c, mul(add(top, center), .25)),
+              b = into_view(c, mul(add(bottom, center), .25));
 
         drift[i] = (b.x - a.x) / (b.y - a.y);
         // Intersect each measured column with the central sensor row.
@@ -302,22 +302,21 @@ void calibrate_sweep(Frame *f, Point *observed) {
         tilt = (Matrix){{1, slope, -slope * c->span.y * .5, 0, 1, 0, 0, 0, 1}};
     }
 
-    Matrix original = c->camera;
+    Camera original = *c;
 
     c->camera = compose(tilt, c->camera);
-    Matrix back = inverse(c->camera);
 
     for (int i = 0; i < w * h; i++) {
-        Point p = project(original, mul(add(observed[i], center), .25));
+        Point p = into_view(&original, mul(add(observed[i], center), .25));
 
-        observed[i] = sub(mul(project(back, p), 4), center);
+        observed[i] = sub(mul(out_of_view(c, p), 4), center);
     }
 }
 
 // The last camera pass resolves 20 m. Model relief from the first
 // refinement if local height variation moves features by more than a
 // sample at the edge of the sweep. Broad slopes are part of the planar fit.
-bool uneven_terrain(Image heights, double angle) {
+bool uneven_terrain(Image heights, double steepest) {
     void *mark = checkpoint();
     Image mean = image(heights.w, heights.h);
 
@@ -333,7 +332,17 @@ bool uneven_terrain(Image heights, double angle) {
 
     rewind_work(mark);
 
-    return sqrt(sum / (double)n) * tan(angle) > 20.;
+    return sqrt(sum / (double)n) * steepest > 20.;
+}
+
+// The first window can still turn a camera that was not aimed. It stays
+// above the middle of its view.
+static void known_rays(Sweep *s, const Frame *f) {
+    const Camera *c = &f->camera;
+    Point nadir = f->aimed ? c->nadir : project(inverse(c->camera), mul(c->span, .5));
+
+    s->nadir = sub(mul(nadir, 4), f->origin);
+    s->height_scale = f->parallax / 4;
 }
 
 void coarse(Frame *f, Image film, Image target, bool first) {
@@ -349,10 +358,8 @@ void coarse(Frame *f, Image film, Image target, bool first) {
         // Sparse observations leave curvature outside the measured part
         // weakly constrained even on level ground.
         s.limit_curvature = f->guided || (f->rugged && f->shadows);
-        if (f->rugged) {
-            s.nadir = sub(mul(project(inverse(c->camera), mul(c->span, .5)), 4), f->origin);
-            s.height_scale = tan(c->theta) / (2 * c->span.x);
-        }
+        if (f->rugged || f->aimed)
+            known_rays(&s, f);
 
         if (f->guided && !first) {
             for (int i = 0; i < f->controls.n; i++) {

@@ -25,7 +25,9 @@ static int convert_world(double *x, double *y, void *data) {
     return isfinite(p.x) && isfinite(p.y);
 }
 
-static bool four_corners(const Film *film, Point corners[4]) {
+// The corners of the smallest rectangle around the footprint, and next to
+// each of them the nearest corner of the footprint itself.
+static bool four_corners(const Film *film, Point corners[4], Point outline[4]) {
     GEOSContextHandle_t geo = GEOS_init_r();
     GEOSGeoJSONReader *reader = GEOSGeoJSONReader_create_r(geo);
     GEOSGeometry *shape = GEOSGeoJSONReader_readGeometry_r(geo, reader, film->coords);
@@ -39,6 +41,26 @@ static bool four_corners(const Film *film, Point corners[4]) {
 
     for (unsigned int i = 0; ok && i < 4; i++)
         ok = GEOSCoordSeq_getXY_r(geo, seq, i, &corners[i].x, &corners[i].y) != 0;
+
+    const GEOSGeometry *edge = ok ? GEOSGetExteriorRing_r(geo, poly) : NULL;
+    const GEOSCoordSequence *points = edge ? GEOSGeom_getCoordSeq_r(geo, edge) : NULL;
+    unsigned int count = 0;
+
+    ok = points && GEOSCoordSeq_getSize_r(geo, points, &count) != 0;
+
+    for (unsigned int i = 0; ok && i < 4; i++) {
+        double closest = INFINITY;
+
+        for (unsigned int j = 0; ok && j < count; j++) {
+            Point p;
+
+            ok = GEOSCoordSeq_getXY_r(geo, points, j, &p.x, &p.y) != 0;
+            if (len2(sub(p, corners[i])) < closest) {
+                closest = len2(sub(p, corners[i]));
+                outline[i] = p;
+            }
+        }
+    }
 
     if (rect)
         GEOSGeom_destroy_r(geo, rect);
@@ -118,10 +140,63 @@ void frame_axes(Frame *f) {
     f->ground = inverse(f->plane);
 }
 
-static void initial_model(Frame *f, Bounds box) {
-    Point corners[4], center = {0}, axis = {0};
+// A sweep to one side covers a wider and longer strip far from the nadir.
+// The corners of the footprint and of the film fix the plane that turns the
+// map into the view of the camera, whatever direction it faced.
+static void aim_sweep(Frame *f, const Point shape[4]) {
+    Camera *c = &f->camera;
+    double tall = cos(.7 * c->theta) / cos(c->theta);
+    double terms[8 * 8] = {0}, rhs[8], view[8];
 
-    if (!four_corners(f->film, corners))
+    for (int i = 0; i < 4; i++) {
+        Point p = level_ground(c, project(c->axis, shape[i]));
+        double side = p.x > c->span.x / 2 ? 1 : -1, edge = p.y > c->span.y / 2 ? 1 : -1;
+        Point q = pt(c->span.x / 2 * (1 + side), c->span.y / 2 * (1 + edge * tall));
+        const double x[8] = {p.x, p.y, 1, 0, 0, 0, -q.x * p.x, -q.x * p.y};
+        const double y[8] = {0, 0, 0, p.x, p.y, 1, -q.y * p.x, -q.y * p.y};
+
+        memcpy(terms + 16 * i, x, sizeof x);
+        memcpy(terms + 16 * i + 8, y, sizeof y);
+        rhs[2 * i] = q.x;
+        rhs[2 * i + 1] = q.y;
+    }
+
+    fit_linear(terms, rhs, NULL, 8, 8, 1, view);
+    memcpy(c->camera.v, view, sizeof view);
+    c->camera.v[8] = 1;
+}
+
+// Find the point below the camera and its altitude from the plane that maps
+// the ground into the view. Relief moves a point away from the nadir.
+static void locate_nadir(Frame *f) {
+    Camera *c = &f->camera;
+    const double *b = c->bounds;
+    double half = tan(c->theta), unit = 2 * half / c->span.x;
+    double tall = 2 * c->theta * (b[3] - b[1]) / (b[2] - b[0]) / (c->span.y * cos(.7 * c->theta));
+    Matrix rays = {{unit, 0, -half, 0, tall, -tall * c->span.y / 2, 0, 0, 1}};
+    Matrix view = compose(rays, c->camera);
+    const double *m = view.v;
+    // The two axes of the ground plane, seen by the camera, and its normal.
+    double x = m[3] * m[7] - m[6] * m[4], y = m[6] * m[1] - m[0] * m[7], z = m[0] * m[4] - m[3] * m[1];
+    double size = sqrt(x * x + y * y + z * z);
+    double scale = sqrt(m[0] * m[0] + m[3] * m[3] + m[6] * m[6]);
+
+    f->parallax = size / fabs(x * m[2] + y * m[5] + z * m[8]) * scale;
+    c->nadir = project(inverse(view), pt(x / z, y / z));
+    c->curve = f->aimed ? 40 * f->parallax / (2 * EARTH) : 0;
+    f->steepest = 0;
+
+    for (int side = -1; side <= 1; side += 2) {
+        double cosine = (side * half * x + z) / (hypot(half, 1) * size);
+
+        f->steepest = fmax(f->steepest, sqrt(1 - cosine * cosine) / fabs(cosine));
+    }
+}
+
+static void initial_model(Frame *f, Bounds box) {
+    Point corners[4], shape[4], center = {0}, axis = {0};
+
+    if (!four_corners(f->film, corners, shape))
         reject("invalid USGS footprint");
 
     double shortest = INFINITY, longest = 0;
@@ -166,6 +241,26 @@ static void initial_model(Frame *f, Bounds box) {
 
     c->camera = identity();
     f->panorama = c->theta > .01;
+    // KH-4 always sweeps from side to side. Later cameras also look away.
+    f->aimed = f->panorama && strcmp(f->film->dataset, "corona2") != 0;
+    c->curve = 0;
+
+    // Knowing the altitude, account for the curvature and aim again.
+    for (int pass = 0; pass < (f->aimed ? 4 : 1); pass++) {
+        if (f->aimed)
+            aim_sweep(f, shape);
+
+        locate_nadir(f);
+    }
+
+    // No camera looks that close to the horizon. Without a usable footprint
+    // start from a sweep around the nadir.
+    if (f->aimed && !(f->steepest < tan(1.4))) {
+        c->camera = identity();
+        c->curve = 0;
+        locate_nadir(f);
+    }
+
     frame_axes(f);
     f->scale = pt(40 * c->span.x / (box.right - box.left), 40 * c->span.y / (box.bottom - box.top));
 }
@@ -246,11 +341,8 @@ static void scan_areas(const Frame *f, Bounds box, Areas *areas) {
 // Map sensor edges back to the working plane. Invert the displacement
 // only after the first fit, while the camera has a single bounded grid.
 static Bounds projected_bounds(const Camera *c) {
-    const double *b = c->bounds;
-    double angle = c->theta, sign = c->flip ? -1. : 1.;
-    Matrix inv = inverse(c->camera);
     Bounds extent = {INFINITY, INFINITY, -INFINITY, -INFINITY};
-    int samples = c->grid.v ? 32 : 1;
+    int samples = c->grid.v || c->curve > 0 ? 32 : 1;
 
     for (int i = 0; i < c->n; i++)
         for (int j = 0; j < 4; j++) {
@@ -258,11 +350,7 @@ static Bounds projected_bounds(const Camera *c) {
 
             for (int k = 0; k < samples; k++) {
                 Point raw = add(start, mul(sub(end, start), (double)k / samples));
-                double a = sign * (raw.x - (b[0] + b[2]) * .5) / (b[2] - b[0]) * 2 * angle;
-                double x = c->span.x * .5 * (1 + tan(a) / tan(angle));
-                double y = c->span.y * (.5 + sign * (raw.y - (b[1] + b[3]) * .5) / (b[3] - b[1]) *
-                                                 cos(.7 * angle) / cos(a));
-                Point q = mul(project(inv, pt(x, y)), 4);
+                Point q = mul(out_of_view(c, film_view(c, raw)), 4);
 
                 if (!isfinite(q.x) || !isfinite(q.y))
                     reject("cannot locate exposure");
@@ -461,13 +549,16 @@ void locate(Frame *f, Areas *areas) {
     if (f->panorama) {
         double focal = !strcmp(f->film->dataset, "corona2") ? .61 : 1.52;
         double full_width = fmax(box.right - box.left, 2 * c->theta * focal * c->sheet[0].dots_per_m);
+        double side = atan((2 * into_view(c, c->nadir).x / c->span.x - 1) * tan(c->theta));
+
+        log_line("%s sweep centred %.1f degrees from the nadir", f->film->id, fabs(side) * 180 / M_PI);
 
         find_strip(f, box, full_width);
         double ratio = (box.right - box.left) / full_width;
 
         // A sweep shorter than the focal length gives little leverage on
         // camera tilt. Use denser controls throughout its refinement.
-        f->narrow = 2 * c->theta * ratio < 1;
+        f->narrow = 2 * atan(f->steepest) * ratio < 1;
         f->scale.x *= ratio;
 
         for (int i = 0; i < areas->n; i++)

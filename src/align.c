@@ -258,7 +258,7 @@ static Frame *fit_all(Frame *f, int *count, double *weights) {
     if (f->panorama && !f->narrow) {
         Image heights = elevation(f, PATCH);
 
-        f->rugged = uneven_terrain(heights, f->camera.theta);
+        f->rugged = uneven_terrain(heights, f->steepest);
         discard(heights.p);
     }
 

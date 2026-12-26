@@ -34,7 +34,9 @@ typedef struct {
     int w, h;
     Point origin, anchor;
     Bounds core, extent;
-    bool panorama, guided, narrow, blind, partial;
+    double parallax; // One over the altitude of the camera, in the units of the span.
+    double steepest; // The largest shift of a point on the ground per metre of height.
+    bool panorama, aimed, guided, narrow, blind, partial;
     Image reference, detail, road_evidence;
     struct FilmWindow **windows;
     Image *sheets;
@@ -283,7 +285,7 @@ bool *training_mask(const Costs *c);
 void smooth_coverage(Image source, Image dest, double sigma);
 
 void calibrate_sweep(Frame *f, Point *observed);
-bool uneven_terrain(Image heights, double angle);
+bool uneven_terrain(Image heights, double steepest);
 void coarse(Frame *f, Image film, Image target, bool first);
 void relief(Frame *f, Matches matches, float *scores, Point *motion);
 void fit_parallax(const Frame *f, Grid terrain, Matches matches, const float *scores, Point *motion);

@@ -209,7 +209,7 @@ Test(registration, dark_or_loose_sheets_do_not_change_the_gate) {
     GDALDestroyDriverManager();
 }
 
-enum StripImage { EMPTY, TEXTURE, GAP_IN_CENTER };
+enum StripImage { EMPTY, TEXTURE, GAP_IN_CENTER, SIDE_VIEW };
 
 static void sweep(void *arg) {
     enum StripImage pattern = *(const enum StripImage *)arg;
@@ -217,8 +217,20 @@ static void sweep(void *arg) {
     enum { W = 196, H = 48, M = 378, PAD = 24 };
 
     Image film = image(W, H), map = image(M + 2 * PAD, H + 2 * PAD);
-    Camera c = {.theta = .607, .span = {M * 4, H * 4}};
+    Camera c = {.theta = .607, .span = {M * 4, H * 4}, .camera = identity()};
     Bounds box = {0, 0, W * 16, H * 16};
+    double side = pattern == SIDE_VIEW ? .4 : 0, half = tan(c.theta);
+
+    // Turn the plane of the map until it faces the middle of the sweep.
+    if (side > 0) {
+        double left = tan(side - c.theta), right = tan(side + c.theta), x = c.span.x / 2;
+        Matrix ground = {{(right - left) / c.span.x, 0, left, 0, 1, -c.span.y / 2, 0, 0, 1}};
+        Matrix turn = {{cos(side), 0, -sin(side), 0, 1, 0, sin(side), 0, cos(side)}};
+        Matrix view = {{x / half, 0, x, 0, 1, c.span.y / 2, 0, 0, 1}};
+
+        c.camera = compose(view, compose(turn, ground));
+        c.curve = 1e-12;
+    }
 
     if (pattern) {
         unsigned seed = 36;
@@ -238,7 +250,9 @@ static void sweep(void *arg) {
                 double a = ((i + .5) / W - .5) * 2 * c.theta;
                 double x = (.5 - .5 * tan(a) / tan(c.theta)) * M;
                 double y = H * .5 - (j + .5 - H * .5) * cos(.7 * c.theta) / cos(a);
-                *at(film, i, j) = linear(map, x + PAD - .5, y + PAD - .5);
+                Point p = mul(out_of_view(&c, pt(x * 4, y * 4)), .25);
+
+                *at(film, i, j) = linear(map, p.x + PAD - .5, p.y + PAD - .5);
             }
     }
 
@@ -259,8 +273,20 @@ static void sweep(void *arg) {
     if (pattern == GAP_IN_CENTER)
         cr_assert_gt(fabs(frame.anchor.x - M * 8.), M);
 
+    Point left = out_of_view(&c, pt(0, H * 2)), right = out_of_view(&c, pt(M * 4, H * 2));
+
+    cr_assert_float_eq((right.x - left.x) / (M * 4), 1., .04);
+    if (pattern == SIDE_VIEW)
+        return;
+
     cr_assert_float_eq(c.camera.v[0], 1., .04);
     cr_assert_float_eq(c.camera.v[4], 1., .05);
+}
+
+Test(registration, places_a_sweep_that_looks_to_one_side) {
+    enum StripImage texture = SIDE_VIEW;
+
+    cr_assert(attempt(sweep, &texture), "%s", failure_reason());
 }
 
 Test(registration, overview_sizing_preserves_the_entire_negative) {

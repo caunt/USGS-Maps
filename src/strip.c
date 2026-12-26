@@ -167,17 +167,44 @@ static int strongest(const void *a, const void *b) {
 
 typedef struct {
     double center, radius, vertical, dx, dy;
-} Footprint;
+} View;
+
+// Where the catalogue puts a point of the sweep on the working plane, and
+// the size of its surroundings relative to a sweep around the nadir. Film
+// that lies the other way round shows the opposite side of the sweep.
+typedef struct {
+    double x;
+    Point size;
+} Spot;
+
+static Spot catalogue_spot(const Camera *c, double angle, bool turned) {
+    Point view = pt(c->span.x * (.5 + .5 * tan(angle) / tan(c->theta)), c->span.y * .5);
+
+    if (turned)
+        view.x = c->span.x - view.x;
+
+    // Without a direction the working plane is the view itself.
+    if (!(c->curve > 0))
+        return (Spot){view.x * 4, pt(1, 1)}
+
+        ;
+
+    Point p = out_of_view(c, view), right = out_of_view(c, add(view, pt(1, 0))),
+          down = out_of_view(c, add(view, pt(0, 1)));
+
+    return (Spot){p.x * 4, pt(right.x - p.x, down.y - p.y)};
+}
 
 static int search_section(Matcher *global, Image ref, Image src, int x, int half, Vote *selected,
-                          Footprint view) {
+                          const View views[2]) {
     Vote peaks[180];
     int found = 0;
 
     for (int sign = 1; sign >= -1; sign -= 2) {
         Matcher *m = global;
         int left = 0, right = ref.w;
-        double center = sign > 0 ? view.center : ref.w - view.center;
+        View view = views[sign < 0];
+        double center = view.center;
 
         if (!global) {
             double extent = view.radius + half * view.dx;
@@ -350,17 +377,24 @@ static void fit_section(int i, void *data) {
     double angle =
         ((xs[i] + .5) * DOWNSAMPLE * factor - (box.right - box.left) * .5) / width * 2 * theta;
     double cosine = cos(angle);
+    View views[2];
+
     // Differentiate the cylindrical projection at this film column.
     // A partial strip can start anywhere in the missing film width.
-    Footprint view = {
-        .center = target.w * .5 + .5 * tan(angle) / tan(theta) * xspan / DOWNSAMPLE,
-        .vertical = pad.y / DOWNSAMPLE,
-        .dx = xspan * factor / width * theta / tan(theta) / (cosine * cosine),
-        .dy = yspan * factor / height * cos(.7 * theta) / cosine,
-        .radius = (2 * pad.x + (1. - (box.right - box.left) / width) * theta / sin(2 * theta) * xspan) /
-                  DOWNSAMPLE};
+    for (int turned = 0; turned < 2; turned++) {
+        Spot spot = catalogue_spot(c, angle, turned);
 
-    sizes[i] += search_section(matcher, target, film, xs[i], half, votes[i] + sizes[i], view);
+        views[turned] =
+            (View){.center = target.w * .5 + (spot.x - .5 * xspan) / DOWNSAMPLE,
+                   .vertical = pad.y / DOWNSAMPLE,
+                   .dx = xspan * factor / width * theta / tan(theta) / (cosine * cosine) * spot.size.x,
+                   .dy = yspan * factor / height * cos(.7 * theta) / cosine * spot.size.y,
+                   .radius = (2 * pad.x +
+                              (1. - (box.right - box.left) / width) * theta / sin(2 * theta) * xspan) /
+                             DOWNSAMPLE};
+    }
+
+    sizes[i] += search_section(matcher, target, film, xs[i], half, votes[i] + sizes[i], views);
 
     if (matcher)
         close_matcher(matcher);
@@ -383,13 +417,15 @@ static int fit_strip(Frame *f, Bounds box, double width, int factor, Image film,
 
     for (int phase = 0; phase < 5; phase++) {
         double left = (box.right - width) + (box.left - (box.right - width)) * phase * .25;
-        double angle[SECTIONS], across[SECTIONS];
+        double angle[SECTIONS];
+        Spot spots[2][SECTIONS];
 
         for (int i = 0; i < SECTIONS; i++) {
             double raw = box.left + (xs[i] + .5) * DOWNSAMPLE * factor - .5;
 
             angle[i] = ((raw - left) / width - .5) * (2 * theta);
-            across[i] = (.5 + .5 * tan(angle[i]) / tan(theta)) * xspan / DOWNSAMPLE;
+            spots[0][i] = catalogue_spot(c, angle[i], false);
+            spots[1][i] = catalogue_spot(c, angle[i], true);
         }
 
         for (int i = 0; i < SECTIONS; i++)
@@ -397,18 +433,21 @@ static int fit_strip(Frame *f, Bounds box, double width, int factor, Image film,
                 for (int a = 0; a < sizes[i]; a++)
                     for (int b = 0; b < sizes[j]; b++) {
                         Vote u = votes[i][a], v = votes[j][b];
-                        if (u.sign != v.sign || across[i] == across[j])
+                        const Spot *across = spots[u.sign < 0];
+
+                        if (u.sign != v.sign || across[i].x == across[j].x)
                             continue;
 
-                        Point slope = mul(sub(v.p, u.p), 1 / (across[j] - across[i]));
-                        if (slope.x * u.sign <= .7 || slope.x * u.sign >= 1.35 || fabs(slope.y) > .3)
+                        Point slope = mul(sub(v.p, u.p), DOWNSAMPLE / (across[j].x - across[i].x));
+                        if (slope.x <= .7 || slope.x >= 1.35 || fabs(slope.y) > .3)
                             continue;
 
                         int picks[SECTIONS];
                         double score = 0;
 
                         for (int t = 0; t < SECTIONS; t++) {
-                            Point expected = add(u.p, mul(slope, across[t] - across[i]));
+                            double step = (across[t].x - across[i].x) / DOWNSAMPLE;
+                            Point expected = add(u.p, mul(slope, step));
                             double strength = 0;
                             picks[t] = -1;
 
@@ -449,7 +488,7 @@ static int fit_strip(Frame *f, Bounds box, double width, int factor, Image film,
                         // the catalogue axes. As more sections agree, the
                         // observations outweigh the footprint.
                         if (guided) {
-                            double dx = (fabs(slope.x) - 1.) * xspan / fmax(1., 2 * pad.x);
+                            double dx = (slope.x - 1.) * xspan / fmax(1., 2 * pad.x);
                             double dy = slope.y * xspan / fmax(1., 2 * pad.y);
                             score /= 1. + (dx * dx + dy * dy) / support;
                             if (score <= best)
@@ -465,8 +504,7 @@ static int fit_strip(Frame *f, Bounds box, double width, int factor, Image film,
                         for (int t = 0; t < SECTIONS; t++)
                             if (picks[t] >= 0) {
                                 Vote win = votes[t][picks[t]];
-                                double nominal = across[t] * DOWNSAMPLE;
-                                design[n * 2] = sign < 0 ? xspan - nominal : nominal;
+                                design[n * 2] = across[t].x;
                                 design[n * 2 + 1] = 1;
                                 Point actual = sub(mul(add(win.p, pt(.5, .5)), DOWNSAMPLE), pad);
                                 if (win.score > peak) {
@@ -476,8 +514,8 @@ static int fit_strip(Frame *f, Bounds box, double width, int factor, Image film,
 
                                 right[n * 2] = actual.x;
                                 right[n * 2 + 1] = actual.y;
-                                ratios[n] =
-                                    win.sy * height * cos(angle[t]) / (factor * yspan * cos(.7 * theta));
+                                ratios[n] = win.sy * height * cos(angle[t]) /
+                                            (factor * yspan * cos(.7 * theta) * across[t].size.y);
                                 n++;
                             }
                     }
@@ -496,7 +534,8 @@ static int fit_strip(Frame *f, Bounds box, double width, int factor, Image film,
 
     Matrix base = {{fit[0], 0, fit[2] / 4, fit[1], ratio, (fit[3] - ratio * yspan / 2) / 4, 0, 0, 1}};
 
-    c->camera = inverse(base);
+    c->camera = compose(c->camera, inverse(base));
+    c->nadir = project(base, c->nadir);
     c->bounds[0] = start;
     c->bounds[2] = start + width;
     c->flip = sign < 0;
@@ -507,6 +546,7 @@ static int fit_strip(Frame *f, Bounds box, double width, int factor, Image film,
 int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Image target, Point pad) {
     int sizes[SECTIONS] = {0};
     Vote votes[SECTIONS][2 * OPTIONS];
+    Camera catalogue = f->camera;
     int n = fit_strip(f, box, width, factor, film, target, pad, false, sizes, votes);
 
     // Matches found under a footprint prior still need overlap support
@@ -516,6 +556,7 @@ int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Imag
         if (!n)
             memset(sizes, 0, sizeof sizes);
 
+        f->camera = catalogue;
         n = fit_strip(f, box, width, factor, film, target, pad, true, sizes, votes);
     }
 

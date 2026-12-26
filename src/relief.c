@@ -252,7 +252,7 @@ void fit_parallax(const Frame *f, Grid z, Matches matches, const float *scores, 
     // across one window spans only that fraction of the full sweep.
     // Use these physical scales as a prior when the land is nearly flat
     // or all the measurable relief lies at one end of the window.
-    double ray = tan(f->camera.theta), change = ray * f->w / (4. * f->camera.span.x);
+    double ray = f->steepest, change = f->w * f->parallax / 8.;
     double tilt = 1. / (ray * ray), bend = 1. / (change * change);
     Surface s = {.terms = temporary((size_t)matches.n, sizeof(Match)),
                  .count = matches.n,

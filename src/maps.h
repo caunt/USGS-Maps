@@ -52,7 +52,8 @@ static inline double sheet_weight(const Sheet *s, double x) {
 typedef struct {
     Matrix axis, camera;
     double bounds[4], theta;
-    Point span;
+    Point span, nadir; // The nadir is on the map, below the camera.
+    double curve;      // How fast the earth falls away from the map around the nadir.
     bool flip;
     Grid base, grid;
     int n;
@@ -202,6 +203,10 @@ Point lonlat(Point world);
 Point negative(const Camera *c, Point world);
 Point scan_point(const Camera *c, Point xy);
 Point camera_point(const Camera *c, Point xy);
+Point level_ground(const Camera *c, Point map);
+Point film_view(const Camera *c, Point film);
+Point into_view(const Camera *c, Point map);
+Point out_of_view(const Camera *c, Point view);
 void camera_row(const Camera *c, Point start, double step, int n, Point *out);
 void smooth_points(Point *out, const double *samples, const intptr_t *ids, const double *dist, size_t n,
                    int k, double radius);

@@ -39,6 +39,39 @@ Point camera_point(const Camera *c, Point p) {
     return add(p, sample_grid(&c->base, p));
 }
 
+Point film_view(const Camera *c, Point film) {
+    const double *b = c->bounds;
+    double sign = c->flip ? -1. : 1.;
+    double a = sign * (film.x - (b[0] + b[2]) * .5) / (b[2] - b[0]) * 2 * c->theta;
+    double y = sign * (film.y - (b[1] + b[3]) * .5) / (b[3] - b[1]);
+
+    return pt(c->span.x * .5 * (1 + tan(a) / tan(c->theta)),
+              c->span.y * (.5 + y * cos(.7 * c->theta) / cos(a)));
+}
+
+// A long sweep looks at a round earth. Project a point of the map from the
+// camera onto the level plane that touches the ground at the nadir.
+Point level_ground(const Camera *c, Point p) {
+    Point d = sub(p, c->nadir);
+
+    return add(c->nadir, mul(d, 1 / (1 + c->curve * len2(d))));
+}
+
+Point into_view(const Camera *c, Point p) {
+    return project(c->camera, c->curve > 0 ? level_ground(c, p) : p);
+}
+
+Point out_of_view(const Camera *c, Point view) {
+    Point p = project(inverse(c->camera), view);
+
+    if (!(c->curve > 0))
+        return p;
+
+    Point d = sub(p, c->nadir);
+
+    return add(c->nadir, mul(d, 2 / (1 + sqrt(fmax(0, 1 - 4 * c->curve * len2(d))))));
+}
+
 void camera_row(const Camera *c, Point start, double step, int n, Point *out) {
     const double *box = c->bounds;
     double tangent = tan(c->theta), ratio = cos(c->theta * .7), sign = c->flip ? -1 : 1;
@@ -46,7 +79,7 @@ void camera_row(const Camera *c, Point start, double step, int n, Point *out) {
 
     for (int i = 0; i < n; i++) {
         Point p = camera_point(c, pt(start.x + i * step, start.y));
-        Point t = project(c->camera, mul(add(p, pt(.5, .5)), .25));
+        Point t = into_view(c, mul(add(p, pt(.5, .5)), .25));
         double a = atan((t.x / c->span.x * 2. - 1.) * tangent);
 
         out[i] = pt(cx + sign * a / (2 * c->theta) * (box[2] - box[0]),
