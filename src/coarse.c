@@ -219,6 +219,20 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
     return pairs;
 }
 
+typedef struct {
+    Sweep sweep;
+    Image map, film;
+    int step;
+    bool initial;
+    Matches ties;
+} Search;
+
+static void search(void *arg) {
+    Search *r = arg;
+
+    r->ties = follow_strip(&r->sweep, r->map, r->film, r->step, r->initial);
+}
+
 void calibrate_sweep(Frame *f, Point *observed) {
     Camera *c = &f->camera;
     int w = c->grid.w, h = c->grid.h;
@@ -346,9 +360,17 @@ void coarse(Frame *f, Image film, Image target, bool first) {
 
             ties = follow_strip(&s, a, b, step, step == 16);
             // If most patches disagreed, recenter at the fitted camera pose
-            // before reducing the search radius.
-            if (step == 16 && 2 * ties.n < s.candidates)
-                ties = follow_strip(&s, a, b, step, false);
+            // before reducing the search radius. Where little ground is
+            // visible the wider search can lose the pose. Keep the first one
+            // unless more patches agree.
+            if (step == 16 && 2 * ties.n < s.candidates) {
+                Search wide = {s, a, b, step, false, {0}};
+
+                if (survive(search, &wide) && wide.ties.n > ties.n) {
+                    s = wide.sweep;
+                    ties = wide.ties;
+                }
+            }
 
             if (step > 2)
                 rewind_work(band);
