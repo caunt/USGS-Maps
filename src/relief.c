@@ -127,6 +127,26 @@ static double spline_value(const double *s, double x, double y, Point *grad) {
     return val;
 }
 
+// Read a score surface between its shifts: the inner half at half the step.
+void halve_shifts(const float *scores, float *out) {
+    double values[BINS];
+
+    for (int i = 0; i < BINS; i++)
+        values[i] = scores[i];
+
+    for (int i = 0; i < SIDE; i++)
+        spline_line(values + i, SIDE);
+
+    for (int i = 0; i < SIDE; i++)
+        spline_line(values + i * SIDE, 1);
+
+    for (int i = 0; i < BINS; i++) {
+        Point gradient;
+
+        out[i] = (float)spline_value(values, 5 + .5 * (i % SIDE), 5 + .5 * (i / SIDE), &gradient);
+    }
+}
+
 typedef struct {
     Match *terms;
     int count;

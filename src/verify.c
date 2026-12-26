@@ -351,7 +351,12 @@ static void measure_window(void *arg) {
     if (reload)
         w->part->reference = esri(w->part, 1.);
 
+    if (resolves_contours(w->part))
+        w->part->detail = esri(w->part, .5);
+
     image_checks(w->part, w->controls, w->groups, w->context);
+    discard(w->part->detail.p);
+    w->part->detail = (Image){0};
 
     if (reload) {
         discard(w->part->reference.p);
@@ -370,6 +375,7 @@ static void sample_frame(int i, void *arg) {
         return;
 
     snprintf(w->failure, sizeof w->failure, "%s", failure_reason());
+    w->part->detail = (Image){0};
     if (reload)
         w->part->reference.p = NULL;
 

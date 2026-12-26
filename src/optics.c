@@ -275,6 +275,59 @@ Point displacement(const Frame *f, Point p, Point q) {
                1. / cosh(project(f->ground, p).y / EARTH));
 }
 
+static Costs score_buffer(Costs c) {
+    c.values = temporary(area(c.w, c.h) * BINS, sizeof(float));
+
+    return c;
+}
+
+// Add the votes of 10 m pixels to those of 5 m pixels, on the finer grid.
+// Fine contours are precise, and wide shapes outweigh their false matches.
+static Costs add_evidence(Costs fine, Costs wide) {
+    Costs sum = score_buffer(fine);
+
+    for (size_t i = 0; i < area(fine.w, fine.h); i++) {
+        if (fine.origins[i].x < 0)
+            continue;
+
+        float near[BINS];
+
+        halve_shifts(wide.values + i * BINS, near);
+
+        for (size_t j = 0; j < BINS; j++)
+            sum.values[i * BINS + j] = fine.values[i * BINS + j] + .5f * near[j];
+    }
+
+    return sum;
+}
+
+// The 10 m pixels decide which blocks match. Where both sizes together have
+// a clear peak as well, it tells the position more precisely.
+static void refine_matches(const bool *use, const float *reliable, Costs c, Shift *moves) {
+    void *mark = checkpoint();
+    const Shift *broad = estimate(&c, use, 12, reliable, true, -1, NULL);
+    const Shift *left = estimate(&c, use, 3.4, NULL, true, 0, NULL),
+                *right = estimate(&c, use, 3.4, NULL, true, 1, NULL);
+
+    for (size_t i = 0; i < area(c.w, c.h); i++) {
+        if (!use[i] || !moves[i].ok || !broad[i].ok)
+            continue;
+
+        Point d = broad[i].d;
+        double distance = length(sub(left[i].d, right[i].d));
+
+        if (distance <= .35) {
+            Point fine = mul(add(left[i].d, right[i].d), .5);
+
+            d = add(d, mul(sub(fine, d), 1. / (1 + pow(distance / .25, 2))));
+        }
+
+        moves[i].d = mul(d, .5);
+    }
+
+    rewind_work(mark);
+}
+
 static Shift *resolve(const Frame *f, const bool *use, int count, const float *quality,
                       const float *reliable, Costs c, const Costs *sharp, bool powered) {
     void *mark = checkpoint();
@@ -329,7 +382,7 @@ static Shift *resolve(const Frame *f, const bool *use, int count, const float *q
 }
 
 static void evaluate(const Frame *f, const bool *eligible, const float *quality, Costs c,
-                     const Costs *sharp, Evidence *out, Matches streets[2]) {
+                     const Costs *sharp, const Costs *fine, Evidence *out, Matches streets[2]) {
     size_t n = area(c.w, c.h);
     bool *use = temporary(n, sizeof(bool));
     int count = 0;
@@ -356,6 +409,15 @@ static void evaluate(const Frame *f, const bool *eligible, const float *quality,
 
     for (int pass = 0; pass < 2; pass++)
         moves[pass] = resolve(f, use, count, quality, reliable, c, sharp, out != NULL);
+
+    if (fine) {
+        Costs sum = add_evidence(*fine, c);
+
+        for (int pass = 0; pass < 2; pass++)
+            refine_matches(use, reliable, sum, moves[pass]);
+
+        discard(sum.values);
+    }
 
     discard(reliable);
 
@@ -401,14 +463,68 @@ static void evaluate(const Frame *f, const bool *eligible, const float *quality,
     discard(moves[1]);
 }
 
-static Costs score_buffer(Costs c) {
-    c.values = temporary(area(c.w, c.h) * BINS, sizeof(float));
-
-    return c;
-}
-
 static float vote(float value) {
     return value * sqrtf(fabsf(value));
+}
+
+// Each earlier step matched at a single pixel size. Fine contours can still
+// show a drift that wide pixels miss, and wide shapes can outweigh a false
+// match of fine ones. Add up both on the training blocks, around each place
+// in two halves that share no block. Half their difference is the noise of
+// their mean, and only the motion above it moves the camera.
+void settle_drift(Frame *f, Point *delta) {
+    if (!f->detail.p)
+        return;
+
+    void *mark = checkpoint();
+    Image reference = f->reference.p ? f->reference : esri(f, 1.);
+    Image wide = render(f, 1, false), photo = render(f, .5, false), softness;
+    Image target = optical_resolution(wide, reference, 1, &softness);
+    DetailScores detail;
+    Costs base = measure(target, wide, 10, false, &detail), joint = joint_scores(base, detail);
+
+    match_contrast(photo, f->detail, 2 * PATCH);
+    Costs c = correlate(f->detail, photo, 5, PRECISE, false, 10);
+    bool *use = training_mask(&c);
+
+    for (size_t i = 0; i < area(c.w, c.h) * BINS; i++) {
+        c.values[i] = vote(c.values[i]);
+        joint.values[i] = vote(joint.values[i]);
+    }
+
+    c = add_evidence(c, joint);
+
+    Shift *half[2];
+
+    for (int side = 0; side < 2; side++)
+        half[side] = estimate(&c, use, 8., NULL, true, side, NULL);
+
+    Matches drift = {0};
+
+    for (int y = 0; y < c.h; y++)
+        for (int x = 0; x < c.w; x++) {
+            int i = y * c.w + x;
+            Shift a = half[0][i], b = half[1][i];
+            double noise = len2(sub(a.d, b.d)), power = len2(add(a.d, b.d));
+
+            // A flat or empty score has no position. Neither has a peak far
+            // beyond any drift that the earlier steps could have left.
+            if (!use[i] || a.peak <= 0 || b.peak <= 0 || power > SIDE * SIDE / 4.)
+                continue;
+
+            add_match(&drift, pt((x + .5) * PATCH - .5, (y + .5) * PATCH - .5),
+                      mul(add(a.d, b.d), .25 * fmax(0., 1. - noise / fmax(1e-12, power))));
+        }
+
+    if (drift.n >= NEAREST_CONTROLS) {
+        const Grid *g = &f->camera.grid;
+        Point *motion = smooth_motion(&drift, g, 85.);
+
+        for (int i = 0; i < g->w * g->h; i++)
+            delta[i] = mul(motion[i], 10.);
+    }
+
+    rewind_work(mark);
 }
 
 Evidence new_evidence(size_t capacity) {
@@ -479,9 +595,20 @@ void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matc
     Costs joint = joint_scores(base, detail);
 
     balance(base, strength, true);
-    evaluate(f, eligible, quality, base, NULL, NULL, streets);
+    evaluate(f, eligible, quality, base, NULL, NULL, NULL, streets);
     discard(base.values);
-    Costs wide = rescore(joint, target, film, BROAD);
+    Costs wide = rescore(joint, target, film, BROAD), detail_votes = {0};
+
+    if (f->detail.p) {
+        Image photo = render(f, .5, false);
+
+        match_contrast(photo, f->detail, 2 * PATCH);
+        detail_votes = correlate(f->detail, photo, 5, PRECISE, true, 10);
+        discard(photo.p);
+
+        for (size_t i = 0; i < blocks * BINS; i++)
+            detail_votes.values[i] = vote(detail_votes.values[i]);
+    }
 
     for (int section = 0; section < 3; section++) {
         Costs votes = score_buffer(joint), sharp = score_buffer(joint);
@@ -520,7 +647,8 @@ void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matc
             }
         }
 
-        evaluate(f, eligible, quality, votes, &sharp, groups + section, NULL);
+        evaluate(f, eligible, quality, votes, &sharp, detail_votes.values ? &detail_votes : NULL,
+                 groups + section, NULL);
         discard(votes.values);
         discard(sharp.values);
     }
@@ -530,6 +658,7 @@ void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matc
     discard(detail.symmetric);
     free_costs(&joint);
     free_costs(&wide);
+    free_costs(&detail_votes);
     discard(strength.p);
     discard(soft.p);
     discard(film.p);

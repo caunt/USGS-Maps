@@ -242,6 +242,29 @@ Test(accuracy, an_area_shift_needs_the_agreement_of_its_blocks) {
     cr_assert_float_eq(shift.y, 0, .01);
 }
 
+// Both pixel sizes add up their scores on the finer grid of shifts.
+Test(accuracy, a_peak_keeps_its_place_on_the_finer_grid) {
+    float wide[BINS], fine[BINS];
+    int best = 0;
+
+    for (int i = 0; i < BINS; i++) {
+        double x = i % SIDE - 11.5, y = i / SIDE - 8.;
+
+        wide[i] = (float)exp(-.1 * (x * x + y * y));
+    }
+
+    halve_shifts(wide, fine);
+
+    for (int i = 0; i < BINS; i++)
+        if (fine[i] > fine[best])
+            best = i;
+
+    // 1.5 and -2 pixels of 10 m are 3 and -4 pixels of 5 m.
+    cr_assert_eq(best % SIDE - SIDE / 2, 3);
+    cr_assert_eq(best / SIDE - SIDE / 2, -4);
+    cr_assert_float_eq(fine[best], 1, .01);
+}
+
 Test(accuracy, coarse_focus_ignores_verification_blocks) {
     Image target = image(12 * PATCH, 12 * PATCH), film = image(target.w, target.h);
     unsigned state = 6;

@@ -201,6 +201,9 @@ void refine(Frame *frame, Point *streets);
 void refine_exposure(Frame *frame, Point *delta);
 void guided_exposure(Frame *frame, Point *delta);
 void refine_skew(Frame *frame, Point *delta);
+void settle_drift(Frame *frame, Point *delta);
+bool resolves_contours(const Frame *frame);
+void halve_shifts(const float *scores, float *out);
 Point edge_trend(const Matches *samples, const Tree *tree, Point p, Point motion, double radius);
 void refine_roads(Frame *frame, Point *delta);
 void refine_ridges(Frame *frame, Point *delta);
@@ -232,6 +235,7 @@ RoadData *roads(const Frame *frame);
 Point *road_motion(Frame *frame, RoadData *roads, bool fine);
 void final_exposure(Frame *frame, Point *delta);
 void constrain_lines(Frame *frame, RoadData *roads, const Point *prior);
+void keep_roads(Frame *frame, RoadData *roads, Point *drift);
 void place_lines(const Frame *frame, RoadData *roads);
 void road_scores(RoadTest *test, Scores *s);
 

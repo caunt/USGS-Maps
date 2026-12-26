@@ -262,7 +262,7 @@ int training_step(const Frame *f) {
 
 // Pixels below 5 m resolve the contours on the 5 m grid. A frame also needs
 // a camera fitted to the terrain, for the places without any contour.
-static bool resolves_contours(const Frame *f) {
+bool resolves_contours(const Frame *f) {
     return (f->panorama || terrain_fitted(f)) && fmax(f->scale.x, f->scale.y) < 5;
 }
 

@@ -520,3 +520,63 @@ void constrain_lines(Frame *f, RoadData *data, const Point *prior) {
     update_grid(g, delta);
     rewind_work(mark);
 }
+
+// Shadows and seasons can shift an image match over a whole region. Try
+// no part of a drift up to all of it, and keep the part that puts the
+// training roads of the film closest to the same roads on the map. The
+// image alone decides only where no road is near.
+void keep_roads(Frame *f, RoadData *data, Point *drift) {
+    enum { PARTS = 5 };
+
+    void *mark = checkpoint();
+    const Grid *g = &f->camera.grid;
+    double spacing = g->gap * 3, sigma = 150. / spacing;
+    int w = (g->w + 2) / 3 + 1, h = (g->h + 2) / 3 + 1;
+    Readings r = native_profiles(f, data, true);
+    Line *lines = temporary((size_t)r.measured, sizeof(Line));
+    Point *centers = temporary((size_t)r.measured, sizeof(Point));
+    Image part = image(w, h), best = image(w, h), score = image(w, h);
+    Grid field = *g;
+
+    measure_lines(r, lines, centers, f->origin, spacing);
+    field.v = drift;
+
+    for (int t = 0; t < PARTS; t++) {
+        double share = (double)t / (PARTS - 1);
+
+        memset(score.p, 0, count_pixels(score) * sizeof(float));
+
+        for (int i = 0; i < r.measured; i++) {
+            const Line *l = lines + i;
+            int x = (int)lrint(centers[i].x), y = (int)lrint(centers[i].y);
+
+            if (x < 0 || y < 0 || x >= w || y >= h)
+                continue;
+
+            Point move = sample_grid(&field, add(f->origin, mul(centers[i], spacing)));
+            double z = clamp(20 * share * dot2(l->normal, move) + LANE / 2, 0, LANE - 2);
+            int k = (int)z;
+
+            *at(score, x, y) +=
+                (float)(l->weight * (l->score[k] + (z - k) * (l->score[k + 1] - l->score[k])));
+        }
+
+        gaussian(score, score, sigma, 0, true);
+
+        for (size_t i = 0; i < count_pixels(score); i++) {
+            double value = score.p[i] * 2 * M_PI * sigma * sigma + 1e-3 * share;
+
+            if (t && value < best.p[i])
+                continue;
+
+            best.p[i] = (float)value;
+            part.p[i] = (float)share;
+        }
+    }
+
+    for (int y = 0; y < g->h; y++)
+        for (int x = 0; x < g->w; x++)
+            drift[y * g->w + x] = mul(drift[y * g->w + x], linear(part, x / 3., y / 3.));
+
+    rewind_work(mark);
+}

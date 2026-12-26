@@ -603,6 +603,14 @@ static void solve(void *arg) {
         }
     }
 
+    if (parts[0].detail.p) {
+        Point *drift = adjustment(&f, parts, count, weights, NULL, settle_drift);
+
+        keep_roads(&f, lines, drift);
+        update_grid(&f.camera.grid, drift);
+        discard(drift);
+    }
+
     discard(weights);
 
     for (int i = 0; i < count; i++) {
