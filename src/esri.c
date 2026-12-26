@@ -22,12 +22,12 @@ typedef struct {
     uint64_t tick;
 } Bucket;
 
-static Bucket cache[BUCKETS];
+static Bucket memory_cache[BUCKETS];
 static pthread_once_t initialized = PTHREAD_ONCE_INIT;
 
-static void init_cache(void) {
+static void init_memory_cache(void) {
     for (int i = 0; i < BUCKETS; i++)
-        pthread_mutex_init(&cache[i].lock, NULL);
+        pthread_mutex_init(&memory_cache[i].lock, NULL);
 }
 
 static pthread_mutex_t sentinel = PTHREAD_MUTEX_INITIALIZER;
@@ -132,7 +132,7 @@ struct Client {
     Client *next;
     CURL *curl;
     Bytes bytes;
-    TileStore store;
+    TileCache disk_cache;
 };
 
 static Client *idle;
@@ -149,7 +149,7 @@ static Client *take_client(void) {
         c = allocate(1, sizeof *c);
         c->curl = curl;
         c->bytes.data = allocate(MAX_BYTES, 1);
-        open_tiles(&c->store, "data/tiles.sqlite");
+        open_tile_cache(&c->disk_cache, "data/tiles.sqlite");
         curl_easy_setopt(curl, CURLOPT_TIMEOUT, 22L);
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 7L);
         curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
@@ -172,14 +172,14 @@ static void return_client(Client *c) {
 
 // A missing tile is different from a timeout or an invalid response.
 // Both sources use the same Web Mercator grid and row/column order. Only
-// store an image under the source, zoom and position it was requested from.
+// cache an image under the source, zoom and position it was requested from.
 static long fetch(Client *c, TileSource source, int z, int x, int y, unsigned char *gray) {
     CURL *curl = c->curl;
     Bytes *data = &c->bytes;
     int64_t key = tile_key(source, z, x, y);
     char url[192];
 
-    data->used = load_tile(&c->store, key, data->data, MAX_BYTES);
+    data->used = read_cached_tile(&c->disk_cache, key, data->data, MAX_BYTES);
     if (decode(data, gray))
         return 200;
 
@@ -204,7 +204,7 @@ static long fetch(Client *c, TileSource source, int z, int x, int y, unsigned ch
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
         if (answer == CURLE_OK && status == 200 && decode(data, gray)) {
             if (data->intact)
-                save_tile(&c->store, key, data->data, data->used);
+                cache_tile(&c->disk_cache, key, data->data, data->used);
 
             return status;
         }
@@ -253,11 +253,11 @@ void tile_quadrant(const unsigned char *parent, int x, int y, unsigned char *out
 static bool tile(Client *c, int z, int x, int y, unsigned char *dst, int pitch) {
     uint64_t key = ((uint64_t)z << 40) | ((uint64_t)x << 20) | (uint64_t)y;
     uint64_t h = key * UINT64_C(11400714819323198485);
-    Bucket *group = &cache[(h ^ (h >> 19) ^ (h >> 35)) % BUCKETS];
+    Bucket *group = &memory_cache[(h ^ (h >> 19) ^ (h >> 35)) % BUCKETS];
     Tile *bucket = group->entries;
 
     // Workers needing the same tile share one fetch. Other buckets proceed.
-    pthread_once(&initialized, init_cache);
+    pthread_once(&initialized, init_memory_cache);
     pthread_mutex_lock(&group->lock);
 
     for (int k = 0; k < WAYS; k++) {
@@ -317,11 +317,11 @@ static bool tile(Client *c, int z, int x, int y, unsigned char *dst, int pitch) 
     return true;
 }
 
-void clear_tiles(void) {
+void release_tile_caches(void) {
     for (int i = 0; i < BUCKETS; i++)
         for (int k = 0; k < WAYS; k++) {
-            free(cache[i].entries[k].gray);
-            cache[i].entries[k] = (Tile){0};
+            free(memory_cache[i].entries[k].gray);
+            memory_cache[i].entries[k] = (Tile){0};
         }
 
     while (idle) {
@@ -329,7 +329,7 @@ void clear_tiles(void) {
 
         idle = c->next;
         curl_easy_cleanup(c->curl);
-        close_tiles(&c->store);
+        close_tile_cache(&c->disk_cache);
         free(c->bytes.data);
         free(c);
     }

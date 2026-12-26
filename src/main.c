@@ -254,7 +254,7 @@ int main(int argc, char **argv) {
 
     free(stored);
     free(missing);
-    clear_tiles();
+    release_tile_caches();
     clear_catalog();
     if (app.token)
         explicit_bzero(app.token, strlen(app.token));

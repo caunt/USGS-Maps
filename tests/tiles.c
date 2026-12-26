@@ -31,17 +31,17 @@ static void pattern(int64_t key, unsigned char data[BYTES]) {
     }
 }
 
-static void put(TileStore *s, int64_t key) {
+static void cache_pattern(TileCache *cache, int64_t key) {
     unsigned char data[BYTES];
 
     pattern(key, data);
-    save_tile(s, key, data, BYTES);
+    cache_tile(cache, key, data, BYTES);
 }
 
-// A tile is either complete or absent.
-static bool found(TileStore *s, int64_t key) {
+// A tile is either cached completely or absent.
+static bool cached(TileCache *cache, int64_t key) {
     unsigned char expected[BYTES], actual[BYTES];
-    size_t n = load_tile(s, key, actual, BYTES);
+    size_t n = read_cached_tile(cache, key, actual, BYTES);
 
     pattern(key, expected);
     cr_assert(n == 0 || (n == BYTES && !memcmp(actual, expected, BYTES)));
@@ -56,79 +56,79 @@ static void run(const char *sql) {
     sqlite3_close(db);
 }
 
-Test(tiles, belong_to_one_source_and_position) {
+Test(disk_cache, keys_belong_to_one_source_and_position) {
     int last = (1 << 22) - 1;
     int64_t keys[] = {tile_key(WORLD_IMAGERY, 14, 8200, 5600), tile_key(SENTINEL, 14, 8200, 5600),
                       tile_key(WORLD_IMAGERY, 13, 8200, 5600), tile_key(WORLD_IMAGERY, 14, 5600, 8200),
                       tile_key(WORLD_IMAGERY, 22, last, last), tile_key(SENTINEL, 0, 0, 0)};
-    TileStore s;
+    TileCache cache;
 
     archive();
-    open_tiles(&s, file);
+    open_tile_cache(&cache, file);
 
     for (int i = 0; i < 6; i++) {
-        cr_assert_not(found(&s, keys[i]));
-        put(&s, keys[i]);
+        cr_assert_not(cached(&cache, keys[i]));
+        cache_pattern(&cache, keys[i]);
     }
 
-    close_tiles(&s);
-    open_tiles(&s, file);
+    close_tile_cache(&cache);
+    open_tile_cache(&cache, file);
 
     for (int i = 0; i < 6; i++)
-        cr_assert(found(&s, keys[i]));
+        cr_assert(cached(&cache, keys[i]));
 
     unsigned char small[BYTES - 1];
 
-    cr_assert_eq(load_tile(&s, keys[0], small, sizeof small), 0);
-    close_tiles(&s);
+    cr_assert_eq(read_cached_tile(&cache, keys[0], small, sizeof small), 0);
+    close_tile_cache(&cache);
 }
 
-Test(tiles, damaged_entries_are_replaced) {
+Test(disk_cache, damaged_entries_are_replaced) {
     const char *damage[] = {"UPDATE tiles SET image=substr(image,1,6000)||zeroblob(6000)",
                             "UPDATE tiles SET image=substr(image,1,6000)", "UPDATE tiles SET image=NULL",
                             "UPDATE tiles SET digest=x'00'"};
-    TileStore s;
+    TileCache cache;
 
     archive();
 
     for (int i = 0; i < 4; i++) {
-        open_tiles(&s, file);
-        put(&s, 7);
-        cr_assert(found(&s, 7));
+        open_tile_cache(&cache, file);
+        cache_pattern(&cache, 7);
+        cr_assert(cached(&cache, 7));
         run(damage[i]);
-        cr_assert_not(found(&s, 7));
-        put(&s, 7);
-        cr_assert(found(&s, 7));
-        close_tiles(&s);
+        cr_assert_not(cached(&cache, 7));
+        cache_pattern(&cache, 7);
+        cr_assert(cached(&cache, 7));
+        close_tile_cache(&cache);
     }
 }
 
-Test(tiles, an_unusable_file_stores_nothing) {
-    TileStore s;
+Test(disk_cache, an_unusable_file_caches_nothing) {
+    TileCache cache;
 
     archive();
-    open_tiles(&s, "missing/tiles.sqlite");
-    put(&s, 1);
-    cr_assert_not(found(&s, 1));
-    close_tiles(&s);
+    open_tile_cache(&cache, "missing/tiles.sqlite");
+    cache_pattern(&cache, 1);
+    cr_assert_not(cached(&cache, 1));
+    close_tile_cache(&cache);
     FILE *out = fopen(file, "w");
 
     for (int i = 0; i < 5000; i++)
         fputs("not a database ", out);
 
     cr_assert_eq(fclose(out), 0);
-    open_tiles(&s, file);
-    put(&s, 1);
-    cr_assert_not(found(&s, 1));
-    close_tiles(&s);
+    open_tile_cache(&cache, file);
+    cache_pattern(&cache, 1);
+    cr_assert_not(cached(&cache, 1));
+    close_tile_cache(&cache);
 }
 
-Test(tiles, a_full_disk_keeps_the_earlier_tiles) {
+Test(disk_cache, a_full_disk_leaves_the_cached_tiles_readable) {
     struct rlimit unlimited, full;
-    TileStore s;
+    TileCache cache;
 
     archive();
-    open_tiles(&s, file);
+    open_tile_cache(&cache, file);
     signal(SIGXFSZ, SIG_IGN);
     cr_assert_eq(getrlimit(RLIMIT_FSIZE, &unlimited), 0);
     full = unlimited;
@@ -136,18 +136,18 @@ Test(tiles, a_full_disk_keeps_the_earlier_tiles) {
     cr_assert_eq(setrlimit(RLIMIT_FSIZE, &full), 0);
 
     for (int i = 0; i < 50; i++)
-        put(&s, i);
+        cache_pattern(&cache, i);
 
-    cr_assert(found(&s, 0));
-    cr_assert_not(found(&s, 49));
+    cr_assert(cached(&cache, 0));
+    cr_assert_not(cached(&cache, 49));
     cr_assert_eq(setrlimit(RLIMIT_FSIZE, &unlimited), 0);
-    put(&s, 49);
-    cr_assert(found(&s, 49));
-    cr_assert(found(&s, 0));
-    close_tiles(&s);
+    cache_pattern(&cache, 49);
+    cr_assert(cached(&cache, 49));
+    cr_assert(cached(&cache, 0));
+    close_tile_cache(&cache);
 }
 
-Test(tiles, a_killed_writer_leaves_a_sound_file) {
+Test(disk_cache, a_killed_writer_leaves_a_sound_file) {
     archive();
     int ready[2];
 
@@ -155,12 +155,12 @@ Test(tiles, a_killed_writer_leaves_a_sound_file) {
     pid_t child = fork();
 
     if (!child) {
-        TileStore s;
+        TileCache cache;
 
-        open_tiles(&s, file);
+        open_tile_cache(&cache, file);
 
         for (int i = 0;; i++) {
-            put(&s, i);
+            cache_pattern(&cache, i);
             if (i == 700 && write(ready[1], "", 1) != 1)
                 _exit(1);
         }
@@ -171,23 +171,23 @@ Test(tiles, a_killed_writer_leaves_a_sound_file) {
     cr_assert_eq(read(ready[0], &byte, 1), 1);
     kill(child, SIGKILL);
     cr_assert_eq(waitpid(child, NULL, 0), child);
-    TileStore s;
+    TileCache cache;
 
-    open_tiles(&s, file);
+    open_tile_cache(&cache, file);
 
     for (int i = 0; i <= 700; i++)
-        cr_assert(found(&s, i));
+        cr_assert(cached(&cache, i));
 
     sqlite3_stmt *check = NULL;
 
-    sqlite3_prepare_v2(s.db, "PRAGMA integrity_check", -1, &check, NULL);
+    sqlite3_prepare_v2(cache.db, "PRAGMA integrity_check", -1, &check, NULL);
     cr_assert_eq(sqlite3_step(check), SQLITE_ROW);
     cr_assert_str_eq((const char *)sqlite3_column_text(check, 0), "ok");
     sqlite3_finalize(check);
-    close_tiles(&s);
+    close_tile_cache(&cache);
 }
 
-Test(tiles, threads_read_while_others_write) {
+Test(disk_cache, threads_read_while_others_write) {
     enum { THREADS = 16, EACH = 40 };
 
     int missing = 0;
@@ -195,23 +195,23 @@ Test(tiles, threads_read_while_others_write) {
     archive();
 #pragma omp parallel num_threads(THREADS) reduction(+ : missing)
     {
-        TileStore s;
+        TileCache cache;
         int id = omp_get_thread_num();
 
 #pragma omp critical
-        open_tiles(&s, file);
+        open_tile_cache(&cache, file);
 
         for (int i = 0; i < EACH; i++) {
-            put(&s, id * EACH + i);
-            found(&s, (id * EACH + i * 37) % (THREADS * EACH));
+            cache_pattern(&cache, id * EACH + i);
+            cached(&cache, (id * EACH + i * 37) % (THREADS * EACH));
         }
 
 #pragma omp barrier
 
         for (int i = 0; i < THREADS * EACH; i++)
-            missing += !found(&s, i);
+            missing += !cached(&cache, i);
 
-        close_tiles(&s);
+        close_tile_cache(&cache);
     }
     cr_assert_eq(missing, 0);
 }
@@ -220,7 +220,7 @@ static unsigned char shade(int x, int y) {
     return (unsigned char)(20 + (x / 3 + y / 5 + x / 256 * 7) % 200);
 }
 
-static void stored_map(void *unused) {
+static void cached_map(void *unused) {
     enum { SIDE_PX = 300, LEFT = 256 * 8200 + 200, TOP = 256 * 5600 + 130 };
 
     double m = 2 * WORLD / (256. * (1 << 14));
@@ -235,11 +235,11 @@ static void stored_map(void *unused) {
             cr_assert_eq(*at(map, x, y), shade(LEFT + x, TOP + y), "%d,%d", x, y);
 }
 
-Test(tiles, supply_the_reference_map_without_a_download) {
-    TileStore s;
+Test(disk_cache, supplies_the_reference_map_without_a_download) {
+    TileCache cache;
 
     archive();
-    open_tiles(&s, file);
+    open_tile_cache(&cache, file);
 
     for (int ty = 5598; ty < 5604; ty++)
         for (int tx = 8198; tx < 8204; tx++) {
@@ -252,17 +252,17 @@ Test(tiles, supply_the_reference_map_without_a_download) {
                 pixels[i] = shade(tx * 256 + i % 256, ty * 256 + i / 256);
 
             cr_assert(png_image_write_to_memory(&image, encoded, &n, 0, pixels, 0, NULL));
-            save_tile(&s, tile_key(WORLD_IMAGERY, 14, tx, ty), encoded, n);
+            cache_tile(&cache, tile_key(WORLD_IMAGERY, 14, tx, ty), encoded, n);
         }
 
-    close_tiles(&s);
+    close_tile_cache(&cache);
     app.threads = 4;
     app.active = 1;
 
-    // Read from the file, from memory, and from the file again.
+    // Read from the disk cache, the memory cache, and the disk cache again.
     for (int i = 0; i < 3; i++) {
-        cr_assert(attempt(stored_map, NULL), "%s", failure_reason());
+        cr_assert(attempt(cached_map, NULL), "%s", failure_reason());
         if (i)
-            clear_tiles();
+            release_tile_caches();
     }
 }

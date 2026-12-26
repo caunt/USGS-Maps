@@ -227,7 +227,7 @@ bool download(Film *film);
 bool ocean_tile(int north, int east);
 bool prepare(Film *film, Camera *camera);
 Map *realign(Film *film);
-void clear_tiles(void);
+void release_tile_caches(void);
 
 unsigned char *map_tile(const Camera *camera, int zoom, int x, int y, size_t *length_out);
 

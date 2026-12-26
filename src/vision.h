@@ -152,8 +152,8 @@ void tile_quadrant(const unsigned char *parent, int x, int y, unsigned char *out
 
 typedef struct {
     sqlite3 *db;
-    sqlite3_stmt *find, *keep;
-} TileStore;
+    sqlite3_stmt *find, *insert;
+} TileCache;
 
 typedef enum { WORLD_IMAGERY, SENTINEL } TileSource;
 
@@ -162,10 +162,10 @@ static inline int64_t tile_key(TileSource source, int z, int x, int y) {
     return ((int64_t)source << 52) | ((int64_t)z << 44) | ((int64_t)x << 22) | y;
 }
 
-void open_tiles(TileStore *s, const char *path);
-void close_tiles(TileStore *s);
-size_t load_tile(TileStore *s, int64_t key, unsigned char *data, size_t capacity);
-void save_tile(TileStore *s, int64_t key, const unsigned char *data, size_t size);
+void open_tile_cache(TileCache *cache, const char *path);
+void close_tile_cache(TileCache *cache);
+size_t read_cached_tile(TileCache *cache, int64_t key, unsigned char *data, size_t capacity);
+void cache_tile(TileCache *cache, int64_t key, const unsigned char *data, size_t size);
 void match_aperture(Image map, double ratio);
 void free_windows(struct FilmWindow *window);
 Image render(const Frame *frame, double pitch, bool training);
