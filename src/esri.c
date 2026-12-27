@@ -185,10 +185,15 @@ int retry_delay(int failures, int64_t requested, double elapsed) {
     return requested > 0 ? (int)requested : imin(left, imin(LONGEST, 1 << imin(failures, 6)));
 }
 
-// A server that does not answer may be back in a few minutes. One that sends
-// a broken image has answered, and gets five attempts.
+static bool starts_as_image(const Bytes *b) {
+    return b->used >= 8 && (!png_sig_cmp(b->data, 0, 8) || (b->data[0] == 0xff && b->data[1] == 0xd8));
+}
+
+// A server that does not answer or refuses may be back in a few minutes. An
+// error page is a refusal, whatever its status. A server that sends a broken
+// image five times in a row has nothing else. Return 0 then.
 long request_tile(Client *c, const char *url, Wanted t, unsigned char *gray) {
-    enum { ATTEMPTS = 5 };
+    enum { ATTEMPTS = 5, ERROR_PAGE = 1 };
 
     CURL *curl = c->curl;
     Bytes *data = &c->bytes;
@@ -204,27 +209,28 @@ long request_tile(Client *c, const char *url, Wanted t, unsigned char *gray) {
         long status = 0;
 
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-        if (answer == CURLE_OK && status == 200) {
-            if (decode(data, gray))
-                return status;
+        bool image = answer == CURLE_OK && status == 200 && starts_as_image(data);
 
-            broken++;
-        }
-
-        if (status >= 400 && status < 500 && status != 408 && status != 429)
+        if (image && decode(data, gray))
             return status;
+
+        broken = image ? broken + 1 : 0;
+        if (status == 404)
+            return status;
+
+        if (broken == ATTEMPTS)
+            return 0;
 
         curl_off_t after = 0;
 
         curl_easy_getinfo(curl, CURLINFO_RETRY_AFTER, &after);
-        int delay = retry_delay(i, after, omp_get_wtime() - t.since);
+        int delay = broken ? 1 << (broken - 1) : retry_delay(i, after, omp_get_wtime() - t.since);
 
-        if (delay < 0 || broken == ATTEMPTS) {
-            if (answer != CURLE_OK)
-                return -(long)answer;
+        if (delay < 0 && answer != CURLE_OK)
+            return -(long)answer;
 
-            return status == 200 ? 0 : status;
-        }
+        if (delay < 0)
+            return status == 200 ? ERROR_PAGE : status;
 
         for (; delay > 0 && !unwanted(t); delay--)
             sleep(1);
@@ -279,7 +285,22 @@ void tile_quadrant(const unsigned char *parent, int x, int y, unsigned char *out
     }
 }
 
-static bool tile(Client *c, Wanted t, unsigned char *dst, int pitch) {
+// Only a missing or a broken tile lets another image stand in. After an outage
+// a coarser one would go unnoticed. Return why the scan cannot go on.
+const char *tile_outage(long esri, long eox) {
+    if (esri != 200 && esri != 404 && esri)
+        return esri < 0 || esri >= 500 ? "Esri did not answer" : "Esri refused a tile";
+
+    if (eox != 200 && eox != 404 && eox)
+        return eox < 0 || eox >= 500 ? "EOX did not answer" : "EOX refused a tile";
+
+    return NULL;
+}
+
+static const char *const missing = "incomplete reference imagery";
+
+// Return why there is no image, or NULL.
+static const char *tile(Client *c, Wanted t, unsigned char *dst, int pitch) {
     int z = t.z, x = t.x, y = t.y;
     uint64_t key = ((uint64_t)z << 40) | ((uint64_t)x << 20) | (uint64_t)y;
     uint64_t h = key * UINT64_C(11400714819323198485);
@@ -296,26 +317,32 @@ static bool tile(Client *c, Wanted t, unsigned char *dst, int pitch) {
             blit(dst, pitch, bucket[k].gray);
             pthread_mutex_unlock(&group->lock);
 
-            return true;
+            return NULL;
         }
     }
 
     unsigned char *gray = allocate(TILE_PX, TILE_PX);
     long primary = fetch(c, WORLD_IMAGERY, t, gray), alternate = 0, parent = 0;
 
-    if (primary != 200 && !unwanted(t)) {
+    if (!primary && !unwanted(t))
+        log_line("Esri sent only broken images of tile %d/%d/%d", z, y, x);
+
+    if (primary != 200 && !tile_outage(primary, 0) && !unwanted(t)) {
         // Avoid bursts of concurrent requests along an entire coastline.
         pthread_mutex_lock(&sentinel);
         alternate = fetch(c, SENTINEL, t, gray);
         pthread_mutex_unlock(&sentinel);
     }
 
+    const char *problem = tile_outage(primary, alternate);
+
     // Some ocean tiles stop one zoom level earlier. Only use an actual
-    // parent image after a confirmed missing child and no same-level source.
-    if (primary == 404 && alternate != 200 && z > 0 && !unwanted(t)) {
+    // parent image if neither source has one of this level.
+    if (primary != 200 && alternate != 200 && !problem && z > 0 && !unwanted(t)) {
         unsigned char *pixels = allocate(TILE_PX, TILE_PX);
 
         parent = fetch(c, WORLD_IMAGERY, (Wanted){z - 1, x / 2, y / 2, t.since, t.cancelled}, pixels);
+        problem = tile_outage(parent, 0);
         if (parent == 200)
             tile_quadrant(pixels, x, y, gray);
 
@@ -330,7 +357,7 @@ static bool tile(Client *c, Wanted t, unsigned char *dst, int pitch) {
         free(gray);
         pthread_mutex_unlock(&group->lock);
 
-        return false;
+        return problem && !unwanted(t) ? problem : missing;
     }
 
     blit(dst, pitch, gray);
@@ -344,7 +371,7 @@ static bool tile(Client *c, Wanted t, unsigned char *dst, int pitch) {
     bucket[which] = (Tile){.key = key, .tick = ++group->tick, .gray = gray};
     pthread_mutex_unlock(&group->lock);
 
-    return true;
+    return NULL;
 }
 
 void release_tile_caches(void) {
@@ -369,6 +396,7 @@ typedef struct {
     int z, x0, y0, width, count;
     int *cells;
     unsigned char *image;
+    const char *_Atomic problem;
     atomic_bool failed;
     atomic_int next;
 } Mosaic;
@@ -396,8 +424,13 @@ static void *fill(void *arg) {
         // The time also runs while other workers use the same server.
         Wanted wanted = {m->z, m->x0 + x, m->y0 + y, omp_get_wtime(), &m->failed};
 
-        if (!tile(client, wanted, m->image + offset, pitch))
+        const char *problem = tile(client, wanted, m->image + offset, pitch), *none = NULL;
+
+        // The first problem is the cause of the others.
+        if (problem) {
+            atomic_compare_exchange_strong(&m->problem, &none, problem);
             atomic_store(&m->failed, true);
+        }
     }
 
     return_client(client);
@@ -480,8 +513,14 @@ static void map_region(const Frame *f, Image dst, int left, int top, int w, int 
     if (serial)
         atomic_fetch_sub(&app.fetching, 1);
 
+    const char *problem = atomic_load(&mosaic.problem);
+
+    // An outage says nothing about this part of the film.
+    if (problem && problem != missing)
+        abandon(problem);
+
     if (scan_stopped() || atomic_load(&mosaic.failed))
-        reject("incomplete reference imagery");
+        reject("%s", missing);
 
     int stride = mosaic.width * TILE_PX;
 

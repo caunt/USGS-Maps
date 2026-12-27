@@ -1817,6 +1817,48 @@ Test(registration, parallel_region_failure_rejects_the_whole_scan) {
     cr_assert_null(checkpoint());
 }
 
+typedef struct {
+    bool outage, went_on;
+} Loss;
+
+static void lose_piece(int index, void *arg) {
+    if (index == 4 && ((Loss *)arg)->outage)
+        abandon("Esri did not answer");
+
+    if (index == 4)
+        reject("bad region");
+}
+
+static void lose_pieces(void *arg) {
+    parallel_for(12, lose_piece, arg);
+}
+
+static void go_on(void *arg) {
+    cr_assert_not(survive(lose_pieces, arg));
+    ((Loss *)arg)->went_on = true;
+}
+
+static void survive_twice(void *arg) {
+    cr_assert(survive(go_on, arg));
+}
+
+Test(registration, an_outage_ends_a_scan_that_survives_other_failures) {
+    app.threads = 4;
+    app.active = 1;
+    Loss region = {0}, outage = {.outage = true};
+
+    cr_assert(attempt(survive_twice, &region));
+    cr_assert(region.went_on);
+    cr_assert_not(attempt(survive_twice, &outage));
+    cr_assert_not(outage.went_on);
+    cr_assert_str_eq(failure_reason(), "Esri did not answer");
+    cr_assert_null(checkpoint());
+    // The next scan starts afresh.
+    region.went_on = false;
+    cr_assert(attempt(survive_twice, &region));
+    cr_assert(region.went_on);
+}
+
 static void window_pieces(int i, void *arg) {
     Pieces *pieces = arg;
 

@@ -334,8 +334,8 @@ Test(disk_cache, supplies_the_reference_map_without_a_download) {
 }
 
 typedef struct {
-    int listener, silence; // Seconds without an answer.
-    const char *status;
+    int listener, silence;        // Seconds without an answer.
+    const char *status, *refusal; // Sent for the first two requests.
     const unsigned char *body;
     size_t size;
     atomic_int requests;
@@ -356,10 +356,13 @@ static void *answer(void *arg) {
         char request[4096];
 
         cr_assert_gt(read(c, request, sizeof request), 0);
-        atomic_fetch_add(&s->requests, 1);
-        dprintf(c, "HTTP/1.1 %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", s->status,
-                s->size);
-        cr_assert_eq(write(c, s->body, s->size), (ssize_t)s->size);
+        const char *page = "<html>The map is busy</html>";
+        bool refuse = atomic_fetch_add(&s->requests, 1) < 2 && s->refusal;
+        size_t size = refuse ? strlen(page) : s->size;
+
+        dprintf(c, "HTTP/1.1 %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+                refuse ? s->refusal : s->status, size);
+        cr_assert_eq(write(c, refuse ? (const void *)page : s->body, size), (ssize_t)size);
     }
 
     return NULL;
@@ -430,6 +433,9 @@ Test(map_server, a_broken_image_gets_five_attempts) {
 
     archive();
     pattern(1, noise);
+    // It starts as a JPEG image.
+    noise[0] = noise[2] = 0xff;
+    noise[1] = 0xd8;
     cr_assert_eq(ask(&server, gray, &seconds), 0);
     cr_assert_eq(atomic_load(&server.requests), 5);
 }
@@ -474,4 +480,55 @@ Test(map_server, a_silent_server_is_asked_for_five_minutes) {
     cr_assert_eq(retry_delay(0, 40, 0), 40);
     cr_assert_eq(retry_delay(0, 200, 0), 200);
     cr_assert_eq(retry_delay(0, 90, 250), -1);
+}
+
+Test(map_server, a_refused_tile_arrives_later) {
+    unsigned char encoded[MAX_TILE], gray[256 * 256];
+    // The last one is an error page that claims to be the tile.
+    const char *const refusals[] = {"403 Forbidden", "429 Too Many Requests", "200 OK"};
+
+    archive();
+    size_t size = encode_tile(8200, 5600, encoded);
+
+    for (int i = 0; i < 3; i++) {
+        MapServer server = {.status = "200 OK", .body = encoded, .size = size, .refusal = refusals[i]};
+        double seconds;
+
+        cr_assert_eq(ask(&server, gray, &seconds), 200);
+        cr_assert_eq(atomic_load(&server.requests), 3);
+    }
+}
+
+Test(map_server, a_lasting_error_page_ends_the_scan) {
+    unsigned char gray[256 * 256];
+    double seconds;
+    // The wait would be longer than the five minutes.
+    MapServer server = {.refusal = "200 OK\r\nRetry-After: 400"};
+
+    archive();
+    long status = ask(&server, gray, &seconds);
+
+    cr_assert_eq(atomic_load(&server.requests), 1);
+    cr_assert_str_eq(tile_outage(status, 0), "Esri refused a tile");
+}
+
+Test(map_server, only_a_missing_or_broken_tile_lets_another_source_stand_in) {
+    const long outages[] = {-7, -28, 500, 503}, refusals[] = {400, 403, 429};
+
+    for (int i = 0; i < 4; i++) {
+        cr_assert_str_eq(tile_outage(outages[i], 0), "Esri did not answer");
+        cr_assert_str_eq(tile_outage(404, outages[i]), "EOX did not answer");
+    }
+
+    for (int i = 0; i < 3; i++) {
+        cr_assert_str_eq(tile_outage(refusals[i], 0), "Esri refused a tile");
+        cr_assert_str_eq(tile_outage(404, refusals[i]), "EOX refused a tile");
+    }
+
+    // Five broken images give a 0.
+    cr_assert_null(tile_outage(0, 0));
+    cr_assert_null(tile_outage(0, 200));
+    cr_assert_null(tile_outage(404, 0));
+    cr_assert_null(tile_outage(404, 404));
+    cr_assert_null(tile_outage(200, 0));
 }

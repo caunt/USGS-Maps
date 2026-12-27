@@ -17,6 +17,7 @@ static _Thread_local Block *head;
 static _Thread_local jmp_buf *failure;
 static _Thread_local char reason[256];
 static _Thread_local const atomic_bool *group_failed;
+static _Thread_local bool abandoned; // The failure concerns the whole scan.
 
 // A failed window makes the remaining work on this scan unnecessary.
 bool scan_stopped(void) {
@@ -119,12 +120,19 @@ _Noreturn void reject(const char *format, ...) {
     longjmp(*failure, 1);
 }
 
+// No part of the scan can go on after this, whatever its caller survives.
+_Noreturn void abandon(const char *cause) {
+    abandoned = true;
+    reject("%s", cause);
+}
+
 static bool call(void (*fn)(void *), void *context) {
     jmp_buf env;
     jmp_buf *parent = failure;
 
     failure = &env;
     reason[0] = 0;
+    abandoned = false;
     volatile bool ok = false;
 
     if (setjmp(env) == 0) {
@@ -160,6 +168,9 @@ bool survive(void (*fn)(void *), void *context) {
     if (atomic_load(&app.stop))
         reject("stopped");
 
+    if (abandoned)
+        longjmp(*failure, 1);
+
     return false;
 }
 
@@ -169,6 +180,7 @@ typedef struct {
     int index;
     Block *tail;
     char error[256];
+    bool abandoned;
 } Task;
 
 static void start_task(void *arg) {
@@ -208,21 +220,23 @@ void parallel_for(int n, void (*fn)(int, void *), void *ctx) {
         job->index = i;
         // Only report the cause, even when other workers notice it first
         // in a tile fetch or a correlation batch.
-        if (!call(start_task, job) && !atomic_exchange(&stopped, true))
+        if (!call(start_task, job) && !atomic_exchange(&stopped, true)) {
             memcpy(job->error, reason, sizeof reason);
+            job->abandoned = abandoned;
+        }
 
         group_failed = outer;
         job->tail = head;
         head = parent;
     }
 
-    const char *error = NULL;
+    const Task *failed = NULL;
 
     for (int i = 0; i < n; i++) {
         Task *job = jobs + i;
 
-        if (job->error[0] && !error)
-            error = job->error;
+        if (job->error[0] && !failed)
+            failed = job;
 
         if (!job->tail)
             continue;
@@ -239,8 +253,11 @@ void parallel_for(int n, void (*fn)(int, void *), void *ctx) {
         head = job->tail;
     }
 
-    if (error)
-        reject("%s", error);
+    if (failed && failed->abandoned)
+        abandon(failed->error);
+
+    if (failed)
+        reject("%s", failed->error);
 
     discard(jobs);
 }

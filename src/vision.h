@@ -101,6 +101,7 @@ typedef struct RoadTest RoadTest;
 bool attempt(void (*fn)(void *), void *context);
 bool survive(void (*fn)(void *), void *context);
 _Noreturn void reject(const char *format, ...) __attribute__((format(printf, 1, 2)));
+_Noreturn void abandon(const char *cause);
 
 bool scan_stopped(void);
 void parallel_for(int n, void (*run)(int, void *), void *ctx);
@@ -175,6 +176,7 @@ Client *take_client(void);
 void return_client(Client *c);
 int retry_delay(int failures, int64_t requested, double elapsed);
 long request_tile(Client *c, const char *url, Wanted t, unsigned char *gray);
+const char *tile_outage(long esri, long eox);
 
 typedef struct {
     sqlite3 *db;
