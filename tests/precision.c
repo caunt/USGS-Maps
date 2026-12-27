@@ -268,6 +268,39 @@ Test(accuracy, an_area_shift_needs_the_agreement_of_its_blocks) {
     cr_assert_not(shifted(1000, 1000, &shift));
 }
 
+// Every block prefers 10 m a little to 5 m, but half of them see the ground in
+// place and the other half deny it. Against the best place within the limit
+// the little gain looks clear. It has to beat the present place as well.
+Test(accuracy, a_place_has_to_beat_every_place_within_the_limit) {
+    enum { ACROSS = 8, N = ACROSS * ACROSS };
+
+    Evidence e = {.count = N,
+                  .xy = temporary(N, sizeof(Point)),
+                  .fine = temporary(N * BINS, sizeof(float)),
+                  .score = temporary(N * BINS, sizeof(float))};
+    int ids[N];
+    Point shift;
+
+    for (int i = 0; i < N; i++) {
+        int x = i % ACROSS, y = i / ACROSS;
+
+        ids[i] = i;
+        e.xy[i] = pt(x * PATCH + 11.5, y * PATCH + 11.5);
+        e.fine[i * BINS + CENTER + 1] = .01f;
+        e.fine[i * BINS + CENTER + 2] = .02f;
+        e.fine[i * BINS + CENTER] = x % 2 ? .1f : -.1f;
+    }
+
+    cr_assert_not(area_shift(&e, &(Indices){N, ids}, &shift));
+
+    for (int i = 0; i < N; i++)
+        e.fine[i * BINS + CENTER] = 0;
+
+    cr_assert(area_shift(&e, &(Indices){N, ids}, &shift));
+    cr_assert_float_eq(shift.x, 10, 2.6);
+    rewind_work(NULL);
+}
+
 // An area without information is measured on the clear blocks around it.
 Test(accuracy, an_empty_area_widens_its_circle) {
     enum { ACROSS = 60 };

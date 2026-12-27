@@ -111,70 +111,77 @@ typedef struct {
     Point *at;
 } Ballot;
 
-// How clearly the blocks of one half, or all if it is negative, prefer one
-// place to another: the mean gain in standard errors. Both places see the
-// same blocks, so what one block adds to every place cancels out.
-static double preference(const Ballot *b, int half, int there, int here) {
-    double sum = 0, power = 0;
-    int n = 0;
+// How clearly the blocks of one half, or all if it is negative, prefer a
+// place to every place within a limit: the least mean gain in standard
+// errors. Both places see the same blocks, so what one block adds to every
+// place cancels out. Two places side by side share nearly all their votes,
+// and then a tiny gain of one over the other looks clear. It says nothing
+// unless the places further away lose as clearly.
+static double preference(const Ballot *b, int half, int there, double limit) {
+    double least = INFINITY;
 
-    for (int i = 0; i < b->blocks; i++) {
-        if (half >= 0 && b->half[i] != half)
+    for (int here = 0; here < b->places; here++) {
+        if (length(b->at[here]) > limit)
             continue;
 
-        const float *row = b->votes + (size_t)i * (size_t)b->places;
-        double gain = row[there] - row[here];
+        double sum = 0, power = 0;
+        int n = 0;
 
-        sum += gain;
-        power += gain * gain;
-        n++;
+        for (int i = 0; i < b->blocks; i++) {
+            if (half >= 0 && b->half[i] != half)
+                continue;
+
+            const float *row = b->votes + (size_t)i * (size_t)b->places;
+            double gain = row[there] - row[here];
+
+            sum += gain;
+            power += gain * gain;
+            n++;
+        }
+
+        if (n < 5)
+            return 0;
+
+        double avg = sum / n;
+
+        least = fmin(least, avg * sqrt(n) / fmax(1e-5, sqrt(fmax(0, power / n - avg * avg))));
     }
 
-    if (n < 5)
-        return 0;
-
-    double avg = sum / n;
-
-    return avg * sqrt(n) / fmax(1e-5, sqrt(fmax(0, power / n - avg * avg)));
+    return least;
 }
 
-// The best place within a limit and the best one beyond it, by the votes of
-// one half, or of all blocks if it is negative.
-static void best_places(const Ballot *b, int half, double limit, int *here, int *there) {
+// The best place beyond a limit by the votes of one half, or of all blocks if
+// it is negative.
+static int best_beyond(const Ballot *b, int half, double limit) {
     double *sum = temporary((size_t)b->places, sizeof(double));
-
-    *here = *there = -1;
+    int best = -1;
 
     for (int i = 0; i < b->blocks; i++)
         for (int j = 0; j < b->places && (half < 0 || b->half[i] == half); j++)
             sum[j] += b->votes[(size_t)i * (size_t)b->places + (size_t)j];
 
-    for (int j = 0; j < b->places; j++) {
-        int *best = length(b->at[j]) <= limit ? here : there;
-
-        if (*best < 0 || sum[j] > sum[*best])
-            *best = j;
-    }
+    for (int j = 0; j < b->places; j++)
+        if (length(b->at[j]) > limit && (best < 0 || sum[j] > sum[best]))
+            best = j;
 
     discard(sum);
+
+    return best;
 }
 
 // Does the area lie beyond a limit? All blocks together have to prefer the
-// best place there clearly to the best one within the limit, and so has each
+// best place there clearly to every place within the limit, and so has each
 // half. This counts in the scatter of the votes themselves and holds for
 // votes of any kind. But chance has a best place too, and halves that name
 // places far apart do not agree.
 static bool elsewhere(const Ballot *b, double limit, Point *value) {
-    int here, there, own[2];
+    int there = best_beyond(b, -1, limit);
+    Point one = b->at[best_beyond(b, 0, limit)], other = b->at[best_beyond(b, 1, limit)];
 
-    for (int half = 0; half < 2; half++)
-        best_places(b, half, limit, &here, own + half);
-
-    best_places(b, -1, limit, &here, &there);
     *value = b->at[there];
 
-    return length(sub(b->at[own[0]], b->at[own[1]])) <= 20 && preference(b, -1, there, here) > 2.25 &&
-           preference(b, 0, there, here) > 1 && preference(b, 1, there, here) > 1;
+    return length(sub(one, other)) <= 20 && preference(b, -1, there, limit) > 2.25 &&
+           preference(b, 0, there, limit) > 1 && preference(b, 1, there, limit) > 1;
 }
 
 // The position of a block rests on the votes of a wide surrounding, which
