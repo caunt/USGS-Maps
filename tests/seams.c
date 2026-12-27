@@ -1075,6 +1075,46 @@ Test(registration, a_block_needs_more_than_black_film) {
     rewind_work(NULL);
 }
 
+// Shadows on the map are black in single pixels. They are picture as well, and
+// a block with a few of them keeps its place. Black alone has no detail.
+Test(registration, a_shadow_on_the_map_costs_no_block) {
+    enum { N = 9 * PATCH };
+
+    Image map = image(N, N), film = image(N, N);
+
+    for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++) {
+            bool shadow = x < N / 2 ? x % 12 == 5 && y % 12 == 5 : x % 12 != 0;
+
+            *at(film, x, y) = 60.f + (float)(x * 7 % 13 + y * 5 % 11);
+            *at(map, x, y) = shadow ? 0.f : *at(film, x, y);
+        }
+
+    int left = 0, right = 0;
+
+    for (int held = 0; held < 2; held++) {
+        Costs plain = correlate(film, film, 5, PRECISE, held, 10);
+        Costs dark = correlate(map, film, 5, PRECISE, held, 10);
+
+        for (int i = 0; i < dark.w * dark.h; i++) {
+            int x = i % dark.w * dark.patch;
+
+            if (plain.origins[i].x < 0 || (x < N / 2 && x + dark.patch > N / 2))
+                continue;
+
+            bool known = dark.origins[i].x >= 0;
+
+            cr_assert_eq(known, x < N / 2);
+            left += known;
+            right += !known;
+        }
+    }
+
+    cr_assert_gt(left, 0);
+    cr_assert_gt(right, 0);
+    rewind_work(NULL);
+}
+
 static Point crossing_grid(bool disagree) {
     enum { N = 960, PERIOD = 2 * PATCH };
 
