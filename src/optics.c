@@ -410,13 +410,13 @@ static void evaluate(const Frame *f, const bool *eligible, const float *quality,
     for (int pass = 0; pass < 2; pass++)
         moves[pass] = resolve(f, use, count, quality, reliable, c, sharp, out != NULL);
 
+    Costs sum = {0};
+
     if (fine) {
-        Costs sum = add_evidence(*fine, c);
+        sum = add_evidence(*fine, c);
 
         for (int pass = 0; pass < 2; pass++)
             refine_matches(use, reliable, sum, moves[pass]);
-
-        discard(sum.values);
     }
 
     discard(reliable);
@@ -437,6 +437,11 @@ static void evaluate(const Frame *f, const bool *eligible, const float *quality,
             out->p[k] = sensor(f, p);
             out->xy[k] = p;
             memcpy(out->score + (size_t)k * BINS, c.values + i * BINS, BINS * sizeof(float));
+
+            if (fine)
+                memcpy(out->fine + (size_t)k * BINS, sum.values + i * BINS, BINS * sizeof(float));
+            else
+                halve_shifts(c.values + i * BINS, out->fine + (size_t)k * BINS);
         }
 
         for (int pass = 0; pass < 2; pass++) {
@@ -457,6 +462,9 @@ static void evaluate(const Frame *f, const bool *eligible, const float *quality,
                 add_match(&streets[pass], p, move.d);
         }
     }
+
+    if (fine)
+        discard(sum.values);
 
     discard(use);
     discard(moves[0]);
@@ -530,7 +538,8 @@ void settle_drift(Frame *f, Point *delta) {
 Evidence new_evidence(size_t capacity) {
     Evidence e = {.p = scratch_array(capacity, sizeof(Point)),
                   .xy = scratch_array(capacity, sizeof(Point)),
-                  .score = scratch_array(capacity, BINS * sizeof(float))};
+                  .score = scratch_array(capacity, BINS * sizeof(float)),
+                  .fine = scratch_array(capacity, BINS * sizeof(float))};
 
     for (int pass = 0; pass < 2; pass++) {
         Observations *data = &e.pass[pass];

@@ -15,25 +15,6 @@ void miss(Misses *m, const char *format, ...) {
     va_end(args);
 }
 
-static int order_size(const void *a, const void *b) {
-    double p = fabs(*(const double *)a), q = fabs(*(const double *)b);
-
-    return (p > q) - (p < q);
-}
-
-// Wilcoxon's signed ranks in standard deviations. Every block counts, but
-// none by more than its rank, so a few strong blocks cannot decide alone.
-static double signed_ranks(double *values, int n) {
-    double sum = 0;
-
-    qsort(values, (size_t)n, sizeof(double), order_size);
-
-    for (int i = 0; i < n; i++)
-        sum += (i + 1) * ((values[i] > 0) - (values[i] < 0));
-
-    return sum / sqrt(n * (n + 1.) * (2. * n + 1.) / 6.);
-}
-
 static int max_index(const double *a) {
     int k = 0;
 
@@ -67,6 +48,11 @@ static Point peak_position(const double *mean) {
     return value;
 }
 
+// Split the held-out squares of 480 m like the fields of a chess board.
+static int half_of(Point block) {
+    return ((int)floor(block.x / (2 * PATCH)) + (int)floor(block.y / (2 * PATCH))) & 1;
+}
+
 // Each block takes its position from the votes of a wide surrounding. Half
 // the difference between two halves of these votes without a common held-out
 // square is the noise of that position. Where the ground has changed too
@@ -87,7 +73,7 @@ double informed_radius(const Evidence *e, const Tree *blocks, Point center, doub
 
         for (int i = 0; i < near.n; i++) {
             Point p = e->xy[near.ids[i]];
-            int side = ((int)floor(p.x / (2 * PATCH)) + (int)floor(p.y / (2 * PATCH))) & 1;
+            int side = half_of(p);
             const float *s = e->score + (size_t)near.ids[i] * BINS;
             double weight = exp(-.5 * len2(sub(e->p[near.ids[i]], center)) / (sigma * sigma));
 
@@ -115,53 +101,140 @@ double informed_radius(const Evidence *e, const Tree *blocks, Point center, doub
     return found;
 }
 
-// Check a coherent shift of the entire area even if a few individual
-// landmarks agree. The blocks must prefer it to the present position
-// beyond doubt by the mean of their scores or, away from the slopes of
-// the present peak, by their ranks. A flat score surface also has a
-// highest point, and it says nothing about the position.
+// The places where an area may lie, in metres from the present one, and the
+// votes of its blocks for them. The blocks fall into two halves without a
+// common held-out square, like the fields of a chess board.
+typedef struct {
+    int blocks, places;
+    const int *half;
+    float *votes; // One row of places for every block.
+    Point *at;
+} Ballot;
+
+// How clearly the blocks of one half, or all if it is negative, prefer one
+// place to another: the mean gain in standard errors. Both places see the
+// same blocks, so what one block adds to every place cancels out.
+static double preference(const Ballot *b, int half, int there, int here) {
+    double sum = 0, power = 0;
+    int n = 0;
+
+    for (int i = 0; i < b->blocks; i++) {
+        if (half >= 0 && b->half[i] != half)
+            continue;
+
+        const float *row = b->votes + (size_t)i * (size_t)b->places;
+        double gain = row[there] - row[here];
+
+        sum += gain;
+        power += gain * gain;
+        n++;
+    }
+
+    if (n < 5)
+        return 0;
+
+    double avg = sum / n;
+
+    return avg * sqrt(n) / fmax(1e-5, sqrt(fmax(0, power / n - avg * avg)));
+}
+
+// The best place within a limit and the best one beyond it, by the votes of
+// one half, or of all blocks if it is negative.
+static void best_places(const Ballot *b, int half, double limit, int *here, int *there) {
+    double *sum = temporary((size_t)b->places, sizeof(double));
+
+    *here = *there = -1;
+
+    for (int i = 0; i < b->blocks; i++)
+        for (int j = 0; j < b->places && (half < 0 || b->half[i] == half); j++)
+            sum[j] += b->votes[(size_t)i * (size_t)b->places + (size_t)j];
+
+    for (int j = 0; j < b->places; j++) {
+        int *best = length(b->at[j]) <= limit ? here : there;
+
+        if (*best < 0 || sum[j] > sum[*best])
+            *best = j;
+    }
+
+    discard(sum);
+}
+
+// Does the area lie beyond a limit? All blocks together have to prefer the
+// best place there clearly to the best one within the limit, and so has each
+// half. This counts in the scatter of the votes themselves and holds for
+// votes of any kind. But chance has a best place too, and halves that name
+// places far apart do not agree.
+static bool elsewhere(const Ballot *b, double limit, Point *value) {
+    int here, there, own[2];
+
+    for (int half = 0; half < 2; half++)
+        best_places(b, half, limit, &here, own + half);
+
+    best_places(b, -1, limit, &here, &there);
+    *value = b->at[there];
+
+    return length(sub(b->at[own[0]], b->at[own[1]])) <= 20 && preference(b, -1, there, here) > 2.25 &&
+           preference(b, 0, there, here) > 1 && preference(b, 1, there, here) > 1;
+}
+
+// The position of a block rests on the votes of a wide surrounding, which
+// hides an area that is off by itself. So its own blocks have to answer
+// whether it lies more than 5 m away. The votes of both pixel sizes tell up
+// to 50 m, in steps of 2.5 m close by and of 5 m further out. Beyond, only
+// those of 10 m pixels reach.
 bool area_shift(const Evidence *e, const Indices *group, Point *value) {
+    enum { NEAR = 5 };
+
     int n = group->n;
 
     if (n < 10)
         return false;
 
-    double *gains = temporary((size_t)n, sizeof(double));
-    double mean[BINS] = {0};
+    void *mark = checkpoint();
+    int *half = temporary((size_t)n, sizeof(int));
+    Ballot near = {n, 0, half, temporary((size_t)n * 2 * BINS, sizeof(float)),
+                   temporary(2 * BINS, sizeof(Point))},
+           wide = {n, BINS, half, temporary((size_t)n * BINS, sizeof(float)),
+                   temporary(BINS, sizeof(Point))};
+    int *source = temporary(2 * BINS, sizeof(int));
 
-    for (int i = 0; i < n; i++) {
-        const float *s = e->score + (size_t)group->ids[i] * BINS;
+    for (int j = 0; j < BINS; j++) {
+        Point step = pt(j % SIDE - 10, j / SIDE - 10);
 
-        for (int j = 0; j < BINS; j++)
-            mean[j] += s[j];
+        wide.at[j] = mul(step, 10);
+        near.at[near.places] = mul(step, 2.5);
+        source[near.places++] = j;
     }
 
-    for (int j = 0; j < BINS; j++)
-        mean[j] /= n;
+    for (int j = 0; j < BINS; j++) {
+        Point step = pt(j % SIDE - 10, j / SIDE - 10);
 
-    int peak = max_index(mean), x = peak % SIDE, y = peak / SIDE;
-    Point top = peak_position(mean);
-    double sum = 0, power = 0;
+        if (fmax(fabs(step.x), fabs(step.y)) <= NEAR)
+            continue;
 
-    for (int i = 0; i < n; i++) {
-        const float *s = e->score + (size_t)group->ids[i] * BINS;
-
-        gains[i] = s[peak] - s[CENTER];
-        sum += gains[i];
-        power += gains[i] * gains[i];
+        near.at[near.places] = mul(step, 5);
+        source[near.places++] = BINS + j;
     }
 
-    double avg = sum / n;
-    double z = avg * sqrt(n) / fmax(1e-5, sqrt(fmax(0, power / n - avg * avg)));
-    bool shifted = z >= 2.58 || (hypot(x - 10, y - 10) > 1.5 && signed_ranks(gains, n) >= 2.58);
+    for (int i = 0; i < n; i++) {
+        int block = group->ids[i];
+        float votes[2 * BINS];
 
-    discard(gains);
-    if (!shifted)
-        return false;
+        half[i] = half_of(e->xy[block]);
+        halve_shifts(e->fine + (size_t)block * BINS, votes);
+        memcpy(votes + BINS, e->fine + (size_t)block * BINS, BINS * sizeof(float));
+        memcpy(wide.votes + (size_t)i * BINS, e->score + (size_t)block * BINS, BINS * sizeof(float));
 
-    *value = top;
+        for (int j = 0; j < near.places; j++)
+            near.votes[(size_t)i * (size_t)near.places + (size_t)j] = votes[source[j]];
+    }
 
-    return true;
+    // From a place further out, the closer votes see only the slope.
+    bool found = elsewhere(&wide, 50, value) || elsewhere(&near, 5, value);
+
+    rewind_work(mark);
+
+    return found;
 }
 
 static bool image_support(const Observations *e, const int *valid, Indices region, Point center,
@@ -253,7 +326,7 @@ static bool ground_around(const Blocks *exposed, const Blocks *ground, Point cen
     return sides >= 3 && total >= 30;
 }
 
-enum { RULES = 6 };
+enum { RULES = 5 };
 
 // The rules an area breaks, the errors behind the first of them, and the
 // mean shift in each of the three checks.
@@ -358,20 +431,8 @@ static void check_cells(const Frame *f, Areas areas, const bool *visible, const 
         Point motion = {0};
 
         if (area_shift(e, &patches_here, &motion)) {
-            double *local = temporary((size_t)nearby.n, sizeof(double));
-
-            for (int j = 0; j < nearby.n; j++) {
-                Point p = e->xy[index[nearby.ids[j]]];
-
-                local[j] = residual(f, p, add(p, motion));
-            }
-
-            if (nearby.n)
-                limit(misses, area, "local image shift", accuracy(local, nearby.n), center);
-            else {
-                miss(misses, "%s area %d has no independent local support", f->film->id, k);
-                break_rule(area, "unconfirmed shift", image);
-            }
+            miss(misses, "%s area %d lies %.0f m away", f->film->id, k, length(motion));
+            break_rule(area, "local image shift", image);
         }
 
         rewind_work(point);
@@ -499,6 +560,7 @@ static void gather(Evidence *all, const Evidence *s, size_t count) {
     memmove(all->p + a, s->p, n * sizeof(Point));
     memmove(all->xy + a, s->xy, n * sizeof(Point));
     memmove(all->score + a * BINS, s->score, n * BINS * sizeof(float));
+    memmove(all->fine + a * BINS, s->fine, n * BINS * sizeof(float));
 
     for (int j = 0; j < 2; j++) {
         memmove(all->pass[j].good + a, s->pass[j].good, n * sizeof(bool));
@@ -609,6 +671,7 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
             q->p += offset;
             q->xy += offset;
             q->score += offset * BINS;
+            q->fine += offset * BINS;
 
             for (int pass = 0; pass < 2; pass++) {
                 q->pass[pass].good += offset;

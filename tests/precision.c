@@ -204,42 +204,68 @@ Test(accuracy, enforces_both_precision_limits) {
     cr_assert_not(accuracy(upper, 10).within);
 }
 
-// Forty blocks score only one position two pixels east of the present one.
-static bool shifted(const double gains[40], Point *shift) {
-    Evidence e = {
-        .count = 40, .p = temporary(40, sizeof(Point)), .score = temporary(40 * BINS, sizeof(float))};
-    int ids[40];
+// Sixty-four blocks see the same ground, each with its own noise. Every
+// second square of the chess board can claim another place. The votes reach
+// 50 m in steps of 5 m, and 100 m in steps of 10 m.
+static bool shifted(double east, double other, Point *shift) {
+    enum { ACROSS = 8, N = ACROSS * ACROSS };
 
-    for (int i = 0; i < 40; i++) {
+    Evidence e = {.count = N,
+                  .xy = temporary(N, sizeof(Point)),
+                  .fine = temporary(N * BINS, sizeof(float)),
+                  .score = temporary(N * BINS, sizeof(float))};
+    int ids[N];
+    unsigned state = 11;
+
+    for (int i = 0; i < N; i++) {
+        int x = i % ACROSS, y = i / ACROSS;
+        double place = (x / 2 + y / 2) % 2 ? other : east;
+
         ids[i] = i;
-        e.p[i] = pt(0, i);
-        e.score[i * BINS + CENTER + 2] = (float)gains[i];
+        e.xy[i] = pt(x * PATCH + 11.5, y * PATCH + 11.5);
+
+        for (int j = 0; j < 2 * BINS; j++) {
+            double step = j < BINS ? 5 : 10;
+            double dx = step * (j % BINS % SIDE - 10) - place, dy = step * (j % BINS / SIDE - 10);
+            float *row = j < BINS ? e.fine : e.score;
+
+            state = state * 1664525U + 1013904223U;
+            row[i * BINS + j % BINS] =
+                (float)(exp(-.003 * (dx * dx + dy * dy)) + .2 * ((state >> 16) / 65536. - .5));
+        }
     }
 
-    bool found = area_shift(&e, &(Indices){40, ids}, shift);
+    bool found = area_shift(&e, &(Indices){N, ids}, shift);
 
     rewind_work(NULL);
 
     return found;
 }
 
-Test(accuracy, an_area_shift_needs_the_agreement_of_its_blocks) {
-    double chance[40], most[40];
+Test(accuracy, an_area_answers_for_its_own_place) {
     Point shift = {0};
 
-    // Both halves have the same highest point, but as many blocks oppose it.
-    for (int i = 0; i < 40; i++)
-        chance[i] = .004 + .0025 * (i * 7 % 40 - 19.5);
+    cr_assert_not(shifted(0, 0, &shift));
+    cr_assert_not(shifted(4, 4, &shift));
+    cr_assert(shifted(10, 10, &shift));
+    cr_assert_float_eq(shift.x, 10, 2.6);
+    cr_assert_float_eq(shift.y, 0, 2.6);
+    cr_assert(shifted(40, 40, &shift));
+    cr_assert_float_eq(shift.x, 40, 5.1);
+    // Only the votes of 10 m pixels reach this far.
+    cr_assert(shifted(80, 80, &shift));
+    cr_assert_float_eq(shift.x, 80, 10.1);
+}
 
-    cr_assert_not(shifted(chance, &shift));
+Test(accuracy, an_area_shift_needs_the_agreement_of_its_blocks) {
+    Point shift = {0};
 
-    // Four strong blocks cannot hide what all the others agree on.
-    for (int i = 0; i < 40; i++)
-        most[i] = i % 10 ? .01 + .0001 * i : -.06;
-
-    cr_assert(shifted(most, &shift));
-    cr_assert_float_eq(shift.x, 2, .01);
-    cr_assert_float_eq(shift.y, 0, .01);
+    // Half of the blocks are in place, and the other half oppose the move.
+    cr_assert_not(shifted(20, 0, &shift));
+    // Two halves that claim different places prove nothing.
+    cr_assert_not(shifted(20, -20, &shift));
+    // Without any ground the best place is one of chance.
+    cr_assert_not(shifted(1000, 1000, &shift));
 }
 
 // An area without information is measured on the clear blocks around it.

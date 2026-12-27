@@ -71,7 +71,8 @@ typedef struct {
 typedef struct {
     int count;
     Point *p, *xy;
-    float *score;
+    float *score; // Votes of 10 m pixels for shifts of 10 m.
+    float *fine;  // Votes of both pixel sizes for shifts of 5 m.
     Observations pass[2];
 } Evidence;
 
