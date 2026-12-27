@@ -3,7 +3,9 @@
 
 // A steep, dark slope can leave the 10 m search range even after fitting
 // the sweep. Require neighbouring patches to confirm its motion. The
-// candidate itself contributes no weight to its own correction.
+// candidate itself contributes no weight to its own correction. A few
+// scattered patches do not carry the empty ground around them along: less
+// than eight confirmed ones nearby move it by their share only.
 void terrain_motion(Grid *grid, Matches patches_here, int step) {
     if (patches_here.n < 30)
         return;
@@ -16,6 +18,7 @@ void terrain_motion(Grid *grid, Matches patches_here, int step) {
 
     Tree *tree = tree_build(locations, patches_here.n);
     Matches consistent = {0};
+    Image support = image(grid->w, grid->h);
     bool displaced = false;
 
     for (int i = 0; i < patches_here.n; i++) {
@@ -47,15 +50,23 @@ void terrain_motion(Grid *grid, Matches patches_here, int step) {
 
         displaced |= len2(move) > 4.;
         add_match(&consistent, m.p, move);
+        // Nothing at the limits above, and full weight at three times them.
+        *at(support, (int)clamp(round(m.p.x / grid->gap), 0, grid->w - 1),
+            (int)clamp(round(m.p.y / grid->gap), 0, grid->h - 1)) +=
+            (float)(clamp((weight / 4 - 1) / 2, 0, 1) * clamp((weight * 5 / mass - 1) / 2, 0, 1));
     }
 
     if (consistent.n >= 30 && displaced) {
-        Point *motion = smooth_motion(&consistent, grid, 40. * step);
+        double radius = 40. * step, sigma = radius / grid->gap;
+        Point *motion = smooth_motion(&consistent, grid, radius);
+
+        gaussian(support, support, sigma, 0, true);
 
         for (int i = 0; i < grid->w * grid->h; i++) {
             double power = len2(motion[i]);
+            double share = clamp(support.p[i] * 2 * M_PI * sigma * sigma / 8, 0, 1);
 
-            motion[i] = mul(motion[i], step * power / (power + 4.));
+            motion[i] = mul(motion[i], share * step * power / (power + 4.));
         }
 
         update_grid(grid, motion);

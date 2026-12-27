@@ -900,6 +900,24 @@ Test(terrain, requires_neighbouring_patches_before_moving_a_slope) {
     rewind_work(NULL);
 }
 
+Test(terrain, a_moved_slope_leaves_the_empty_ground_beside_it_in_place) {
+    enum { DIM = 8, LONG = 28 };
+
+    Grid grid = new_grid(LONG, DIM, pt(0, 0), GAP);
+    Match samples[DIM * DIM];
+    Matches ties = {.n = DIM * DIM, .a = samples};
+
+    for (int i = 0; i < ties.n; i++) {
+        samples[i].p = pt((i % DIM) * GAP, (i / DIM) * GAP);
+        samples[i].d = pt(4, 0);
+    }
+
+    terrain_motion(&grid, ties, 2);
+    cr_assert_float_eq(grid.v[DIM / 2 * LONG + DIM / 2].x, 6.4, .02);
+    cr_assert_float_eq(grid.v[DIM / 2 * LONG + LONG - 1].x, 0., .5);
+    rewind_work(NULL);
+}
+
 static void sweep_tilt(double gradient, bool dim) {
     Frame f = {.origin = {12000, 240}, .w = 4000, .h = 2400, .extent = {0, 0, 28000, 2880}};
 
