@@ -244,7 +244,7 @@ bool underexposed(Image film) {
                 const float *p = at(film, i * PATCH, j * PATCH + y);
 
                 for (int x = 0; x < PATCH; x++)
-                    dim += p[x] > 0 && p[x] < 4;
+                    dim += p[x] > BLACK && p[x] < 4;
             }
 
             if (dim > PATCH * PATCH / 2)

@@ -186,6 +186,8 @@ static Image describe(Tile source, int w, int h, Descriptor mode) {
     return out;
 }
 
+// A block needs picture wherever the search can move it. How dark the film is
+// there makes no difference: the edges of a black forest can be matched.
 static unsigned char *search_support(Image target, Image film, int r) {
     size_t n = count_pixels(film);
     unsigned char *a = temporary(n, 1), *b = temporary(n, 1);
@@ -195,7 +197,7 @@ static unsigned char *search_support(Image target, Image film, int r) {
         reject("image smaller than search support");
 
     for (size_t i = 0; i < n; i++)
-        a[i] = (target.p[i] > 1 && film.p[i] > 1);
+        a[i] = (target.p[i] > 1 && film.p[i] > 0);
 
     for (int y = 0; y < h; y++) {
         const unsigned char *p = a + y * w;
@@ -240,6 +242,18 @@ static int support(const unsigned char *ok, int step, int n) {
     return sum;
 }
 
+// Nothing but black has no detail of its own. Where less than a fifth of a
+// block is lighter, it finds its place no more often than by chance.
+static bool too_black(Image film, int x, int y, int n) {
+    int light = 0;
+
+    for (int j = y; j < y + n; j++)
+        for (int i = x; i < x + n; i++)
+            light += *at(film, i, j) > 1;
+
+    return light * 5 < n * n;
+}
+
 static Point *patch_grid(Image target, Image film, int n, int reach, int spacing, bool held) {
     int w = film.w, h = film.h, rows = h / n, cols = w / n;
     Point *origins = temporary(area(cols, rows), sizeof(Point));
@@ -250,6 +264,9 @@ static Point *patch_grid(Image target, Image film, int n, int reach, int spacing
             Point *p = origins + y * cols + x;
             *p = pt(-1, -1);
             if (held != reserved(x * spacing, y * spacing))
+                continue;
+
+            if (too_black(film, x * n, y * n, n))
                 continue;
 
             int count = support(valid + y * n * w + x * n, w, n);

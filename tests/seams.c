@@ -992,12 +992,85 @@ Test(registration, shadow_reconstruction_keeps_blank_and_exposed_regions) {
     Image photo = render(&f, 1., false);
 
     for (int y = 1; y < photo.h - 1; y++) {
-        cr_assert_eq(*at(photo, 6, y), 0.f);
+        cr_assert_leq(*at(photo, 6, y), BLACK);
         cr_assert_gt(*at(photo, 22, y), 1.f);
         cr_assert_lt(*at(photo, 22, y), 4.f);
         cr_assert_float_eq(*at(photo, 41, y), 120.f, .001f);
     }
 
+    rewind_work(NULL);
+}
+
+// Black forest in the middle of the picture is film with nothing on it. The
+// same black at the edge may be the border. The gate is common to all sheets,
+// so picture that one sheet has beyond it still counts.
+Test(registration, black_film_is_missing_only_at_the_edge_of_the_picture) {
+    enum { W = 400, H = 400 };
+
+    Sheet sheet = {.w = W, .h = H, .clip = {0, 0, W, H}, .transform = identity()};
+    Image film = image(W, H);
+    // The frame reaches 20 pixels beyond the gate at the top and the bottom.
+    Frame f = {.origin = {0, -20},
+               .w = W / 2,
+               .h = H / 2 + 40,
+               .scale = {5, 5},
+               .sheets = &film,
+               .camera = {.sheet = &sheet,
+                          .n = 1,
+                          .theta = .0001,
+                          .span = {50, 50},
+                          .bounds = {-.5, 39.5, W - .5, 359.5},
+                          .camera = identity()}};
+
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            int edge = imin(y, H - 1 - y);
+            bool forest = x > 150 && x < 250 && edge > 150;
+
+            *at(film, x, y) = (edge >= 40 && edge < 56) || forest ? 0.f : 120.f;
+        }
+
+    bool exposed = false;
+    Image photo = develop(&f, 1., false, &exposed);
+
+    cr_assert(exposed);
+    cr_assert_eq(*at(photo, 100, 120), BLACK);
+    cr_assert_float_eq(*at(photo, 100, 60), 120.f, .001f);
+
+    for (int side = 0; side < 2; side++) {
+        cr_assert_eq(*at(photo, 100, side ? 24 : 215), 0.f);
+        cr_assert_float_eq(*at(photo, 100, side ? 10 : 229), 120.f, .001f);
+    }
+
+    rewind_work(NULL);
+}
+
+// A block of black forest can be matched by the clearings in it. Black alone
+// has nothing to match, even though it is picture.
+Test(registration, a_block_needs_more_than_black_film) {
+    enum { N = 9 * PATCH };
+
+    Image map = image(N, N), film = image(N, N);
+
+    for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++) {
+            bool half = x < N / 2, clearing = half ? x % 4 < 2 : x % 12 == 0;
+
+            *at(map, x, y) = 60.f + (float)(x * 7 % 13 + y * 5 % 11);
+            *at(film, x, y) = clearing ? *at(map, x, y) : BLACK;
+        }
+
+    Costs c = correlate(map, film, 10, BASIC, false, 10);
+    int left = 0, right = 0;
+
+    for (int j = 0; j < c.h; j++)
+        for (int i = 0; i < c.w; i++) {
+            left += i < 4 && c.origins[j * c.w + i].x >= 0;
+            right += i > 4 && c.origins[j * c.w + i].x >= 0;
+        }
+
+    cr_assert_gt(left, 0);
+    cr_assert_eq(right, 0);
     rewind_work(NULL);
 }
 
@@ -1143,7 +1216,7 @@ Test(registration, shadow_contrast_requires_local_training_evidence) {
     Image second = render(&f, 1., false);
 
     cr_assert_gt(*at(second, 12, 10), *at(first, 12, 10));
-    cr_assert_eq(*at(second, 38, 10), 0.f);
+    cr_assert_lt(*at(second, 38, 10), .01f);
     cr_assert_lt(*at(second, 12, 10), *at(second, 120, 10));
     rewind_work(NULL);
 }

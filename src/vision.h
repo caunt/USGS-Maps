@@ -4,6 +4,9 @@
 // Standard deviation of the native road filter in metres.
 #define ROAD_SIGMA 1.5
 
+// The darkest pixel of a picture. Zero is no picture at all.
+#define BLACK .001f
+
 enum { PATCH = 24, SIDE = 21, BINS = 441, CENTER = 220, GAP = 12 };
 
 enum { MAX_RASTER_PIXELS = 600000000 };

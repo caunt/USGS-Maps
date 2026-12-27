@@ -230,7 +230,7 @@ static void shadow_detail(Image photo) {
     for (size_t i = 0; i < count_pixels(photo); i++) {
         float v = photo.p[i];
 
-        if (v <= 0 || v >= 4.f)
+        if (v <= BLACK || v >= 4.f)
             continue;
 
         float square = v * v, relative = square / 16.f;
@@ -266,8 +266,8 @@ void recover_shadows(Image im, double pitch) {
                 const float *row = at(im, i * size, j * size + k);
 
                 for (int u = 0; u < size; u++) {
-                    count += row[u] > 0;
-                    low += row[u] > 0 && row[u] < 4;
+                    count += row[u] > BLACK;
+                    low += row[u] > BLACK && row[u] < 4;
                 }
             }
 
@@ -299,6 +299,17 @@ void recover_shadows(Image im, double pitch) {
     rewind_work(mark);
 }
 
+// The gate is straight, and the edge of the picture weaves around it by up to
+// one part in twenty-five of its height. Black film that close may be border.
+static bool near_edge(const double *gate, Point p) {
+    double rim = (gate[3] - gate[1]) / 20;
+
+    return p.x < gate[0] + rim || p.x > gate[2] - rim || p.y < gate[1] + rim || p.y > gate[3] - rim;
+}
+
+// Zero means that a pixel lies outside the picture: beyond the crop of every
+// sheet or in the black border. Black film further inside is picture as well
+// and stays just above zero.
 // Report whether any part of the frame lies on the exposed film.
 Image develop(const Frame *f, double pitch, bool training, bool *exposed) {
     int w = (int)ceil(f->w / pitch), h = (int)ceil(f->h / pitch);
@@ -308,6 +319,7 @@ Image develop(const Frame *f, double pitch, bool training, bool *exposed) {
     enum { BLOCK = 768 };
 
     const Camera *cam = &f->camera;
+    const double *gate = cam->bounds;
     Point mid = xy_at(f, w / 2, h / 2, pitch);
     Point p = scan_point(cam, mid), p1 = scan_point(cam, add(mid, pt(pitch, 0))),
           p2 = scan_point(cam, add(mid, pt(0, pitch)));
@@ -399,14 +411,19 @@ Image develop(const Frame *f, double pitch, bool training, bool *exposed) {
                     for (int i = 0; i < width; i++) {
                         Point q = local[j * width + i];
                         float *v = at(out, x + i, y + j);
-                        if (*v != 0 || q.x == -2)
+                        if (*v > BLACK || q.x == -2)
                             continue;
 
-                        *v = sample(patch, q.x - x0, q.y - y0);
-                        if (*v > 1)
-                            have = true;
+                        // Where this sheet is black, the next one may show more.
+                        float seen = sample(patch, q.x - x0, q.y - y0);
 
-                        if (*v != 0)
+                        if (seen > 1)
+                            have = true;
+                        else if (seen < BLACK && !near_edge(gate, points[j * width + i]))
+                            seen = BLACK;
+
+                        *v = seen;
+                        if (*v > BLACK)
                             incomplete--;
                     }
 
