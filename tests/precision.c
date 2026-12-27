@@ -1500,7 +1500,10 @@ Test(registration, residual_drift_needs_two_disjoint_training_groups) {
 Test(registration, fallback_keeps_all_neighbours_in_the_estimate) {
     enum { W = 15, H = 36, N = W * H };
 
-    Costs c = {.w = W, .h = H, .values = temporary(N * BINS, sizeof(float))};
+    Costs c = {.w = W,
+               .h = H,
+               .values = temporary(N * BINS, sizeof(float)),
+               .origins = temporary(N, sizeof(Point))};
     bool use[N];
     float quality[N];
     Shift previous[N] = {0};
@@ -1529,6 +1532,53 @@ Test(registration, fallback_keeps_all_neighbours_in_the_estimate) {
             cr_assert_eq(full[i].d.x, extra[i].d.x);
             cr_assert_eq(full[i].d.y, extra[i].d.y);
         }
+
+    rewind_work(NULL);
+}
+
+Test(registration, blocks_without_pixels_do_not_weaken_a_peak) {
+    enum { W = 40, H = 40, N = W * H };
+
+    Costs c = {.w = W,
+               .h = H,
+               .values = temporary(N * BINS, sizeof(float)),
+               .origins = temporary(N, sizeof(Point))};
+    bool all[N], filled[N];
+
+    for (int i = 0; i < N; i++) {
+        all[i] = true;
+        filled[i] = i % W < W / 2 || i % 3 == 0;
+
+        if (!filled[i]) {
+            c.origins[i] = pt(-1, -1);
+            continue;
+        }
+
+        for (int j = 0; j < BINS; j++) {
+            int x = j % SIDE - SIDE / 2 - 3, y = j / SIDE - SIDE / 2 + 2;
+
+            c.values[i * BINS + j] = .06f / (float)(1 + x * x + y * y);
+        }
+    }
+
+    Shift *mixed = estimate(&c, all, 4., NULL, true, -1, NULL);
+    Shift *alone = estimate(&c, filled, 4., NULL, true, -1, NULL);
+    int center = H / 2 * W + W * 3 / 4;
+
+    for (int i = 0; i < N; i++)
+        if (filled[i]) {
+            cr_assert_eq(mixed[i].ok, alone[i].ok);
+            cr_assert_eq(mixed[i].peak, alone[i].peak);
+            cr_assert_eq(mixed[i].d.x, alone[i].d.x);
+            cr_assert_eq(mixed[i].d.y, alone[i].d.y);
+        }
+
+    // The empty blocks among them still learn the move of their surroundings.
+    for (int i = center; i < center + 3; i++) {
+        cr_assert(mixed[i].ok);
+        cr_assert_float_eq(mixed[i].d.x, 3, .01);
+        cr_assert_float_eq(mixed[i].d.y, -2, .01);
+    }
 
     rewind_work(NULL);
 }

@@ -102,6 +102,14 @@ static inline void accumulate_four(float *restrict dst, const float *a, const fl
     }
 }
 
+// A block without pixels of its own holds only zeros. Counted, they would
+// weaken every peak around it.
+static bool votes(const Costs *c, const bool *use, int x, int y, int half) {
+    int i = y * c->w + x;
+
+    return use[i] && c->origins[i].x >= 0 && (half < 0 || ((x + y) & 1) == half);
+}
+
 static float *pool_rows(const Costs *c, const bool *use, const float *factors, const float *weights,
                         int radius, int half, const bool *needed) {
     int w = c->w, h = c->h;
@@ -123,7 +131,7 @@ static float *pool_rows(const Costs *c, const bool *use, const float *factors, c
 
             for (int j = imax(0, x - radius); j <= imin(w - 1, x + radius); j++) {
                 int i = y * w + j;
-                if (!use[i] || (half >= 0 && ((j + y) & 1) != half))
+                if (!votes(c, use, j, y, half))
                     continue;
 
                 float value = factors ? factors[i] : 1;
@@ -171,7 +179,7 @@ static float *pool_mass(const Costs *c, const bool *use, const float *factors, c
     for (int y = 0; y < c->h; y++)
         for (int x = 0; x < c->w; x++) {
             int i = y * c->w + x;
-            if (!use[i] || (half >= 0 && ((x + y) & 1) != half))
+            if (!votes(c, use, x, y, half))
                 continue;
 
             float value = factors ? factors[i] : 1;

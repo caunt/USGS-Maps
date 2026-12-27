@@ -415,6 +415,12 @@ static void evaluate(const Frame *f, const bool *eligible, const float *quality,
     if (fine) {
         sum = add_evidence(*fine, c);
 
+        // Without the zeros of blocks that have no pixels, chance peaks
+        // pass more often. Lower scores keep them as rare as with the zeros.
+        // An area compares them only with each other, whatever their scale.
+        for (size_t i = 0; i < n * BINS; i++)
+            sum.values[i] *= .87f;
+
         for (int pass = 0; pass < 2; pass++)
             refine_matches(use, reliable, sum, moves[pass]);
     }
