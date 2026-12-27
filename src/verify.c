@@ -244,6 +244,67 @@ bool area_shift(const Evidence *e, const Indices *group, Point *value) {
     return found;
 }
 
+// Can the ground of an area be matched? Then on three of its four sides the
+// blocks find the place that the other three sides name: their own best place
+// lies within 20 m of it, and they prefer it to the mean of all places by more
+// than one standard error. Only their own scores count, not positions that
+// lean on a wide surrounding. Waves and clouds hardly ever agree like that.
+bool sides_agree(const Evidence *e, const Tree *blocks, Point center) {
+    void *mark = checkpoint();
+    Indices near = around(blocks, center, AREA_RADIUS);
+    float *gain = temporary((size_t)near.n * BINS, sizeof(float));
+    int *side = temporary((size_t)near.n, sizeof(int)), n[4] = {0}, agree = 0;
+    double *sum = temporary(5 * BINS, sizeof(double)), *all = sum + 4 * BINS;
+
+    for (int i = 0; i < near.n; i++) {
+        Point p = sub(e->p[near.ids[i]], center);
+        const float *row = e->score + (size_t)near.ids[i] * BINS;
+        double mean = 0;
+
+        side[i] = (p.x > 0) * 2 + (p.y > 0);
+        n[side[i]]++;
+
+        for (int j = 0; j < BINS; j++)
+            mean += row[j] / (double)BINS;
+
+        for (int j = 0; j < BINS; j++) {
+            float value = gain[(size_t)i * BINS + j] = (float)(row[j] - mean);
+
+            sum[side[i] * BINS + j] += value;
+            all[j] += value;
+        }
+    }
+
+    for (int k = 0; k < 4; k++) {
+        if (n[k] < 5 || near.n - n[k] < 5)
+            continue;
+
+        double others[BINS], avg = 0, power = 0;
+
+        for (int j = 0; j < BINS; j++)
+            others[j] = all[j] - sum[k * BINS + j];
+
+        int there = max_index(others), own = max_index(sum + k * BINS);
+
+        for (int i = 0; i < near.n; i++)
+            if (side[i] == k) {
+                double value = gain[(size_t)i * BINS + there];
+
+                avg += value / n[k];
+                power += value * value / n[k];
+            }
+
+        double error = sqrt(fmax(0, power - avg * avg) / n[k]);
+
+        agree +=
+            hypot(own % SIDE - there % SIDE, own / SIDE - there / SIDE) <= 2 && avg > fmax(1e-6, error);
+    }
+
+    rewind_work(mark);
+
+    return agree >= 3;
+}
+
 static bool image_support(const Observations *e, const int *valid, Indices region, Point center,
                           Accuracy *result) {
     int n = region.n;
@@ -717,18 +778,32 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
     }
 
     Blocks exposed = join_blocks(jobs, count, false), ground = join_blocks(jobs, count, true);
+    Tree *blocks[3];
     bool *visible = temporary((size_t)areas.n, sizeof(bool));
     int skipped = 0;
 
+    for (int j = 0; j < 3; j++)
+        blocks[j] = tree_build(evidence[j].p, evidence[j].count);
+
     for (int k = 0; k < areas.n; k++) {
+        Point center = areas.centers[k];
         Neighbour near;
 
-        visible[k] = ground_around(&exposed, &ground, areas.centers[k]);
-        skipped += !visible[k];
+        visible[k] = ground_around(&exposed, &ground, center);
         // A window without matches is harmless only if no area needs it.
-        if (visible[k] && nearest(ground.index, areas.centers[k], 1, &near) &&
+        if (visible[k] && nearest(ground.index, center, 1, &near) &&
             *jobs[ground.window[near.i]].failure)
             miss(&misses, "%s", jobs[ground.window[near.i]].failure);
+
+        // Soft film shows too little fine detail and can be matched all the
+        // same. Matches may only add an area, and their absence excuses none.
+        bool matched = true;
+
+        for (int j = 0; j < 3 && matched && !visible[k]; j++)
+            matched = sides_agree(evidence + j, blocks[j], center);
+
+        visible[k] |= matched;
+        skipped += !visible[k];
     }
 
     if (skipped == areas.n)

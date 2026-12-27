@@ -301,6 +301,47 @@ Test(accuracy, a_place_has_to_beat_every_place_within_the_limit) {
     rewind_work(NULL);
 }
 
+// The blocks of an area see the ground in their own noise. Every side of the
+// area can claim a place of its own, or none.
+static bool matched(const int place[4]) {
+    enum { ACROSS = 16, N = ACROSS * ACROSS };
+
+    Evidence e = {
+        .count = N, .p = temporary(N, sizeof(Point)), .score = temporary(N * BINS, sizeof(float))};
+    Point center = pt(120. * ACROSS, 120. * ACROSS);
+    unsigned state = 7;
+
+    for (int i = 0; i < N; i++) {
+        int x = i % ACROSS, y = i / ACROSS, there = place[(x >= ACROSS / 2) * 2 + (y >= ACROSS / 2)];
+
+        e.p[i] = pt(240 * x + 120, 240 * y + 120);
+
+        for (int j = 0; j < BINS; j++) {
+            state = state * 1664525U + 1013904223U;
+            e.score[i * BINS + j] = (float)((state >> 16) / 65536. + (j == there ? .5 : 0));
+        }
+    }
+
+    bool found = sides_agree(&e, tree_build(e.p, N), center);
+
+    rewind_work(NULL);
+
+    return found;
+}
+
+Test(accuracy, an_area_shows_its_ground_by_matches_on_three_sides) {
+    int far = CENTER + 7;
+
+    cr_assert(matched((int[]){CENTER, CENTER, CENTER, CENTER}));
+    // An area that lies elsewhere shows its ground as well.
+    cr_assert(matched((int[]){far, far, far, far}));
+    cr_assert(matched((int[]){CENTER, CENTER, CENTER, -1}));
+    cr_assert_not(matched((int[]){CENTER, CENTER, -1, -1}));
+    cr_assert_not(matched((int[]){CENTER, far, CENTER - 7 * SIDE, CENTER + 7 * SIDE}));
+    // Noise alone has a best place too.
+    cr_assert_not(matched((int[]){-1, -1, -1, -1}));
+}
+
 // An area without information is measured on the clear blocks around it.
 Test(accuracy, an_empty_area_widens_its_circle) {
     enum { ACROSS = 60 };
