@@ -361,17 +361,26 @@ static void known_rays(Sweep *s, const Frame *f) {
 }
 
 // Fit the direction of the camera, its flight during the sweep and the row
-// that sweeps straight to points on the map and on the film.
-void fit_view(Frame *f, const Match *points, int n) {
-    enum { DIRECTION = 8, UNKNOWN = 11, PASSES = 16 };
+// that sweeps straight to points on the map and on the film, each with its
+// trust. The larger the empty share of the strip, the more of this do the
+// points leave open, and the more it is held to what is known.
+void fit_view(Frame *f, const Match *points, const double *trust, int n, double empty) {
+    enum { TILT = 6, DRIFT = 8, ROW = 10, UNKNOWN = 11, PASSES = 16, KNOWN = 5 };
 
     Camera *c = &f->camera;
     double unit = c->span.x / 2, tall = c->span.y / unit * cos(.7 * c->theta);
+    double wide = tan(c->theta),
+           steep = 2 * c->theta * (c->bounds[3] - c->bounds[1]) / (c->bounds[2] - c->bounds[0]) / tall;
     Matrix local = {{1 / unit, 0, -1, 0, 1 / unit, -c->span.y / 2 / unit, 0, 0, 1}};
-    double *terms = temporary(area(2 * n, UNKNOWN), sizeof(double));
-    double *rhs = temporary((size_t)(2 * n), sizeof(double)),
-           *weight = temporary((size_t)(2 * n), sizeof(double));
+    double *terms = temporary(area(2 * n + KNOWN, UNKNOWN), sizeof(double));
+    double *rhs = temporary((size_t)(2 * n + KNOWN), sizeof(double)),
+           *weight = temporary((size_t)(2 * n + KNOWN), sizeof(double));
     double *error = temporary((size_t)n, sizeof(double)), *order = temporary((size_t)n, sizeof(double));
+    Point tilt = f->tilt;
+    // Points are off by about 40 m, and all within one height of the strip
+    // are off together.
+    double hold = sqrt(empty * n * c->span.y / c->span.x) / unit;
+    double flight = c->span.y / 4 / unit, degree = M_PI / 180;
 
     for (int pass = 0; pass < PASSES; pass++) {
         Matrix back = compose(local, compose(inverse(c->camera), inverse(local)));
@@ -404,23 +413,54 @@ void fit_view(Frame *f, const Match *points, int n) {
                 row[3 * axis + 2] = 1 / depth;
                 row[6] = -value * view.x / depth;
                 row[7] = -value * view.y / depth;
-                row[DIRECTION + axis] = angle;
-                row[10] = -(back.v[3 * axis + 1] - value * back.v[7]) * tall / cos(angle) / depth;
+                row[DRIFT + axis] = angle;
+                row[ROW] = -(back.v[3 * axis + 1] - value * back.v[7]) * tall / cos(angle) / depth;
                 rhs[2 * i + axis] = value / depth;
-                weight[2 * i + axis] = 1 / (1 + error[i] * error[i] / (width * width));
+                weight[2 * i + axis] = trust[i] / (1 + error[i] * error[i] / (width * width));
             }
+        }
+
+        // A camera flies on by about the height of its strip while it turns
+        // around once, and the straight row lies on the film. The footprint
+        // gives the direction within .7 degrees, and without a usable one the
+        // first fit gives it.
+        const struct {
+            int term;
+            double value, loose;
+        } known[KNOWN] = {
+            {DRIFT, 0, flight},
+            {DRIFT + 1, 0, flight},
+            {ROW, -c->row, .5},
+            {TILT, f->tilt.x * wide, (1 + f->tilt.x * f->tilt.x) * degree * wide},
+            {TILT + 1, f->tilt.y * steep, (1 + f->tilt.y * f->tilt.y) * degree * steep},
+        };
+
+        int rows = 2 * n + (f->held ? KNOWN : KNOWN - 2);
+
+        for (int i = 2 * n; i < rows; i++) {
+            double *row = terms + (size_t)i * UNKNOWN;
+
+            memset(row, 0, UNKNOWN * sizeof(double));
+            row[known[i - 2 * n].term] = 1;
+            rhs[i] = known[i - 2 * n].value;
+            weight[i] = hold / known[i - 2 * n].loose;
         }
 
         double fit[UNKNOWN];
 
-        fit_linear(terms, rhs, weight, 2 * n, UNKNOWN, 1, fit);
-        memcpy(back.v, fit, DIRECTION * sizeof(double));
+        fit_linear(terms, rhs, weight, rows, UNKNOWN, 1, fit);
+        memcpy(back.v, fit, DRIFT * sizeof(double));
         back.v[8] = 1;
         c->camera = compose(inverse(local), compose(inverse(back), local));
-        c->drift = mul(pt(fit[8], fit[9]), unit);
-        c->row += fit[10];
-        locate_nadir(f);
+        c->drift = mul(pt(fit[DRIFT], fit[DRIFT + 1]), unit);
+        c->row += fit[ROW];
+        tilt = locate_nadir(f);
     }
+
+    if (!f->held)
+        f->tilt = tilt;
+
+    f->held = true;
 }
 
 // How far the landmarks around a column of the strip hold its curve, from 0 to
@@ -467,13 +507,28 @@ double refine_strip(Frame *f, const Image map[3], const Image photo[3]) {
     }
 
     Camera before = *c;
-
-    fit_view(f, points.a, points.n);
     double *support = temporary((size_t)f->w, sizeof(double)), power = 0;
+    double *trust = temporary((size_t)points.n, sizeof(double));
     double rate = accidental(4, 16) * s.candidates / f->w;
 
     for (int x = 0; x < f->w; x += 8 * PATCH)
         support[x] = curve_support(ties, rate, x, c->span.y * 2);
+
+    for (int i = 0; i < points.n; i++)
+        trust[i] = support[(int)ties.a[i * step].p.x / (8 * PATCH) * (8 * PATCH)];
+
+    double covered = 0, columns = 0;
+
+    for (int x = 0; x < f->w; x += 8 * PATCH)
+        if (x + f->origin.x >= 0 && x + f->origin.x < 4 * c->span.x) {
+            covered += support[x];
+            columns++;
+        }
+
+    if (!(covered > 0))
+        reject("inconsistent strip landmarks");
+
+    fit_view(f, points.a, trust, points.n, 1 - covered / columns);
 
     for (int y = 0; y < f->h; y += 8 * PATCH)
         for (int x = 0; x < f->w; x += 8 * PATCH) {

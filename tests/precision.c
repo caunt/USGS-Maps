@@ -968,7 +968,12 @@ Test(camera, finds_the_direction_and_the_flight_of_a_side_view) {
     c->drift = pt(0, 0);
     c->row = 0;
     locate_nadir(&f);
-    fit_view(&f, points, COLUMNS * ROWS);
+    double trust[COLUMNS * ROWS];
+
+    for (int i = 0; i < COLUMNS * ROWS; i++)
+        trust[i] = 1;
+
+    fit_view(&f, points, trust, COLUMNS * ROWS, 0);
     cr_assert_float_eq(1 / f.parallax, 4250, 10);
     cr_assert_lt(length(sub(c->nadir, truth.nadir)), 20);
     cr_assert_lt(length(sub(c->drift, truth.drift)), 10);
@@ -977,6 +982,54 @@ Test(camera, finds_the_direction_and_the_flight_of_a_side_view) {
     for (int i = 0; i < COLUMNS * ROWS; i++)
         if (i != 40)
             cr_assert_lt(length(sub(out_of_view(c, film_view(c, points[i].d)), points[i].p)), .25);
+
+    rewind_work(NULL);
+}
+
+Test(camera, landmarks_on_a_part_of_the_strip_do_not_turn_the_camera) {
+    enum { COLUMNS = 20, ROWS = 7, WRONG = 5, N = COLUMNS * ROWS };
+
+    Match points[N];
+    double trust[N];
+    Camera truth = side_view(.4);
+    unsigned state = 5;
+
+    for (int i = 0; i < N; i++) {
+        Point film = pt(i % COLUMNS * 1000, i / COLUMNS * 20000. / (ROWS - 1)), error;
+
+        state = 1664525U * state + 1013904223U;
+        error.x = (state >> 24) / 128. - 1;
+        state = 1664525U * state + 1013904223U;
+        error.y = (state >> 24) / 128. - 1;
+        points[i] = (Match){add(out_of_view(&truth, film_view(&truth, film)), error), film};
+        trust[i] = 1;
+    }
+
+    // A few false ones at the other end have no support.
+    for (int i = 0; i < WRONG; i++) {
+        points[i].d.x += 150000;
+        trust[i] = 0;
+    }
+
+    for (int held = 0; held < 2; held++) {
+        Frame f = {.aimed = true, .panorama = true, .held = held, .camera = side_view(.39)};
+        Camera *c = &f.camera;
+
+        c->drift = pt(0, 0);
+        c->row = 0;
+        f.tilt = locate_nadir(&f);
+        fit_view(&f, points, trust, N, .9);
+        Point first = locate_nadir(&f);
+
+        cr_assert(f.held);
+        cr_assert_lt(length(c->drift), 150);
+        cr_assert_lt(fabs(c->row), .5);
+        // Without a footprint the next fit starts from the first.
+        if (held)
+            cr_assert_lt(fabs(atan(first.x) - atan(f.tilt.x)), .02);
+        else
+            cr_assert_lt(length(sub(f.tilt, first)), 1e-9);
+    }
 
     rewind_work(NULL);
 }

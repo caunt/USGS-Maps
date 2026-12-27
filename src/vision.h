@@ -36,7 +36,8 @@ typedef struct {
     Bounds core, extent;
     double parallax; // One over the altitude of the camera, in the units of the span.
     double steepest; // The largest shift of a point on the ground per metre of height.
-    bool panorama, aimed, guided, narrow, blind, partial;
+    Point tilt;      // The direction of the camera that a fit is held to.
+    bool panorama, aimed, held, guided, narrow, blind, partial;
     Image reference, detail, road_evidence;
     struct FilmWindow **windows;
     Image *sheets;
@@ -268,7 +269,7 @@ Matrix resize_map(int w, int h, int out_w, int out_h);
 void align_overview(Frame *f);
 void model_bounds(Frame *f, Bounds box);
 Point aperture_origin(const Frame *f);
-void locate_nadir(Frame *f);
+Point locate_nadir(Frame *f);
 
 int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Image target, Point pad);
 bool place_strip(Frame *f, Bounds box, double width, int factor, const Image film[2], const Image map[2],
@@ -297,7 +298,7 @@ void smooth_coverage(Image source, Image dest, double sigma);
 void calibrate_sweep(Frame *f, Point *observed);
 bool uneven_terrain(Image heights, double steepest);
 void coarse(Frame *f, Image film, Image target, bool first);
-void fit_view(Frame *f, const Match *points, int n);
+void fit_view(Frame *f, const Match *points, const double *trust, int n, double empty);
 double curve_support(Matches ties, double rate, double x, double reach);
 double refine_strip(Frame *f, const Image map[3], const Image photo[3]);
 void relief(Frame *f, Matches matches, float *scores, Point *motion);

@@ -179,8 +179,9 @@ static void aim_sweep(Frame *f, const Point shape[4]) {
 }
 
 // Find the point below the camera and its altitude from the plane that maps
-// the ground into the view. Relief moves a point away from the nadir.
-void locate_nadir(Frame *f) {
+// the ground into the view. Relief moves a point away from the nadir. Return
+// the slope of the ground in the view, across and along the flight.
+Point locate_nadir(Frame *f) {
     Camera *c = &f->camera;
     const double *b = c->bounds;
     double half = tan(c->theta), unit = 2 * half / c->span.x;
@@ -203,6 +204,8 @@ void locate_nadir(Frame *f) {
 
         f->steepest = fmax(f->steepest, sqrt(1 - cosine * cosine) / fabs(cosine));
     }
+
+    return pt(x / z, y / z);
 }
 
 static void initial_model(Frame *f, Bounds box) {
@@ -266,14 +269,17 @@ static void initial_model(Frame *f, Bounds box) {
         if (f->aimed)
             aim_sweep(f, shape);
 
-        locate_nadir(f);
+        f->tilt = locate_nadir(f);
     }
+
+    f->held = f->aimed;
 
     // No camera looks that close to the horizon. Without a usable footprint
     // start from a sweep around the nadir.
     if (f->aimed && !(f->steepest < tan(1.4))) {
         c->camera = identity();
         c->curve = 0;
+        f->held = false;
         locate_nadir(f);
     }
 
