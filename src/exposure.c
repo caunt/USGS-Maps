@@ -244,6 +244,38 @@ static int boundary(const int *hist, int n, int pixels, bool reverse) {
     return edge;
 }
 
+// Film without a picture is even along the edge of the frame. A step inside
+// the photograph has fields, forest and roads on its dark side as well.
+static bool even_margin(const int *hist, int n, int pixels, bool reverse, int edge) {
+    double *level = temporary((size_t)n, sizeof(double));
+    int even = 0;
+
+    for (int i = 0; i < n; i++)
+        level[i] = line_level(hist + i * 256, pixels);
+
+    double picture = percentile(level, n, .8);
+
+    for (int i = 0; i < edge; i++) {
+        const int *line = hist + (reverse ? n - i - 1 : i) * 256;
+        int count = 0, low = -1, high = -1;
+
+        for (int value = 0; value < 256 && high < 0; value++) {
+            count += line[value];
+            if (low < 0 && count * 5 >= pixels)
+                low = value;
+
+            if (count * 5 >= pixels * 4)
+                high = value;
+        }
+
+        even += high - low < .15 * picture;
+    }
+
+    discard(level);
+
+    return edge > 0 && even * 2 >= edge;
+}
+
 Rect gate_bounds(Image im, int width, int height, Rect prior) {
     int *cols = temporary(area(im.w, 256), sizeof(int)), *rows = temporary(area(im.h, 256), sizeof(int));
 
@@ -256,9 +288,28 @@ Rect gate_bounds(Image im, int width, int height, Rect prior) {
 
     int left = boundary(cols, im.w, im.h, false), right = boundary(cols, im.w, im.h, true);
     int top = boundary(rows, im.h, im.w, false), bottom = boundary(rows, im.h, im.w, true);
+    bool lone_left = right < 0 && even_margin(cols, im.w, im.h, false, left),
+         lone_right = left < 0 && even_margin(cols, im.w, im.h, true, right),
+         lone_top = bottom < 0 && even_margin(rows, im.h, im.w, false, top),
+         lone_bottom = top < 0 && even_margin(rows, im.h, im.w, true, bottom);
 
     discard(cols);
     discard(rows);
+
+    // The frame continues on the next sheet where one side has no border.
+    // The other may then only cut the supplied extent further.
+    if (lone_left)
+        prior.left = imax(prior.left, (int)floor((double)left * width / im.w));
+
+    if (lone_right)
+        prior.right = imin(prior.right, width - (int)floor((double)right * width / im.w));
+
+    if (lone_top)
+        prior.top = imax(prior.top, (int)floor((double)top * height / im.h));
+
+    if (lone_bottom)
+        prior.bottom = imin(prior.bottom, height - (int)floor((double)bottom * height / im.h));
+
     // Opposite sides corroborate the gate; otherwise preserve the supplied extent.
     if (left >= 0 && right >= 0) {
         prior.left = (int)floor((double)left * width / im.w);
