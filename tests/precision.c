@@ -574,6 +574,52 @@ Test(registration, recovers_signed_translation_on_independent_blocks) {
     cr_assert(attempt(shifted_image, NULL));
 }
 
+typedef struct {
+    Image map[3], film[3];
+} Views;
+
+static void look_closer(void *arg) {
+    Views *v = arg;
+    Frame f = {.w = 2880, .h = 2304};
+
+    confirm_place(&f, v->map, v->film);
+}
+
+static void compare_ground(void *unused) {
+    enum { W = 720, H = 576 };
+
+    Views same = {.map[2] = image(W, H), .film[2] = image(W, H)}, other = {.film[2] = image(W, H)};
+    unsigned seed = 7;
+
+    for (int i = 0; i < W * H; i++) {
+        seed = seed * 1664525U + 1013904223U;
+        same.map[2].p[i] = (float)(seed >> 24) - 127.5f;
+        seed = seed * 1664525U + 1013904223U;
+        other.film[2].p[i] = (float)(seed >> 24) - 127.5f;
+    }
+
+    gaussian(same.map[2], same.map[2], 4, 0, false);
+    gaussian(other.film[2], other.film[2], 4, 0, false);
+
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            *at(same.film[2], x, y) = *at(same.map[2], imax(0, x - 8), imin(H - 1, y + 4));
+
+    for (int i = 0; i < 2; i++) {
+        same.map[i] = resize(same.map[2], W / (4 >> i), H / (4 >> i));
+        same.film[i] = resize(same.film[2], W / (4 >> i), H / (4 >> i));
+        other.film[i] = resize(other.film[2], W / (4 >> i), H / (4 >> i));
+    }
+
+    memcpy(other.map, same.map, sizeof other.map);
+    cr_assert(survive(look_closer, &same), "%s", failure_reason());
+    cr_assert_not(survive(look_closer, &other));
+}
+
+Test(registration, only_the_right_ground_foretells_its_landmarks) {
+    cr_assert(attempt(compare_ground, NULL), "%s", failure_reason());
+}
+
 static void unsafe_mesh(void *unused) {
     Grid g = new_grid(3, 3, pt(0, 0), 12);
 

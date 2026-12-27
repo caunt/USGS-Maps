@@ -277,8 +277,9 @@ static void sweep(void *arg) {
 
     if (pattern == EMPTY || pattern == WRONG_FOOTPRINT) {
         const Image strip[] = {film, film}, plan[] = {map, map};
+        Position part[2];
 
-        cr_assert_eq(place_strip(&frame, box, box.right, 1, strip, plan, pad), pattern != EMPTY);
+        cr_assert_eq(place_strip(&frame, box, box.right, 1, strip, plan, pad, part), pattern != EMPTY);
         c = frame.camera;
 
         for (int i = 0; i < 5 && pattern; i++) {

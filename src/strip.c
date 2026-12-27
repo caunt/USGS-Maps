@@ -636,16 +636,18 @@ static int strip_margin(const Camera *c) {
 
 // Every section scores each shift against the catalogue. The scores along a
 // line through the whole strip add up, so no section has to find the place
-// alone, and those under cloud or over the sea cannot outvote the others.
-enum { STRETCHES = 11, LEANS = 9, TURNS = 5, ZOOMS = 7, POOL = 3 };
+// alone. Where most of the strip lies under cloud, a run of three clear
+// neighbours still stands out, while all fifteen drown them.
+enum { STRETCHES = 11, LEANS = 9, TURNS = 5, ZOOMS = 7, POOL = 3, CLEAR = 3 };
 
 typedef struct {
     Image strip, map;    // Both bands of the film on the working plane, and of the map.
     int rows;            // The rows of one band of the film.
     int across, along;   // The largest shift in samples.
     Image fit[SECTIONS]; // Standard deviations above the mean of the section.
+    int run;             // The number of neighbouring sections that add up.
     double best[STRETCHES * LEANS];
-    int cell[STRETCHES * LEANS];
+    int cell[STRETCHES * LEANS], first[STRETCHES * LEANS];
 } Survey;
 
 static double middle_of(const Survey *s, int i) {
@@ -713,38 +715,41 @@ static void score_section(int i, void *arg) {
     rewind_work(mark);
 }
 
+static void add_section(Image total, const Survey *s, int i, int k, float weight) {
+    Image fit = s->fit[i];
+    double x = middle_of(s, i) / POOL;
+    int dx = (int)lrint(stretch_of(k) * x), dy = (int)lrint(lean_of(k) * x);
+
+    for (int v = imax(0, -dy); v < imin(fit.h, fit.h - dy); v++)
+        for (int u = imax(0, -dx); u < imin(fit.w, fit.w - dx); u++)
+            *at(total, u, v) += weight * *at(fit, u + dx, v + dy);
+}
+
 static void add_sections(int k, void *arg) {
     Survey *s = arg;
     void *mark = checkpoint();
     Image total = image(s->fit[0].w, s->fit[0].h);
 
-    for (int i = 0; i < SECTIONS; i++) {
-        Image fit = s->fit[i];
-        double x = middle_of(s, i) / POOL;
-        int dx = (int)lrint(stretch_of(k) * x), dy = (int)lrint(lean_of(k) * x);
+    s->best[k] = -INFINITY;
 
-        for (int v = imax(0, -dy); v < imin(fit.h, fit.h - dy); v++)
-            for (int u = imax(0, -dx); u < imin(fit.w, fit.w - dx); u++)
-                *at(total, u, v) += *at(fit, u + dx, v + dy);
+    for (int i = 0; i < SECTIONS; i++) {
+        add_section(total, s, i, k, 1);
+        if (i >= s->run)
+            add_section(total, s, i - s->run, k, -1);
+
+        if (i < s->run - 1)
+            continue;
+
+        for (int cell = 0; cell < total.w * total.h; cell++)
+            if (total.p[cell] > s->best[k]) {
+                s->best[k] = total.p[cell];
+                s->cell[k] = cell;
+                s->first[k] = i - s->run + 1;
+            }
     }
 
-    int top = 0;
-
-    for (int i = 1; i < total.w * total.h; i++)
-        if (total.p[i] > total.p[top])
-            top = i;
-
-    s->best[k] = total.p[top];
-    s->cell[k] = top;
     rewind_work(mark);
 }
-
-typedef struct {
-    Camera camera;
-    Point anchor;
-    double score, distance;
-    bool inside; // The whole strip lies in the searched area.
-} Position;
 
 static Image stacked(const Image bands[2]) {
     Image both = image(bands[0].w, 2 * bands[0].h);
@@ -759,9 +764,61 @@ static Matrix moved(Point p) {
     return (Matrix){{1, 0, p.x, 0, 1, p.y, 0, 0, 1}};
 }
 
-// Try one direction and size of the strip and keep them if they score better.
+// Keep the best place of a run of sections if it scores better.
+static void keep_place(Survey *s, int run, const Camera *c, Matrix rigid, Matrix turn, Position *place) {
+    s->run = run;
+    parallel_for(STRETCHES * LEANS, add_sections, s);
+    int best = 0;
+
+    for (int k = 1; k < STRETCHES * LEANS; k++)
+        if (s->best[k] > s->best[best])
+            best = k;
+
+    if (s->best[best] <= place->score)
+        return;
+
+    int u = s->cell[best] % s->fit[0].w, v = s->cell[best] / s->fit[0].w, first = s->first[best],
+        strongest_section = first;
+    double top = 0;
+    bool inside = true;
+
+    for (int i = first; i < first + run; i++) {
+        double x = middle_of(s, i) / POOL;
+        int a = u + (int)lrint(stretch_of(best) * x), b = v + (int)lrint(lean_of(best) * x);
+
+        if (a < 0 || b < 0 || a >= s->fit[0].w || b >= s->fit[0].h)
+            inside = false;
+        else if (*at(s->fit[i], a, b) > top) {
+            top = *at(s->fit[i], a, b);
+            strongest_section = i;
+        }
+    }
+
+    // The cell reaches over two pools of samples around its middle.
+    Point center = mul(c->span, .5),
+          shift =
+              mul(pt((u + 1) * POOL - .5 - s->across, (v + 1) * POOL - .5 - s->along), DOWNSAMPLE / 4);
+    Matrix slope = compose(moved(center),
+                           compose((Matrix){{1 + stretch_of(best), 0, 0, lean_of(best), 1, 0, 0, 0, 1}},
+                                   moved(mul(center, -1))));
+    // The working plane follows the strip. What is left bends the view.
+    Matrix left = compose(inverse(rigid), compose(slope, turn));
+
+    *place = (Position){.camera = *c,
+                        .score = s->best[best],
+                        .distance = length(shift) * 40,
+                        .first = first,
+                        .inside = inside};
+    place->camera.axis = compose(inverse(compose(moved(shift), rigid)), c->axis);
+    place->camera.camera = compose(c->camera, inverse(left));
+    place->camera.nadir = project(left, c->nadir);
+    place->anchor =
+        mul(project(left, add(center, pt(middle_of(s, strongest_section) * DOWNSAMPLE / 4, 0))), 4);
+}
+
+// Try one direction and size of the strip.
 static void try_turn(const Camera *c, Bounds box, int factor, const Image film[2], Image map, Point pad,
-                     double angle, double zoom, Position *place) {
+                     double angle, double zoom, Position *whole, Position *part) {
     void *mark = checkpoint();
     Point center = mul(c->span, .5);
     Matrix spin = {{cos(angle), -sin(angle), 0, sin(angle), cos(angle), 0, 0, 0, 1}};
@@ -788,63 +845,34 @@ static void try_turn(const Camera *c, Bounds box, int factor, const Image film[2
         s.fit[i] = image(2 * s.across / POOL, 2 * s.along / POOL);
 
     parallel_for(SECTIONS, score_section, &s);
-    parallel_for(STRETCHES * LEANS, add_sections, &s);
-    int best = 0;
-
-    for (int k = 1; k < STRETCHES * LEANS; k++)
-        if (s.best[k] > s.best[best])
-            best = k;
-
-    if (s.best[best] > place->score) {
-        int u = s.cell[best] % s.fit[0].w, v = s.cell[best] / s.fit[0].w, strongest_section = 0;
-        double top = 0;
-        bool inside = true;
-
-        for (int i = 0; i < SECTIONS; i++) {
-            double x = middle_of(&s, i) / POOL;
-            int a = u + (int)lrint(stretch_of(best) * x), b = v + (int)lrint(lean_of(best) * x);
-
-            if (a < 0 || b < 0 || a >= s.fit[0].w || b >= s.fit[0].h)
-                inside = false;
-            else if (*at(s.fit[i], a, b) > top) {
-                top = *at(s.fit[i], a, b);
-                strongest_section = i;
-            }
-        }
-
-        // The cell reaches over two pools of samples around its middle.
-        Point shift =
-            mul(pt((u + 1) * POOL - .5 - s.across, (v + 1) * POOL - .5 - s.along), DOWNSAMPLE / 4);
-        Matrix slope = compose(
-            moved(center), compose((Matrix){{1 + stretch_of(best), 0, 0, lean_of(best), 1, 0, 0, 0, 1}},
-                                   moved(mul(center, -1))));
-        // The working plane follows the strip. What is left bends the view.
-        Matrix left = compose(inverse(rigid), compose(slope, turn));
-
-        *place = (Position){
-            .camera = *c, .score = s.best[best], .distance = length(shift) * 40, .inside = inside};
-        place->camera.axis = compose(inverse(compose(moved(shift), rigid)), c->axis);
-        place->camera.camera = compose(c->camera, inverse(left));
-        place->camera.nadir = project(left, c->nadir);
-        place->anchor =
-            mul(project(left, add(center, pt(middle_of(&s, strongest_section) * DOWNSAMPLE / 4, 0))), 4);
-    }
-
+    keep_place(&s, SECTIONS, c, rigid, turn, whole);
+    keep_place(&s, CLEAR, c, rigid, turn, part);
     rewind_work(mark);
+}
+
+static void take_place(Frame *f, const Position *place) {
+    f->camera = place->camera;
+    f->anchor = place->anchor;
+    frame_axes(f);
 }
 
 // The film turned the wrong way round fits nowhere, so its best place shows
 // what chance can reach. Accept only a place that clearly beats it.
 // On 28 films wrong places scored up to 1.16 times as much, right ones at
 // least 1.26 times.
+//
+// The best three sections of each way round go to part. They beat chance too
+// easily to be taken as they are.
 bool place_strip(Frame *f, Bounds box, double width, int factor, const Image film[2], const Image map[2],
-                 Point pad) {
+                 Point pad, Position part[2]) {
     void *mark = checkpoint();
     Image both = stacked(map);
     Position place[2] = {{.score = 0}, {.score = 0}};
     double missing = box.right - box.left - width;
     // Unless much of the sweep is missing, it hardly matters which end.
     int phases = missing < -.05 * width ? 5 : 1;
+
+    part[0] = part[1] = (Position){.score = 0};
 
     for (int k = 0; k < 2 * phases * TURNS * ZOOMS; k++) {
         int way = k % 2, turn = k / 2 % TURNS, zoom = k / 2 / TURNS % ZOOMS,
@@ -855,7 +883,7 @@ bool place_strip(Frame *f, Bounds box, double width, int factor, const Image fil
         c.bounds[0] = box.left + missing * (phases > 1 ? phase / 4. : .5);
         c.bounds[2] = c.bounds[0] + width;
         try_turn(&c, box, factor, film, both, pad, .04 * (turn - TURNS / 2),
-                 1 + .04 * (zoom - ZOOMS / 2), place + way);
+                 1 + .04 * (zoom - ZOOMS / 2), place + way, part + way);
     }
 
     rewind_work(mark);
@@ -867,9 +895,7 @@ bool place_strip(Frame *f, Bounds box, double width, int factor, const Image fil
     if (!best->inside || !(best->score > 1.2 * chance))
         return false;
 
-    f->camera = best->camera;
-    f->anchor = best->anchor;
-    frame_axes(f);
+    take_place(f, best);
 
     return true;
 }
@@ -904,10 +930,54 @@ static void hide_cloud(Image photo) {
     discard(cloud.p);
 }
 
+typedef struct {
+    Frame part;
+    Image map[LEVELS], film[LEVELS];
+} Closeup;
+
+static void compare(void *arg) {
+    Closeup *e = arg;
+
+    confirm_place(&e->part, e->map, e->film);
+}
+
+// Look closer at the sections that found a place, and a little around them.
+static bool confirmed(const Frame *f, const Position *place, Bounds box, int factor, Texture film) {
+    void *mark = checkpoint();
+    Closeup e = {.part = *f};
+    Frame *part = &e.part;
+
+    part->camera = place->camera;
+    frame_axes(part);
+    double section = part->camera.span.x * 4 / SECTIONS, height = part->camera.span.y * 4;
+    int beside = (int)ceil(.5 * section / 144) * 144, above = (int)ceil(.3 * height / 144) * 144;
+
+    part->origin = pt(floor(place->first * section) - beside, -above);
+    part->w = (int)ceil(CLEAR * section / 144) * 144 + 2 * beside;
+    part->h = (int)ceil(height / 144) * 144 + 2 * above;
+    Texture map = filter_texture(esri(part, WIDE_PITCH), PATCH / WIDE_PITCH, false);
+
+    for (int i = 0; i < LEVELS; i++) {
+        int step = DOWNSAMPLE >> i;
+
+        e.map[i] = texture_band(map, step / WIDE_PITCH);
+        e.film[i] = overlay(&part->camera, box, factor, texture_band(film, step / WIDE_PITCH), e.map[i],
+                            step, mul(part->origin, -1));
+    }
+
+    bool same = survive(compare, &e);
+
+    log_line("Sections %d to %d at %.1f km %s", place->first + 1, place->first + CLEAR,
+             place->distance / 1000, same ? "show the same ground" : failure_reason());
+    rewind_work(mark);
+
+    return same;
+}
+
 // The catalogue can be tens of kilometres off. Look ever farther around its
 // footprint, on pixels of 20 m.
 static void search_wider(Frame *f, Bounds box, double width, int factor) {
-    enum { FARTHEST = 8000 };
+    enum { NEAREST = 2000, ROUNDS = 3 };
 
     void *mark = checkpoint();
     const Camera *c = &f->camera;
@@ -916,24 +986,38 @@ static void search_wider(Frame *f, Bounds box, double width, int factor) {
     hide_cloud(photo);
     wide_bands(photo, false, film);
     discard(photo.p);
+    Position part[ROUNDS][2];
 
-    for (int reach = FARTHEST / 4;; reach *= 2) {
+    for (int i = 0; i < ROUNDS; i++) {
         void *round = checkpoint();
-        double pad = ceil(reach / 144.) * 144;
+        double pad = ceil((NEAREST << i) / 144.) * 144;
         Point around_strip = pt(pad, pad + strip_margin(c));
         Image map[2];
 
         strip_map(f, around_strip, true, 2, map);
-        if (place_strip(f, box, width, factor, film, map, around_strip))
-            break;
+        if (place_strip(f, box, width, factor, film, map, around_strip, part[i])) {
+            rewind_work(mark);
 
-        if (reach >= FARTHEST)
-            reject("no recognisable ground");
+            return;
+        }
 
         rewind_work(round);
     }
 
-    rewind_work(mark);
+    // Too little of the strip shows ground to stand out from chance. Let the
+    // landmarks of its clearest part decide, from the nearest place on.
+    photo = panorama(c, box, WIDE_PITCH * factor);
+    Texture texture = filter_texture(photo, 0, false);
+
+    for (int i = 0; i < 2 * ROUNDS; i++)
+        if (confirmed(f, &part[i / 2][i % 2], box, factor, texture)) {
+            take_place(f, &part[i / 2][i % 2]);
+            rewind_work(mark);
+
+            return;
+        }
+
+    reject("no recognisable ground");
 }
 
 // The metres between two places of the same strip, taken in its middle, which

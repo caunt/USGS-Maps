@@ -290,8 +290,18 @@ Point aperture_origin(const Frame *f);
 Point locate_nadir(Frame *f);
 
 int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Image target, Point pad);
+
+// A place for the strip, and how well it fits.
+typedef struct {
+    Camera camera;
+    Point anchor;
+    double score, distance;
+    int first;   // The first of its sections.
+    bool inside; // All of it lies in the searched area.
+} Position;
+
 bool place_strip(Frame *f, Bounds box, double width, int factor, const Image film[2], const Image map[2],
-                 Point pad);
+                 Point pad, Position part[2]);
 void find_strip(Frame *f, Bounds box, double full_width);
 int overview_factor(Bounds box, double span);
 Bounds film_extent(const Camera *c);
@@ -319,6 +329,7 @@ void coarse(Frame *f, Image film, Image target, bool first);
 void fit_view(Frame *f, const Match *points, const double *trust, int n, double empty);
 double curve_support(Matches ties, double rate, double x, double reach);
 double refine_strip(Frame *f, const Image map[3], const Image photo[3]);
+void confirm_place(const Frame *f, const Image map[3], const Image photo[3]);
 void relief(Frame *f, Matches matches, float *scores, Point *motion);
 void fit_parallax(const Frame *f, Grid terrain, Matches matches, const float *scores, Point *motion);
 void terrain_motion(Grid *grid, Matches patches_here, int step);

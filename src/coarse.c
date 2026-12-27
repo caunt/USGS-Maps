@@ -2,7 +2,7 @@
 #include <string.h>
 
 typedef struct {
-    int w, h, n, candidates;
+    int w, h, n, candidates, foreseen;
     bool narrow, limit_curvature, placed;
     double coefficients[22];
     Image heights;
@@ -98,6 +98,10 @@ static double accidental(int step, int radius) {
     return M_PI * reach * reach / (side * side);
 }
 
+static bool agrees(const Sweep *s, Match m, int step) {
+    return length(sub(predict(s, m.p), m.d)) <= imax(6, step * 2);
+}
+
 // Move the landmarks that the sweep predicts to the front, and count them.
 static int agreeing(const Sweep *s, Matches pairs, int step) {
     int n = 0;
@@ -105,7 +109,7 @@ static int agreeing(const Sweep *s, Matches pairs, int step) {
     for (int i = 0; i < pairs.n; i++) {
         Match m = pairs.a[i];
 
-        if (length(sub(predict(s, m.p), m.d)) > imax(6, step * 2))
+        if (!agrees(s, m, step))
             continue;
 
         pairs.a[i] = pairs.a[n];
@@ -152,6 +156,11 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
     pairs.n = used;
     if (pairs.n < 20)
         reject("too few independent strip landmarks");
+
+    s->foreseen = 0;
+
+    for (int i = 0; i < pairs.n; i++)
+        s->foreseen += agrees(s, pairs.a[i], step);
 
     if (initial && !seed_pose(s, pairs, step))
         reject("inconsistent image landmarks");
@@ -586,6 +595,20 @@ double refine_strip(Frame *f, const Image map[3], const Image photo[3]) {
     rewind_keeping(mark, rest.a);
 
     return left;
+}
+
+// Does the ground at a place look like the film? A fit bends towards matches
+// by accident, so count the landmarks of the finest picture that agree with
+// the fit of the coarser ones, before they take part in it. None of 207
+// places on wrong ground had more than 5.3 %, 46 of 47 right ones at least 13 %.
+void confirm_place(const Frame *f, const Image map[3], const Image photo[3]) {
+    Sweep s = {.w = f->w, .h = f->h, .n = 8};
+
+    for (int i = 0; i < 3; i++)
+        follow_strip(&s, map[i], photo[i], 16 >> i, !i);
+
+    if (s.foreseen < imax(30, s.candidates / 10))
+        reject("accidental strip landmarks");
 }
 
 void coarse(Frame *f, Image film, Image target, bool first) {
