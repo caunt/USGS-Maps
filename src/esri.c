@@ -126,8 +126,6 @@ static void blit(unsigned char *dst, int pitch, const unsigned char *pixels) {
 
 // The server only offers HTTP/1.1, and a new connection takes as long as a
 // request. Keep each connection open for the next region of the map.
-typedef struct Client Client;
-
 struct Client {
     Client *next;
     CURL *curl;
@@ -138,7 +136,7 @@ struct Client {
 static Client *idle;
 static pthread_mutex_t clients = PTHREAD_MUTEX_INITIALIZER;
 
-static Client *take_client(void) {
+Client *take_client(void) {
     pthread_mutex_lock(&clients);
     Client *c = idle;
     CURL *curl = c ? NULL : curl_easy_init();
@@ -163,38 +161,42 @@ static Client *take_client(void) {
     return c;
 }
 
-static void return_client(Client *c) {
+void return_client(Client *c) {
     pthread_mutex_lock(&clients);
     c->next = idle;
     idle = c;
     pthread_mutex_unlock(&clients);
 }
 
-// A missing tile is different from a timeout or an invalid response.
-// Both sources use the same Web Mercator grid and row/column order. Only
-// cache an image under the source, zoom and position it was requested from.
-static long fetch(Client *c, TileSource source, int z, int x, int y, unsigned char *gray) {
+static bool unwanted(Wanted t) {
+    return scan_stopped() || atomic_load(t.cancelled);
+}
+
+// Seconds to wait before a silent server is asked again, or -1 to give up.
+// A server that asks for a longer wait than the time left is not asked again.
+int retry_delay(int failures, int64_t requested, double elapsed) {
+    enum { PATIENCE = 300, LONGEST = 60 };
+
+    int left = (int)ceil(PATIENCE - elapsed);
+
+    if (left <= 0 || requested > left)
+        return -1;
+
+    return requested > 0 ? (int)requested : imin(left, imin(LONGEST, 1 << imin(failures, 6)));
+}
+
+// A server that does not answer may be back in a few minutes. One that sends
+// a broken image has answered, and gets five attempts.
+long request_tile(Client *c, const char *url, Wanted t, unsigned char *gray) {
+    enum { ATTEMPTS = 5 };
+
     CURL *curl = c->curl;
     Bytes *data = &c->bytes;
-    int64_t key = tile_key(source, z, x, y);
-    char url[192];
-
-    data->used = read_cached_tile(&c->disk_cache, key, data->data, MAX_BYTES);
-    if (decode(data, gray))
-        return 200;
-
-    if (source == WORLD_IMAGERY)
-        snprintf(url, sizeof url, ESRI "%d/%d/%d?blankTile=false", z, y, x);
-    else
-        snprintf(url, sizeof url,
-                 "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/%d/%d/%d.jpg", z,
-                 y, x);
+    int broken = 0;
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
 
-    enum { ATTEMPTS = 5 };
-
-    for (int i = 0; i < ATTEMPTS && !scan_stopped(); i++) {
+    for (int i = 0; !unwanted(t); i++) {
         // Reopen a failed connection, retaining normal reuse for subsequent tiles.
         curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, i ? 1L : 0L);
         data->used = 0;
@@ -202,15 +204,12 @@ static long fetch(Client *c, TileSource source, int z, int x, int y, unsigned ch
         long status = 0;
 
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-        if (answer == CURLE_OK && status == 200 && decode(data, gray)) {
-            if (data->intact)
-                cache_tile(&c->disk_cache, key, data->data, data->used);
+        if (answer == CURLE_OK && status == 200) {
+            if (decode(data, gray))
+                return status;
 
-            return status;
+            broken++;
         }
-
-        if (answer == CURLE_OK && status == 404)
-            return status;
 
         if (status >= 400 && status < 500 && status != 408 && status != 429)
             return status;
@@ -218,17 +217,47 @@ static long fetch(Client *c, TileSource source, int z, int x, int y, unsigned ch
         curl_off_t after = 0;
 
         curl_easy_getinfo(curl, CURLINFO_RETRY_AFTER, &after);
-        if (i + 1 == ATTEMPTS || after > 30 || scan_stopped()) {
+        int delay = retry_delay(i, after, omp_get_wtime() - t.since);
+
+        if (delay < 0 || broken == ATTEMPTS) {
             if (answer != CURLE_OK)
                 return -(long)answer;
 
             return status == 200 ? 0 : status;
         }
 
-        sleep(after > 0 ? (unsigned)after : 1u << i);
+        for (; delay > 0 && !unwanted(t); delay--)
+            sleep(1);
     }
 
     return 0;
+}
+
+// A missing tile is different from a timeout or an invalid response.
+// Both sources use the same Web Mercator grid and row/column order. Only
+// cache an image under the source, zoom and position it was requested from.
+static long fetch(Client *c, TileSource source, Wanted t, unsigned char *gray) {
+    Bytes *data = &c->bytes;
+    int64_t key = tile_key(source, t.z, t.x, t.y);
+    char url[192];
+
+    data->used = read_cached_tile(&c->disk_cache, key, data->data, MAX_BYTES);
+    if (decode(data, gray))
+        return 200;
+
+    if (source == WORLD_IMAGERY)
+        snprintf(url, sizeof url, ESRI "%d/%d/%d?blankTile=false", t.z, t.y, t.x);
+    else
+        snprintf(url, sizeof url,
+                 "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/%d/%d/%d.jpg",
+                 t.z, t.y, t.x);
+
+    long status = request_tile(c, url, t, gray);
+
+    if (status == 200 && data->intact)
+        cache_tile(&c->disk_cache, key, data->data, data->used);
+
+    return status;
 }
 
 // A child pixel centre is at (i + .5) / 2 - .5 in its parent quadrant.
@@ -250,7 +279,8 @@ void tile_quadrant(const unsigned char *parent, int x, int y, unsigned char *out
     }
 }
 
-static bool tile(Client *c, int z, int x, int y, unsigned char *dst, int pitch) {
+static bool tile(Client *c, Wanted t, unsigned char *dst, int pitch) {
+    int z = t.z, x = t.x, y = t.y;
     uint64_t key = ((uint64_t)z << 40) | ((uint64_t)x << 20) | (uint64_t)y;
     uint64_t h = key * UINT64_C(11400714819323198485);
     Bucket *group = &memory_cache[(h ^ (h >> 19) ^ (h >> 35)) % BUCKETS];
@@ -271,21 +301,21 @@ static bool tile(Client *c, int z, int x, int y, unsigned char *dst, int pitch) 
     }
 
     unsigned char *gray = allocate(TILE_PX, TILE_PX);
-    long primary = fetch(c, WORLD_IMAGERY, z, x, y, gray), alternate = 0, parent = 0;
+    long primary = fetch(c, WORLD_IMAGERY, t, gray), alternate = 0, parent = 0;
 
-    if (primary != 200 && !scan_stopped()) {
+    if (primary != 200 && !unwanted(t)) {
         // Avoid bursts of concurrent requests along an entire coastline.
         pthread_mutex_lock(&sentinel);
-        alternate = fetch(c, SENTINEL, z, x, y, gray);
+        alternate = fetch(c, SENTINEL, t, gray);
         pthread_mutex_unlock(&sentinel);
     }
 
     // Some ocean tiles stop one zoom level earlier. Only use an actual
     // parent image after a confirmed missing child and no same-level source.
-    if (primary == 404 && alternate != 200 && z > 0 && !scan_stopped()) {
+    if (primary == 404 && alternate != 200 && z > 0 && !unwanted(t)) {
         unsigned char *pixels = allocate(TILE_PX, TILE_PX);
 
-        parent = fetch(c, WORLD_IMAGERY, z - 1, x / 2, y / 2, pixels);
+        parent = fetch(c, WORLD_IMAGERY, (Wanted){z - 1, x / 2, y / 2, t.since, t.cancelled}, pixels);
         if (parent == 200)
             tile_quadrant(pixels, x, y, gray);
 
@@ -293,7 +323,7 @@ static bool tile(Client *c, int z, int x, int y, unsigned char *dst, int pitch) 
     }
 
     if (primary != 200 && alternate != 200 && parent != 200) {
-        if (!scan_stopped())
+        if (!unwanted(t))
             log_line("Unavailable reference tile %d/%d/%d (Esri %ld, Sentinel %ld, parent %ld)", z, y, x,
                      primary, alternate, parent);
 
@@ -363,7 +393,10 @@ static void *fill(void *arg) {
         int pitch = m->width * TILE_PX;
         size_t offset = ((size_t)y * pitch + x) * TILE_PX;
 
-        if (!tile(client, m->z, m->x0 + x, m->y0 + y, m->image + offset, pitch))
+        // The time also runs while other workers use the same server.
+        Wanted wanted = {m->z, m->x0 + x, m->y0 + y, omp_get_wtime(), &m->failed};
+
+        if (!tile(client, wanted, m->image + offset, pitch))
             atomic_store(&m->failed, true);
     }
 
@@ -437,6 +470,9 @@ static void map_region(const Frame *f, Image dst, int left, int top, int w, int 
             n++;
 
     fill(&mosaic);
+    // Only this thread notices that another part of the scan has failed.
+    if (scan_stopped())
+        atomic_store(&mosaic.failed, true);
 
     for (int j = 0; j < n; j++)
         pthread_join(workers[j], NULL);

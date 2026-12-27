@@ -163,6 +163,19 @@ Image warp_image(Image source, Matrix map, int w, int h);
 Image esri(const Frame *frame, double pitch);
 void tile_quadrant(const unsigned char *parent, int x, int y, unsigned char *out);
 
+typedef struct Client Client;
+
+typedef struct {
+    int z, x, y;
+    double since; // When the tile was first needed, in seconds.
+    const atomic_bool *cancelled;
+} Wanted;
+
+Client *take_client(void);
+void return_client(Client *c);
+int retry_delay(int failures, int64_t requested, double elapsed);
+long request_tile(Client *c, const char *url, Wanted t, unsigned char *gray);
+
 typedef struct {
     sqlite3 *db;
     sqlite3_stmt *find, *insert;

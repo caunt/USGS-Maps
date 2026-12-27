@@ -1,11 +1,14 @@
 #include "vision.h"
+#include <arpa/inet.h>
 #include <criterion/criterion.h>
 #include <png.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -273,6 +276,22 @@ static unsigned char shade(int x, int y) {
     return (unsigned char)(20 + (x / 3 + y / 5 + x / 256 * 7) % 200);
 }
 
+enum { MAX_TILE = 100000 };
+
+static size_t encode_tile(int tx, int ty, unsigned char encoded[MAX_TILE]) {
+    unsigned char pixels[256 * 256];
+    png_image image = {
+        .version = PNG_IMAGE_VERSION, .width = 256, .height = 256, .format = PNG_FORMAT_GRAY};
+    png_alloc_size_t n = MAX_TILE;
+
+    for (int i = 0; i < 256 * 256; i++)
+        pixels[i] = shade(tx * 256 + i % 256, ty * 256 + i / 256);
+
+    cr_assert(png_image_write_to_memory(&image, encoded, &n, 0, pixels, 0, NULL));
+
+    return n;
+}
+
 static void cached_map(void *unused) {
     enum { SIDE_PX = 300, LEFT = 256 * 8200 + 200, TOP = 256 * 5600 + 130 };
 
@@ -296,15 +315,9 @@ Test(disk_cache, supplies_the_reference_map_without_a_download) {
 
     for (int ty = 5598; ty < 5604; ty++)
         for (int tx = 8198; tx < 8204; tx++) {
-            unsigned char pixels[256 * 256], encoded[100000];
-            png_image image = {
-                .version = PNG_IMAGE_VERSION, .width = 256, .height = 256, .format = PNG_FORMAT_GRAY};
-            png_alloc_size_t n = sizeof encoded;
+            unsigned char encoded[MAX_TILE];
+            size_t n = encode_tile(tx, ty, encoded);
 
-            for (int i = 0; i < 256 * 256; i++)
-                pixels[i] = shade(tx * 256 + i % 256, ty * 256 + i / 256);
-
-            cr_assert(png_image_write_to_memory(&image, encoded, &n, 0, pixels, 0, NULL));
             cache_tile(&cache, tile_key(WORLD_IMAGERY, 14, tx, ty), encoded, n);
         }
 
@@ -318,4 +331,147 @@ Test(disk_cache, supplies_the_reference_map_without_a_download) {
         if (i)
             release_tile_caches();
     }
+}
+
+typedef struct {
+    int listener, silence; // Seconds without an answer.
+    const char *status;
+    const unsigned char *body;
+    size_t size;
+    atomic_int requests;
+    atomic_bool cancelled;
+    char url[64];
+} MapServer;
+
+// A bound socket refuses connections until it listens.
+static void *answer(void *arg) {
+    MapServer *s = arg;
+
+    if (s->silence) {
+        sleep((unsigned)s->silence);
+        cr_assert_eq(listen(s->listener, 8), 0);
+    }
+
+    for (int c; (c = accept(s->listener, NULL, NULL)) >= 0; close(c)) {
+        char request[4096];
+
+        cr_assert_gt(read(c, request, sizeof request), 0);
+        atomic_fetch_add(&s->requests, 1);
+        dprintf(c, "HTTP/1.1 %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", s->status,
+                s->size);
+        cr_assert_eq(write(c, s->body, s->size), (ssize_t)s->size);
+    }
+
+    return NULL;
+}
+
+static void bind_server(MapServer *s) {
+    struct sockaddr_in place = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t size = sizeof place;
+
+    s->listener = socket(AF_INET, SOCK_STREAM, 0);
+    cr_assert_geq(s->listener, 0);
+    cr_assert_eq(bind(s->listener, (struct sockaddr *)&place, size), 0);
+    cr_assert_eq(getsockname(s->listener, (struct sockaddr *)&place, &size), 0);
+    snprintf(s->url, sizeof s->url, "http://127.0.0.1:%d/tile", ntohs(place.sin_port));
+    if (!s->silence)
+        cr_assert_eq(listen(s->listener, 8), 0);
+}
+
+static long ask(MapServer *s, unsigned char *gray, double *seconds) {
+    pthread_t thread;
+    Client *client = take_client();
+    double start = omp_get_wtime();
+
+    bind_server(s);
+    cr_assert_eq(pthread_create(&thread, NULL, answer, s), 0);
+    long status =
+        request_tile(client, s->url, (Wanted){.since = start, .cancelled = &s->cancelled}, gray);
+
+    *seconds = omp_get_wtime() - start;
+    return_client(client);
+    release_tile_caches();
+    shutdown(s->listener, SHUT_RDWR);
+    pthread_join(thread, NULL);
+    close(s->listener);
+
+    return status;
+}
+
+Test(map_server, a_tile_arrives_when_the_server_is_back) {
+    unsigned char encoded[MAX_TILE], gray[256 * 256];
+    double seconds;
+
+    archive();
+    // Five attempts within 15 seconds would miss this answer.
+    MapServer server = {
+        .silence = 18, .status = "200 OK", .body = encoded, .size = encode_tile(8200, 5600, encoded)};
+
+    cr_assert_eq(ask(&server, gray, &seconds), 200);
+    cr_assert_eq(atomic_load(&server.requests), 1);
+    cr_assert_gt(seconds, 18);
+    cr_assert_eq(gray[256 * 7 + 9], shade(8200 * 256 + 9, 5600 * 256 + 7));
+}
+
+Test(map_server, a_missing_tile_is_final) {
+    unsigned char gray[256 * 256];
+    double seconds;
+    MapServer server = {.status = "404 Not Found", .body = gray};
+
+    archive();
+    cr_assert_eq(ask(&server, gray, &seconds), 404);
+    cr_assert_eq(atomic_load(&server.requests), 1);
+}
+
+Test(map_server, a_broken_image_gets_five_attempts) {
+    unsigned char gray[256 * 256], noise[BYTES];
+    double seconds;
+    MapServer server = {.status = "200 OK", .body = noise, .size = BYTES};
+
+    archive();
+    pattern(1, noise);
+    cr_assert_eq(ask(&server, gray, &seconds), 0);
+    cr_assert_eq(atomic_load(&server.requests), 5);
+}
+
+static void *cancel(void *arg) {
+    MapServer *s = arg;
+
+    while (!atomic_load(&s->requests))
+        sleep(1);
+
+    atomic_store(&s->cancelled, true);
+
+    return NULL;
+}
+
+Test(map_server, a_cancelled_request_stops_waiting) {
+    unsigned char gray[256 * 256];
+    pthread_t thread;
+    double seconds;
+    MapServer server = {.status = "503 Service Unavailable\r\nRetry-After: 100", .body = gray};
+
+    archive();
+    cr_assert_eq(pthread_create(&thread, NULL, cancel, &server), 0);
+    cr_assert_neq(ask(&server, gray, &seconds), 200);
+    pthread_join(thread, NULL);
+    cr_assert_eq(atomic_load(&server.requests), 1);
+    cr_assert_lt(seconds, 30);
+}
+
+Test(map_server, a_silent_server_is_asked_for_five_minutes) {
+    int elapsed = 0, previous = 0;
+
+    for (int i = 0, wait; (wait = retry_delay(i, 0, elapsed)) >= 0; i++) {
+        cr_assert_gt(wait, 0);
+        cr_assert_leq(wait, 60);
+        cr_assert(wait >= previous || elapsed + wait == 300);
+        elapsed += wait;
+        previous = wait;
+    }
+
+    cr_assert_eq(elapsed, 300);
+    cr_assert_eq(retry_delay(0, 40, 0), 40);
+    cr_assert_eq(retry_delay(0, 200, 0), 200);
+    cr_assert_eq(retry_delay(0, 90, 250), -1);
 }
