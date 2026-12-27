@@ -542,6 +542,19 @@ static void shifted_image(void *unused) {
     quantiles(scaled, rough.n, q);
     cr_assert_lt(q[2], .3);
 
+    // Pixels of half the pitch halve it. Only training patches get scores.
+    Costs gathered = gathered_scores(reference, film);
+    Matches near = shifts(reduce_image(film, 2), reduce_image(reference, 2), &gathered, 4, false, NULL);
+    double *halved = temporary((size_t)near.n, sizeof(double));
+
+    for (int i = 0; i < near.n; i++) {
+        cr_assert_not(reserved((int)near.a[i].p.x / PATCH, (int)near.a[i].p.y / PATCH));
+        halved[i] = length(sub(near.a[i].d, pt(1, -.5)));
+    }
+
+    quantiles(halved, near.n, q);
+    cr_assert_lt(q[2], .15);
+
     DetailScores detail;
 
     app.threads = 2;

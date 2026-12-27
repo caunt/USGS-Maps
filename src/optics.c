@@ -485,28 +485,27 @@ static float vote(float value) {
 // show a drift that wide pixels miss, and wide shapes can outweigh a false
 // match of fine ones. Add up both on the training blocks, around each place
 // in two halves that share no block. Half their difference is the noise of
-// their mean, and only the motion above it moves the camera.
+// their mean, and only the motion above it moves the camera. The wide shapes
+// gather the edges of the fine pixels, because forest shifts the outlines
+// that 10 m pixels see.
 void settle_drift(Frame *f, Point *delta) {
     if (!f->detail.p)
         return;
 
     void *mark = checkpoint();
-    Image reference = f->reference.p ? f->reference : esri(f, 1.);
-    Image wide = render(f, 1, false), photo = render(f, .5, false), softness;
-    Image target = optical_resolution(wide, reference, 1, &softness);
-    DetailScores detail;
-    Costs base = measure(target, wide, 10, false, &detail), joint = joint_scores(base, detail);
+    Image photo = render(f, .5, false);
 
     match_contrast(photo, f->detail, 2 * PATCH);
     Costs c = correlate(f->detail, photo, 5, PRECISE, false, 10);
+    Costs wide = gathered_scores(f->detail, photo);
     bool *use = training_mask(&c);
 
     for (size_t i = 0; i < area(c.w, c.h) * BINS; i++) {
         c.values[i] = vote(c.values[i]);
-        joint.values[i] = vote(joint.values[i]);
+        wide.values[i] = vote(wide.values[i]);
     }
 
-    c = add_evidence(c, joint);
+    c = add_evidence(c, wide);
 
     Shift *half[2];
 

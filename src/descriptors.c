@@ -149,7 +149,25 @@ static Image describe(Tile source, int w, int h, Descriptor mode) {
     Image out = scratch_image(w, h, 3);
     void *mark = checkpoint();
 
-    if (mode == PRECISE || mode == CORNER || mode == CONTOUR) {
+    if (mode == GATHERED) {
+        // Between the pixels of half the pitch, a tree still stands apart from
+        // its shadow. Take the directions of the edges there, and only then
+        // put them on this grid, blurred enough for a search in its steps.
+        Image fine = describe(source, 2 * w, 2 * h, FINE);
+
+        for (int c = 0; c < 3; c++) {
+            Image a = channel(fine, c), b = channel(out, c);
+
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++) {
+                    const float *p = at(a, 2 * x, 2 * y);
+
+                    *at(b, x, y) = .25f * (p[0] + p[1] + p[a.w] + p[a.w + 1]);
+                }
+
+            gaussian(b, b, .7, 0, false);
+        }
+    } else if (mode == PRECISE || mode == CORNER || mode == CONTOUR) {
         level(source, out, .64, PRECISE, 1);
         level(source, out, 1.1, PRECISE, .65f);
         Image coarse = scratch_image(w, h, 1);
@@ -319,6 +337,22 @@ Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held,
     return rescore(grid, target, film, mode);
 }
 
+// Training scores of 10 m patches, from the edges in pictures of 5 m pixels.
+Costs gathered_scores(Image target, Image film) {
+    void *mark = checkpoint();
+    Image a = reduce_image(target, 2), b = reduce_image(film, 2);
+    Costs grid = {.w = b.w / PATCH,
+                  .h = b.h / PATCH,
+                  .patch = PATCH,
+                  .reach = 10,
+                  .spacing = 1,
+                  .origins = patch_grid(a, b, PATCH, 10, 1, false)};
+
+    rewind_keeping(mark, grid.origins);
+
+    return rescore(grid, target, film, GATHERED);
+}
+
 // Different descriptors on the same image pair have identical patch support,
 // including when the order of the two images is reversed.
 enum { BATCH = 36 };
@@ -345,8 +379,11 @@ static void score_batch(int index, void *context) {
     if (scan_stopped())
         reject("stopped");
 
+    // Gathered edges come from pictures of half the pitch.
+    int zoom = mode == GATHERED ? 2 : 1;
     int left = imax(0, i * n - edge), top = imax(0, j * n - edge);
-    int w = imin(film.w, (i + BATCH) * n + edge) - left, h = imin(film.h, (j + BATCH) * n + edge) - top;
+    int w = imin(film.w / zoom, (i + BATCH) * n + edge) - left,
+        h = imin(film.h / zoom, (j + BATCH) * n + edge) - top;
     int hits = 0, xy[BATCH * BATCH * 2], positions[BATCH * BATCH];
 
     for (int y = j; y < imin(rows, j + BATCH); y++)
@@ -369,7 +406,8 @@ static void score_batch(int index, void *context) {
         return;
 
     void *mark = checkpoint();
-    Tile map = {at(target, left, top), target.w}, scan = {at(film, left, top), film.w};
+    Tile map = {at(target, zoom * left, zoom * top), target.w},
+         scan = {at(film, zoom * left, zoom * top), film.w};
     Image a = describe(map, w, h, mode), b = describe(scan, w, h, mode);
     float *values = scratch_array((size_t)BINS * hits, sizeof(float));
 

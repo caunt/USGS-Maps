@@ -233,9 +233,10 @@ Matches patches(Image target, Image source, int stride, double support, int radi
 void correlation_fft(float *scores, const float *film, const float *target, int w, int h,
                      const int *positions, int n, int patch, int reach, int channels);
 
-typedef enum { BASIC, NARROW, WIDE, PRECISE, FINE, CONTOUR, CORNER, BROAD, MEDIUM } Descriptor;
+typedef enum { BASIC, NARROW, WIDE, PRECISE, FINE, CONTOUR, CORNER, BROAD, MEDIUM, GATHERED } Descriptor;
 
 Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held, int reach);
+Costs gathered_scores(Image target, Image film);
 
 typedef struct {
     float *symmetric, *corners;
