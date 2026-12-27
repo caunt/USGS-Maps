@@ -342,6 +342,55 @@ Test(accuracy, an_area_shows_its_ground_by_matches_on_three_sides) {
     cr_assert_not(matched((int[]){-1, -1, -1, -1}));
 }
 
+// All blocks see the ground in place, but one check of one pass finds its
+// matches only on some sides of the area.
+static bool measured(int sides, int check, int pass) {
+    enum { ACROSS = 16, N = ACROSS * ACROSS };
+
+    Evidence e[3];
+    Tree *blocks[3];
+    Located found[2][3];
+
+    for (int k = 0; k < 3; k++) {
+        e[k] = new_evidence(N);
+        e[k].count = N;
+        memset(e[k].score, 0, N * BINS * sizeof(float));
+
+        for (int i = 0; i < N; i++) {
+            int x = i % ACROSS, y = i / ACROSS, side = (x >= ACROSS / 2) * 2 + (y >= ACROSS / 2);
+
+            e[k].xy[i] = pt(x * PATCH + 11.5, y * PATCH + 11.5);
+            e[k].p[i] = mul(add(e[k].xy[i], pt(.5, .5)), 10);
+            e[k].score[(size_t)i * BINS + CENTER] = .1f;
+
+            for (int j = 0; j < 2; j++) {
+                e[k].pass[j].good[i] = k != check || j != pass || side < sides;
+                e[k].pass[j].observed[i] = e[k].p[i];
+                e[k].pass[j].err[i] = 1;
+            }
+        }
+
+        blocks[k] = tree_build(e[k].p, N);
+
+        for (int j = 0; j < 2; j++)
+            found[j][k] = locate_matches(e + k, j);
+    }
+
+    bool enough = measurable(e, blocks, found, pt(120. * ACROSS, 120. * ACROSS));
+
+    rewind_work(NULL);
+
+    return enough;
+}
+
+Test(accuracy, an_area_is_measurable_if_every_check_has_its_matches) {
+    cr_assert(measured(4, 0, 0));
+    cr_assert(measured(3, 1, 1));
+
+    for (int k = 0; k < 6; k++)
+        cr_assert_not(measured(2, k % 3, k / 3), "check %d", k);
+}
+
 // An area without information is measured on the clear blocks around it.
 Test(accuracy, an_empty_area_widens_its_circle) {
     enum { ACROSS = 60 };

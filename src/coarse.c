@@ -280,7 +280,7 @@ static void search(void *arg) {
 // Cloud, water and blank film have no texture to follow. Where they cover
 // most of a window they would outvote the ground.
 static void hide_covered(const Frame *f, Texture film) {
-    Image ground = visible_ground(f);
+    Image ground = visible_ground(f, NULL);
 
     for (int y = 0; y < film.mask.h; y++)
         for (int x = 0; x < film.mask.w; x++)

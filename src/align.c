@@ -127,7 +127,7 @@ static void look_for_ground(int i, void *data) {
     if (atomic_load(&app.stop))
         reject("stopped");
 
-    Image ground = visible_ground(part);
+    Image ground = visible_ground(part, NULL);
     size_t visible = 0, blocks = 0;
 
     for (size_t k = 0; k < count_pixels(ground); k++) {

@@ -13,7 +13,7 @@ typedef struct {
     Sheet *sheet;
     Map map;
     Point bump;
-    bool blank, cloud, unmapped;
+    bool blank, cloud, unmapped, soft;
 } Scan;
 
 static bool on_road(int x, int y) {
@@ -59,12 +59,14 @@ static void terrain(void) {
 }
 
 // A textured photograph with a net of bright roads, 2.5 m to the pixel.
-// Cloud can hide its eastern end.
-static void photograph(const char *path, int clear) {
+// Cloud can hide its eastern end. A worn film is soft and faint, and only
+// pixels of 40 m tell its detail from its grain.
+static void photograph(const char *path, int clear, bool worn) {
     GDALDatasetH ds = GDALCreate(GDALGetDriverByName("GTiff"), path, SHEET, SHEET, 1, GDT_Byte, NULL);
 
     cr_assert_not_null(ds);
-    Image soft = image(SHEET, SHEET);
+    void *mark = checkpoint();
+    Image soft = image(SHEET, SHEET), film = image(SHEET, SHEET);
     unsigned state = 7;
 
     for (size_t i = 0; i < count_pixels(soft); i++) {
@@ -78,16 +80,24 @@ static void photograph(const char *path, int clear) {
     for (int y = 0; y < SHEET; y++)
         for (int x = 0; x < SHEET; x++) {
             double v = 80 + 8 * (*at(soft, x, y) - 127.5);
-            pixels[(size_t)y * SHEET + x] = x >= clear      ? 230
-                                            : on_road(x, y) ? 240
-                                                            : (unsigned char)clamp(v, 20, 150);
+            *at(film, x, y) = x >= clear ? 230.f : on_road(x, y) ? 240.f : (float)clamp(v, 20, 150);
         }
+
+    if (worn)
+        gaussian(film, film, 18, 0, false);
+
+    for (size_t i = 0; i < count_pixels(film); i++) {
+        state = 1664525U * state + 1013904223U;
+        double v = film.p[i], grain = (state >> 24) / 127.5 - 1;
+
+        pixels[i] = (unsigned char)(worn ? 110 + .13 * (v - 80) + 2 * grain : v);
+    }
 
     cr_assert_eq(GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Write, 0, 0, SHEET, SHEET, pixels, SHEET,
                               SHEET, GDT_Byte, 0, 0),
                  CE_None);
     GDALClose(ds);
-    rewind_work(NULL);
+    rewind_work(mark);
 }
 
 static void settlements(void) {
@@ -221,6 +231,14 @@ static void verify_scan(void *arg) {
     // The map shows the photograph where it belongs.
     Image map = render(&f, 1, false);
 
+    Sheet worn = *scan->sheet;
+
+    if (scan->soft) {
+        cr_assert(copy_text(worn.path, sizeof worn.path, "/vsimem/worn.tif"));
+        photograph(worn.path, SHEET, true);
+        f.camera.sheet = &worn;
+    }
+
     f.camera.grid = new_grid(SIZE / GAP + 2, SIZE / GAP + 2, pt(0, 0), GAP);
 
     for (int y = 0; y < f.camera.grid.h; y++)
@@ -270,7 +288,7 @@ static void verify(Scan scan, const char *reason, const char *counts) {
                           .transform = {{1, 0, 0, 0, 1, 0, 0, 0, 1}}};
 
     GDALAllRegister();
-    photograph(sheet.path, scan.cloud ? 5 * SHEET / 6 : SHEET);
+    photograph(sheet.path, scan.cloud ? 5 * SHEET / 6 : SHEET, false);
     settlements();
     scan.film = &film;
     scan.sheet = &sheet;
@@ -291,6 +309,7 @@ static void verify(Scan scan, const char *reason, const char *counts) {
     free(scan.map.places);
     clear_catalog();
     VSIUnlink(sheet.path);
+    VSIUnlink("/vsimem/worn.tif");
     GDALDestroyDriverManager();
 }
 
@@ -326,10 +345,20 @@ Test(verification, a_displaced_area_needs_no_roads_to_reject_the_film) {
     verify((Scan){.unmapped = true, .bump = {.8, 0}}, "image area median ", "/9, bad settlements 0/2");
 }
 
+Test(verification, soft_film_without_matches_accuses_nothing) {
+    verify((Scan){.soft = true, .blank = true, .unmapped = true}, NULL, NULL);
+}
+
 enum { FIELD = 1440 };
 
+typedef struct {
+    Sheet *sheet;
+    bool soft;
+} Fields;
+
 static void look(void *arg) {
-    Sheet *sheet = arg;
+    const Fields *fields = arg;
+    Sheet *sheet = fields->sheet;
     Frame f = {.w = FIELD,
                .h = FIELD / 2,
                .scale = {10, 10},
@@ -342,7 +371,7 @@ static void look(void *arg) {
                           .camera = identity()}};
 
     frame_axes(&f);
-    Image ground = visible_ground(&f);
+    Image coarse, ground = visible_ground(&f, &coarse);
 
     cr_assert_eq(ground.w, FIELD / PATCH);
 
@@ -354,15 +383,19 @@ static void look(void *arg) {
             if (abs(x * 4 % ground.w - ground.w / 2) > ground.w / 2 - 20)
                 continue;
 
-            cr_expect_eq(*at(ground, x, y), kind == 0 ? 1.f : 0.f, "field %d at %d,%d", kind, x, y);
+            cr_expect_eq(*at(ground, x, y), kind == 0 && !fields->soft ? 1.f : 0.f, "field %d at %d,%d",
+                         kind, x, y);
+            cr_expect_eq(*at(coarse, x, y), kind == 0 ? 1.f : 0.f, "coarse field %d at %d,%d", kind, x,
+                         y);
         }
 
     // Rows beyond the gate are not part of the exposure.
     cr_assert_eq(*at(ground, 2, ground.h - 1), -1.f);
 }
 
-// From west to east: land, film grain, solid cloud and a textured lake.
-Test(ground, only_shared_detail_over_land_is_ground) {
+// From west to east: land, film grain, solid cloud and a textured lake. On
+// soft film the detail of the land is wider and fainter than the grain.
+static void see_fields(bool worn) {
     Sheet sheet = {.path = "/vsimem/field.tif",
                    .w = FIELD,
                    .h = FIELD / 2,
@@ -384,7 +417,7 @@ Test(ground, only_shared_detail_over_land_is_ground) {
         grain.p[i] = (float)(state >> 24) - 127.5f;
     }
 
-    gaussian(grain, soft, 1.5, 0, false);
+    gaussian(grain, soft, worn ? 6 : 1.5, 0, false);
     GDALDatasetH ds =
         GDALCreate(GDALGetDriverByName("GTiff"), sheet.path, sheet.w, sheet.h, 1, GDT_Byte, NULL);
 
@@ -397,7 +430,11 @@ Test(ground, only_shared_detail_over_land_is_ground) {
             int kind = x * 4 / sheet.w;
             float v = kind == 1   ? 100 + .1f * *at(grain, x, y)
                       : kind == 2 ? 230
-                                  : 100 + .5f * *at(soft, x, y);
+                                  : 100 + (worn ? 1.5f : .5f) * *at(soft, x, y);
+
+            // Grain of its own, not the one that makes the land.
+            if (worn && kind == 0)
+                v += .2f * *at(grain, sheet.w - 1 - x, sheet.h - 1 - y);
 
             row[x] = (unsigned char)lrintf(v);
         }
@@ -409,9 +446,17 @@ Test(ground, only_shared_detail_over_land_is_ground) {
 
     GDALClose(ds);
     rewind_work(NULL);
-    cr_assert(attempt(look, &sheet), "%s", failure_reason());
+    cr_assert(attempt(look, &(Fields){&sheet, worn}), "%s", failure_reason());
     VSIUnlink(sheet.path);
     GDALDestroyDriverManager();
+}
+
+Test(ground, only_shared_detail_over_land_is_ground) {
+    see_fields(false);
+}
+
+Test(ground, soft_film_shows_its_land_in_wider_pixels) {
+    see_fields(true);
 }
 
 // The strip has put this window in place, and only its west shows ground.

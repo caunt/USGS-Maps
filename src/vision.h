@@ -183,7 +183,7 @@ void match_aperture(Image map, double ratio);
 void free_windows(struct FilmWindow *window);
 Image render(const Frame *frame, double pitch, bool training);
 Image develop(const Frame *frame, double pitch, bool training, bool *exposed);
-Image visible_ground(const Frame *frame);
+Image visible_ground(const Frame *frame, Image *coarse);
 Point terrain_tile(Point location);
 Image elevation(const Frame *frame, int gap);
 Image terrain_cells(Image source);
@@ -309,11 +309,18 @@ void fit_parallax(const Frame *f, Grid terrain, Matches matches, const float *sc
 void terrain_motion(Grid *grid, Matches patches_here, int step);
 Matches local_pose(const Frame *f, Image target, Image film, Matrix *pose);
 
+typedef struct {
+    int *index; // The block of each match.
+    Tree *places;
+} Located;
+
 Evidence new_evidence(size_t capacity);
 void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matches streets[2]);
 bool area_shift(const Evidence *e, const Indices *group, Point *value);
 double informed_radius(const Evidence *e, const Tree *blocks, Point center, double *noise);
 bool sides_agree(const Evidence *e, const Tree *blocks, Point center);
+Located locate_matches(const Evidence *e, int pass);
+bool measurable(const Evidence *e, Tree *const *blocks, const Located found[2][3], Point center);
 
 double residual(const Frame *f, Point p, Point q);
 Point displacement(const Frame *f, Point p, Point q);

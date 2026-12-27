@@ -394,6 +394,35 @@ static bool ground_around(const Blocks *exposed, const Blocks *ground, Point cen
     return sides >= 3 && total >= 30;
 }
 
+// The matches of one check in one pass, by their place on the film.
+Located locate_matches(const Evidence *e, int pass) {
+    Point *matches = temporary((size_t)e->count, sizeof(Point));
+    int *index = temporary((size_t)e->count, sizeof(int));
+
+    return (Located){index, tree_build(matches, observations_in(e, pass, index, matches))};
+}
+
+// Does the image measure an area in all three checks of both passes?
+bool measurable(const Evidence *e, Tree *const *blocks, const Located found[2][3], Point center) {
+    void *mark = checkpoint();
+    bool enough = true;
+
+    for (int j = 0; j < 6 && enough; j++) {
+        int pass = j / 3, check = j % 3;
+        const Located *here = &found[pass][check];
+        double noise, radius = informed_radius(e + check, blocks[check], center, &noise);
+        Accuracy errors;
+
+        enough = radius > 0 &&
+                 image_support(&e[check].pass[pass], here->index,
+                               around(here->places, center, fmax(radius, AREA_RADIUS)), center, &errors);
+    }
+
+    rewind_work(mark);
+
+    return enough;
+}
+
 enum { RULES = 5 };
 
 // The rules an area breaks, the errors behind the first of them, and the
@@ -509,11 +538,15 @@ static void check_cells(const Frame *f, Areas areas, const bool *visible, const 
     rewind_work(mark);
 }
 
+// Blocks on the film, those that show at least coarse detail, and those that
+// show ground.
+enum { EXPOSED, COARSE, SHARP, KINDS };
+
 typedef struct {
     Frame *part;
     Tree *controls;
     Evidence groups[3];
-    Matches context[2], exposed, ground;
+    Matches context[2], blocks[KINDS];
     size_t capacity;
     char failure[256];
 } Sample;
@@ -532,7 +565,7 @@ static bool comparable(Image ground, int x, int y) {
 // List the blocks that belong to this window, on the film and on the map.
 static void list_blocks(Sample *w) {
     const Frame *part = w->part;
-    Image ground = visible_ground(part);
+    Image coarse, ground = visible_ground(part, &coarse);
 
     for (int y = 0; y < ground.h; y++)
         for (int x = 0; x < ground.w; x++) {
@@ -542,11 +575,15 @@ static void list_blocks(Sample *w) {
                 p.y >= part->core.bottom || !comparable(ground, x, y))
                 continue;
 
-            add_match(&w->exposed, sensor(part, p), p);
+            add_match(w->blocks + EXPOSED, sensor(part, p), p);
+            if (*at(coarse, x, y) > 0)
+                add_match(w->blocks + COARSE, sensor(part, p), p);
+
             if (*at(ground, x, y) > 0)
-                add_match(&w->ground, sensor(part, p), p);
+                add_match(w->blocks + SHARP, sensor(part, p), p);
         }
 
+    discard(coarse.p);
     discard(ground.p);
 }
 
@@ -592,11 +629,11 @@ static void sample_frame(int i, void *arg) {
     w->context[0].n = w->context[1].n = 0;
 }
 
-static Blocks join_blocks(const Sample *jobs, int count, bool shown) {
+static Blocks join_blocks(const Sample *jobs, int count, int kind) {
     Blocks all = {0};
 
     for (int i = 0; i < count; i++)
-        all.n += shown ? jobs[i].ground.n : jobs[i].exposed.n;
+        all.n += jobs[i].blocks[kind].n;
 
     int *window = temporary((size_t)all.n, sizeof(int)), n = 0;
 
@@ -604,7 +641,7 @@ static Blocks join_blocks(const Sample *jobs, int count, bool shown) {
     all.map = temporary((size_t)all.n, sizeof(Point));
 
     for (int i = 0; i < count; i++) {
-        Matches m = shown ? jobs[i].ground : jobs[i].exposed;
+        Matches m = jobs[i].blocks[kind];
 
         for (int j = 0; j < m.n; j++, n++) {
             all.film[n] = m.a[j].p;
@@ -777,13 +814,18 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
         windows[i].reference = (Image){0};
     }
 
-    Blocks exposed = join_blocks(jobs, count, false), ground = join_blocks(jobs, count, true);
+    Blocks exposed = join_blocks(jobs, count, EXPOSED), coarse = join_blocks(jobs, count, COARSE),
+           ground = join_blocks(jobs, count, SHARP);
     Tree *blocks[3];
+    Located found[2][3];
     bool *visible = temporary((size_t)areas.n, sizeof(bool));
-    int skipped = 0;
+    int skipped = 0, unmatched = 0;
 
     for (int j = 0; j < 3; j++)
         blocks[j] = tree_build(evidence[j].p, evidence[j].count);
+
+    for (int j = 0; j < 6; j++)
+        found[j / 3][j % 3] = locate_matches(evidence + j % 3, j / 3);
 
     for (int k = 0; k < areas.n; k++) {
         Point center = areas.centers[k];
@@ -803,13 +845,22 @@ void verify_map(const Frame *f, Frame *windows, int count, Areas areas, Map *res
             matched = sides_agree(evidence + j, blocks[j], center);
 
         visible[k] |= matched;
+        // Coarse detail alone may be haze. It adds the area if the image can
+        // measure it, and otherwise the area stays out as before.
+        if (!visible[k] && ground_around(&exposed, &coarse, center)) {
+            visible[k] = measurable(evidence, blocks, found, center);
+            unmatched += !visible[k];
+        }
+
         skipped += !visible[k];
     }
 
     if (skipped == areas.n)
         reject("no visible ground");
 
-    log_line("%s skipped %d of %d areas without visible ground", f->film->id, skipped, areas.n);
+    log_line("%s skipped %d of %d areas without visible ground, %d of them with coarse detail but too "
+             "few matches",
+             f->film->id, skipped, areas.n, unmatched);
 
     // Without measured roads the image checks still cover every area.
     Tree *nowhere = tree_build(NULL, 0);
