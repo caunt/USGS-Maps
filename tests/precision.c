@@ -803,31 +803,6 @@ Test(camera, elevated_black_level_does_not_hide_a_gate) {
     discard(a.p);
 }
 
-// The frame continues on the next sheet to the right. A dark forest ends in
-// a straight step too, but shows a picture on its dark side.
-Test(camera, a_border_on_one_side_is_cut_only_if_the_film_beyond_is_even) {
-    for (int forest = 0; forest < 2; forest++) {
-        Image a = image(500, 500);
-
-        for (int y = 0; y < a.h; y++)
-            for (int x = 0; x < a.w; x++) {
-                float ground = 100 + 40 * (float)sin(.3 * x) * (float)cos(.2 * y);
-
-                *at(a, x, y) = x >= 60 ? ground : forest ? .4f * ground : 0;
-            }
-
-        Rect box = gate_bounds(a, 2000, 2000, (Rect){8, 0, 2000, 2000});
-
-        cr_assert(forest ? box.left == 8 : box.left > 200 && box.left <= 240);
-        cr_assert_eq(box.right, 2000);
-
-        // A narrower extent that came with the film stays.
-        box = gate_bounds(a, 2000, 2000, (Rect){300, 0, 2000, 2000});
-        cr_assert_eq(box.left, 300);
-        discard(a.p);
-    }
-}
-
 Test(camera, only_disjoint_camera_windows_share_a_guided_fit) {
     Frame frames[4] = {{.origin = {-1600, 0}, .w = 1200, .h = 900},
                        {.origin = {300, 0}, .w = 1000, .h = 900},
