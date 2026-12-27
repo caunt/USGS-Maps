@@ -1211,8 +1211,8 @@ Test(registration, every_texture_scale_excludes_reserved_pixels) {
         }
 
     for (int octave = 0; octave < 2; octave++) {
-        Texture first = filter_texture(a, true, octave != 0),
-                second = filter_texture(b, true, octave != 0);
+        Texture first = filter_texture(a, PATCH, octave != 0),
+                second = filter_texture(b, PATCH, octave != 0);
 
         for (int step = 16; step >= 2; step /= 2) {
             Image u = texture_band(first, step), v = texture_band(second, step);

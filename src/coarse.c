@@ -529,8 +529,8 @@ void coarse(Frame *f, Image film, Image target, bool first) {
             seed_pose(&s, s.overlap, 16);
 
         // Filter the same training pixels once for all four scales.
-        Texture map_texture = filter_texture(target, true, f->guided),
-                film_texture = filter_texture(film, true, f->guided);
+        Texture map_texture = filter_texture(target, PATCH, f->guided),
+                film_texture = filter_texture(film, PATCH, f->guided);
 
         if (f->partial)
             hide_covered(f, film_texture);

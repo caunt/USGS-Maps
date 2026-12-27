@@ -260,7 +260,7 @@ typedef struct {
     Image detail, mask;
 } Texture;
 
-Texture filter_texture(Image source, bool training, bool multiscale);
+Texture filter_texture(Image source, int block, bool multiscale);
 Image texture_band(Texture source, int step);
 
 Matrix resize_map(int w, int h, int out_w, int out_h);
@@ -270,6 +270,8 @@ Point aperture_origin(const Frame *f);
 void locate_nadir(Frame *f);
 
 int match_strip(Frame *f, Bounds box, double width, int factor, Image film, Image target, Point pad);
+bool place_strip(Frame *f, Bounds box, double width, int factor, const Image film[2], const Image map[2],
+                 Point pad);
 void find_strip(Frame *f, Bounds box, double full_width);
 int overview_factor(Bounds box, double span);
 Bounds film_extent(const Camera *c);

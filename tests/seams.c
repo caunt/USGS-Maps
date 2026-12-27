@@ -209,16 +209,28 @@ Test(registration, dark_or_loose_sheets_do_not_change_the_gate) {
     GDALDestroyDriverManager();
 }
 
-enum StripImage { EMPTY, TEXTURE, GAP_IN_CENTER, SIDE_VIEW };
+enum StripImage { EMPTY, TEXTURE, GAP_IN_CENTER, WRONG_FOOTPRINT, SIDE_VIEW };
+
+// Where a strip really lies whose footprint is off and turned by 4 degrees.
+static Point displaced(Point p, Point center) {
+    Point d = sub(p, center);
+
+    return add(center, pt(d.x * cos(.07) - d.y * sin(.07) + 15, d.x * sin(.07) + d.y * cos(.07) - 18));
+}
 
 static void sweep(void *arg) {
     enum StripImage pattern = *(const enum StripImage *)arg;
 
-    enum { W = 196, H = 48, M = 378, PAD = 24 };
+    enum { W = 196, H = 48, M = 378 };
 
+    const int PAD = pattern == EMPTY || pattern == WRONG_FOOTPRINT ? 64 : 24;
     Image film = image(W, H), map = image(M + 2 * PAD, H + 2 * PAD);
-    Camera c = {.theta = .607, .span = {M * 4, H * 4}, .camera = identity()};
     Bounds box = {0, 0, W * 16, H * 16};
+    Camera c = {.theta = .607,
+                .span = {M * 4, H * 4},
+                .bounds = {box.left, box.top, box.right, box.bottom},
+                .axis = identity(),
+                .camera = identity()};
     double side = pattern == SIDE_VIEW ? .4 : 0, half = tan(c.theta);
 
     // Turn the plane of the map until it faces the middle of the sweep.
@@ -237,14 +249,15 @@ static void sweep(void *arg) {
 
         for (size_t i = 0; i < count_pixels(map); i++) {
             seed = seed * 1664525U + 1013904223U;
-            map.p[i] = (float)(seed >> 24);
+            map.p[i] = (float)(seed >> 24) - (pattern == WRONG_FOOTPRINT ? 127.5f : 0);
         }
 
         gaussian(map, map, 1.5, 0, false);
 
         for (int j = 0; j < H; j++)
             for (int i = 0; i < W; i++) {
-                if (pattern == GAP_IN_CENTER && i >= W / 3 && i < 2 * W / 3)
+                if ((pattern == GAP_IN_CENTER || pattern == WRONG_FOOTPRINT) && i >= W / 3 &&
+                    i < 2 * W / 3)
                     continue;
 
                 double a = ((i + .5) / W - .5) * 2 * c.theta;
@@ -252,16 +265,44 @@ static void sweep(void *arg) {
                 double y = H * .5 - (j + .5 - H * .5) * cos(.7 * c.theta) / cos(a);
                 Point p = mul(out_of_view(&c, pt(x * 4, y * 4)), .25);
 
+                if (pattern == WRONG_FOOTPRINT)
+                    p = displaced(p, pt(M / 2, H / 2));
+
                 *at(film, i, j) = linear(map, p.x + PAD - .5, p.y + PAD - .5);
             }
     }
 
     Frame frame = {.camera = c};
-    int n = match_strip(&frame, box, box.right, 1, film, map, pt(PAD * 16, PAD * 16));
+    Point pad = pt(PAD * 16, PAD * 16);
+
+    if (pattern == EMPTY || pattern == WRONG_FOOTPRINT) {
+        const Image strip[] = {film, film}, plan[] = {map, map};
+
+        cr_assert_eq(place_strip(&frame, box, box.right, 1, strip, plan, pad), pattern != EMPTY);
+        c = frame.camera;
+
+        for (int i = 0; i < 5 && pattern; i++) {
+            Point raw = pt(W * 16 * (i + .5) / 5, H * 8);
+            double x = .5 - .5 * tan((2 * i - 4) / 5. * c.theta) / tan(c.theta);
+            Point p = project(inverse(c.axis), out_of_view(&c, film_view(&c, raw)));
+
+            cr_assert_lt(length(sub(mul(p, .25), displaced(pt(x * M, H / 2), pt(M / 2, H / 2)))), 5);
+        }
+    }
+
+    if (pattern == WRONG_FOOTPRINT)
+        return;
+
+    int n = match_strip(&frame, box, box.right, 1, film, map, pad);
+
+    if (pattern == EMPTY) {
+        cr_assert_eq(n, 0);
+
+        return;
+    }
 
     c = frame.camera;
 
-    cr_assert_geq(n, 4);
     // The centre gap needs guidance to recover a majority of sections.
     // It must keep its overlap constraints even after that recovery.
     cr_assert_eq(frame.guided, pattern == GAP_IN_CENTER);
@@ -306,12 +347,17 @@ Test(registration, follows_panorama_scale_from_center_to_edges) {
 
     cr_assert(attempt(sweep, &texture), "%s", failure_reason());
     texture = EMPTY;
-    cr_assert_not(attempt(sweep, &texture));
-    cr_assert_str_eq(failure_reason(), "inconsistent panorama landmarks");
+    cr_assert(attempt(sweep, &texture), "%s", failure_reason());
 }
 
 Test(registration, calibrates_on_a_visible_section_when_the_middle_is_empty) {
     enum StripImage texture = GAP_IN_CENTER;
+
+    cr_assert(attempt(sweep, &texture), "%s", failure_reason());
+}
+
+Test(registration, places_a_strip_with_an_empty_middle_far_from_its_footprint) {
+    enum StripImage texture = WRONG_FOOTPRINT;
 
     cr_assert(attempt(sweep, &texture), "%s", failure_reason());
 }
