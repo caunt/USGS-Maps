@@ -98,10 +98,28 @@ static double accidental(int step, int radius) {
     return M_PI * reach * reach / (side * side);
 }
 
+// Move the landmarks that the sweep predicts to the front, and count them.
+static int agreeing(const Sweep *s, Matches pairs, int step) {
+    int n = 0;
+
+    for (int i = 0; i < pairs.n; i++) {
+        Match m = pairs.a[i];
+
+        if (length(sub(predict(s, m.p), m.d)) > imax(6, step * 2))
+            continue;
+
+        pairs.a[i] = pairs.a[n];
+        pairs.a[n++] = m;
+    }
+
+    return n;
+}
+
 static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) {
     if (s->n == 8 && step == (s->height_scale > 0 ? 8 : 2))
         add_terrain(s);
 
+    Sweep before = *s;
     Matrix scale = resize_map(s->w, s->h, a.w, a.h), shrink = inverse(scale);
     Image aligned = image(a.w, a.h);
 
@@ -207,7 +225,7 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
     }
 
     double left = INFINITY, right = -INFINITY;
-    int n = 0;
+    int n = agreeing(s, pairs, step);
 
     // The neighbours already hold the window where they overlap it.
     for (int i = 0; i < s->overlap.n; i++) {
@@ -215,18 +233,23 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
         right = fmax(right, s->overlap.a[i].p.x);
     }
 
-    for (int i = 0; i < pairs.n; i++) {
-        Match m = pairs.a[i];
-
-        if (length(sub(predict(s, m.p), m.d)) > imax(6, step * 2))
-            continue;
-
-        left = fmin(left, m.p.x);
-        right = fmax(right, m.p.x);
-        pairs.a[n++] = m;
+    for (int i = 0; i < n; i++) {
+        left = fmin(left, pairs.a[i].p.x);
+        right = fmax(right, pairs.a[i].p.x);
     }
 
-    if (n < 15 || right - left <= s->w * .4)
+    bool confirmed = right - left > s->w * .4;
+
+    // Landmarks on a small part of a window cannot bend the rest of it. They
+    // can still confirm the place that the strip gave it, if most of them
+    // agree with it as it is.
+    if (!confirmed && s->placed) {
+        *s = before;
+        n = agreeing(s, pairs, step);
+        confirmed = 2 * n > pairs.n;
+    }
+
+    if (n < 15 || !confirmed)
         reject("inconsistent strip landmarks");
 
     // The strip knows the place better than matches by accident.

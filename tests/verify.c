@@ -413,3 +413,89 @@ Test(ground, only_shared_detail_over_land_is_ground) {
     VSIUnlink(sheet.path);
     GDALDestroyDriverManager();
 }
+
+// The strip has put this window in place, and only its west shows ground.
+typedef struct {
+    Frame frame;
+    Image film, map;
+    Point shift;
+    int shown;
+    bool other; // The film shows other ground than the map.
+} Window;
+
+static void follow(void *arg) {
+    Window *w = arg;
+    const Matches *found = &w->frame.controls;
+    const Grid *g = &w->frame.camera.grid;
+
+    coarse(&w->frame, w->film, w->map, false);
+
+    if (w->other)
+        cr_assert_eq(found->n, 0);
+    else
+        cr_assert_geq(found->n, 15);
+
+    // The search window of a landmark can reach over the edge.
+    for (int i = 0; i < found->n; i++)
+        cr_assert_lt(found->a[i].p.x, w->shown + 2 * PATCH);
+
+    // East of the ground nothing holds a curve of the window.
+    for (int i = 0; i < g->w * g->h; i++)
+        cr_assert_lt(length(sub(g->v[i], w->shift)), .1);
+}
+
+Test(ground, landmarks_on_a_part_of_a_window_stay_controls_but_do_not_move_it) {
+    enum { W = 2880, H = 1440, SHOWN = W / 3 };
+
+    const Point shift = {4, -6};
+    char dir[] = "/tmp/window-XXXXXX";
+
+    GDALAllRegister();
+    cr_assert_not_null(mkdtemp(dir));
+    cr_assert_eq(chdir(dir), 0);
+    cr_assert_eq(mkdir("data", 0700), 0);
+    cr_assert_eq(mkdir("data/elevation", 0700), 0);
+    terrain();
+
+    for (int other = 0; other < 2; other++) {
+        Window w = {.frame = {.w = W,
+                              .h = H,
+                              .scale = {5, 5},
+                              .panorama = true,
+                              .ground = {{5, 0, 0, 0, -5, 0, 0, 0, 1}},
+                              .camera.grid = new_grid(W / GAP + 2, H / GAP + 2, pt(0, 0), GAP)},
+                    .film = image(W, H),
+                    .map = image(W, H),
+                    .shift = shift,
+                    .shown = SHOWN,
+                    .other = other};
+        Image land[] = {image(W, H), image(W, H)};
+        unsigned state = 7;
+
+        for (int k = 0; k < 2; k++) {
+            for (size_t i = 0; i < count_pixels(land[k]); i++) {
+                state = 1664525U * state + 1013904223U;
+                land[k].p[i] = (float)(state >> 24);
+            }
+
+            gaussian(land[k], land[k], 6, 0, false);
+        }
+
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                int u = x - (int)shift.x, v = y - (int)shift.y;
+                bool seen = x < SHOWN && u >= 0 && v >= 0 && v < H;
+
+                *at(w.map, x, y) = *at(land[0], x, y);
+                *at(w.film, x, y) = seen ? *at(land[other], u, v) : -1;
+            }
+
+        for (int y = 0; y < H; y += 8 * PATCH)
+            for (int x = 0; x < W; x += 8 * PATCH)
+                add_match(&w.frame.strip, pt(x, y), shift);
+
+        cr_assert(attempt(follow, &w), "%s", failure_reason());
+    }
+
+    GDALDestroyDriverManager();
+}
