@@ -729,16 +729,15 @@ static void exposure_motion(Frame *f, Point *delta, bool final, bool guided) {
 
     void *mark = checkpoint();
     const Grid *g = &f->camera.grid;
-    Image photo = render(f, 1, false), softness;
+    Image photo = render(f, 1, false), fine = render(f, .5, false), softness;
     Image reference = optical_resolution(photo, f->reference, 1, &softness);
-    DetailScores detail;
-    Costs base = measure(reference, photo, 10, false, &detail);
-    Costs joint = joint_scores(base, detail);
 
-    discard(base.values);
-    discard(detail.symmetric);
+    match_contrast(fine, f->detail, 2 * PATCH);
+    Costs scores = gathered_scores(f->detail, fine);
+
+    discard(fine.p);
     Matches samples =
-        split ? consistent_drift(&joint) : shifts(photo, reference, &joint, 12., false, NULL);
+        split ? consistent_drift(&scores) : shifts(photo, reference, &scores, 12., false, NULL);
 
     if (samples.n < 30)
         reject("too few independent drift landmarks (%d)", samples.n);
@@ -758,7 +757,7 @@ static void exposure_motion(Frame *f, Point *delta, bool final, bool guided) {
     if (final) {
         // Where the local fit is below the source sampling uncertainty,
         // anchor it with a displacement measured over a larger footprint.
-        Matches support = shifts(photo, reference, &joint, 18., false, NULL);
+        Matches support = shifts(photo, reference, &scores, 18., false, NULL);
 
         wide = smooth_motion(&support, g, 1.5 * 85.);
     }
