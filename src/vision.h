@@ -298,6 +298,7 @@ void calibrate_sweep(Frame *f, Point *observed);
 bool uneven_terrain(Image heights, double steepest);
 void coarse(Frame *f, Image film, Image target, bool first);
 void fit_view(Frame *f, const Match *points, int n);
+double curve_support(Matches ties, double rate, double x, double reach);
 double refine_strip(Frame *f, const Image map[3], const Image photo[3]);
 void relief(Frame *f, Matches matches, float *scores, Point *motion);
 void fit_parallax(const Frame *f, Grid terrain, Matches matches, const float *scores, Point *motion);

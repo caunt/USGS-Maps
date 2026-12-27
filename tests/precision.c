@@ -981,6 +981,26 @@ Test(camera, finds_the_direction_and_the_flight_of_a_side_view) {
     rewind_work(NULL);
 }
 
+Test(camera, the_curve_of_a_strip_ends_where_its_landmarks_end) {
+    enum { DENSE = 400, SPARSE = 10 };
+
+    Matches ties = {0};
+
+    // Many landmarks on the first half of the strip, few on the second.
+    for (int i = 0; i < DENSE; i++)
+        add_match(&ties, pt(i * 10, 0), pt(0, 0));
+
+    for (int i = 0; i < SPARSE; i++)
+        add_match(&ties, pt(4000 + i * 400, 0), pt(0, 0));
+
+    cr_assert_eq(curve_support(ties, .001, 2000, 500), 1);
+    double border = curve_support(ties, .001, 4300, 500), last = curve_support(ties, .001, 4450, 500);
+
+    cr_assert(border < 1 && last < border && last > 0);
+    cr_assert_eq(curve_support(ties, .001, 7000, 500), 0);
+    rewind_work(NULL);
+}
+
 Test(camera, fits_measured_aperture_on_the_same_lattice) {
     Sheet sheet = {.clip = {0, 0, 1000, 400}, .transform = identity()};
     Frame f = {.origin = {-144, -144},

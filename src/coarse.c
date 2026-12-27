@@ -90,6 +90,14 @@ static void add_terrain(Sweep *s) {
     s->coefficients[21] = s->h * .5 * s->height_scale;
 }
 
+// Any place collects some matches by accident, in proportion to the area of
+// the tolerance.
+static double accidental(int step, int radius) {
+    double reach = fmax(6, step * 2) / step, side = 2 * radius + 1;
+
+    return M_PI * reach * reach / (side * side);
+}
+
 static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) {
     if (s->n == 8 && step == (s->height_scale > 0 ? 8 : 2))
         add_terrain(s);
@@ -221,11 +229,8 @@ static Matches follow_strip(Sweep *s, Image a, Image b, int step, bool initial) 
     if (n < 15 || right - left <= s->w * .4)
         reject("inconsistent strip landmarks");
 
-    // Any place collects some matches by accident, in proportion to the area
-    // of the tolerance. The strip knows the place better than these.
-    double reach = fmax(6, step * 2) / step, side = 2 * radius + 1;
-
-    if (s->placed && n < 3 * pairs.n * M_PI * reach * reach / (side * side))
+    // The strip knows the place better than matches by accident.
+    if (s->placed && n < 3 * pairs.n * accidental(step, radius))
         reject("accidental strip landmarks");
 
     log_line("Strip landmarks %d of %d", n, pairs.n);
@@ -418,6 +423,19 @@ void fit_view(Frame *f, const Match *points, int n) {
     }
 }
 
+// How far the landmarks around a column of the strip hold its curve, from 0 to
+// 1. Beyond them the polynomial runs off by kilometres. It counts in full
+// where there are as many as a window needs. The rate is that of accidental
+// landmarks for every pixel along the strip.
+double curve_support(Matches ties, double rate, double x, double reach) {
+    double around = -3 * rate * 2 * reach;
+
+    for (int i = 0; i < ties.n; i++)
+        around += fabs(ties.a[i].p.x - x) <= reach;
+
+    return clamp(around / 30, 0, 1);
+}
+
 // The sections place the strip roughly, and the footprint gives only a
 // first guess of the direction. Follow the whole strip on reduced images
 // and fit the view to its matches. What the view cannot explain is left as
@@ -451,11 +469,21 @@ double refine_strip(Frame *f, const Image map[3], const Image photo[3]) {
     Camera before = *c;
 
     fit_view(f, points.a, points.n);
-    double power = 0;
+    double *support = temporary((size_t)f->w, sizeof(double)), power = 0;
+    double rate = accidental(4, 16) * s.candidates / f->w;
+
+    for (int x = 0; x < f->w; x += 8 * PATCH)
+        support[x] = curve_support(ties, rate, x, c->span.y * 2);
 
     for (int y = 0; y < f->h; y += 8 * PATCH)
         for (int x = 0; x < f->w; x += 8 * PATCH) {
             Point p = pt(x, y), q = add(predict(&level, p), f->origin), film = scan_point(&before, q);
+
+            if (support[x] < 1) {
+                Point seen = scan_point(c, add(p, f->origin));
+
+                film = support[x] > 0 ? add(seen, mul(sub(film, seen), support[x])) : seen;
+            }
 
             if (film.x < c->bounds[0] || film.x > c->bounds[2] || film.y < c->bounds[1] ||
                 film.y > c->bounds[3])
