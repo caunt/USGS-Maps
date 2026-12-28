@@ -382,7 +382,8 @@ static Shift *resolve(const Frame *f, const bool *use, int count, const float *q
 }
 
 static void evaluate(const Frame *f, const bool *eligible, const float *quality, Costs c,
-                     const Costs *sharp, const Costs *fine, Evidence *out, Matches streets[2]) {
+                     const Costs *sharp, const Costs *fine, const Costs *wide, Evidence *out,
+                     Matches streets[2]) {
     size_t n = area(c.w, c.h);
     bool *use = temporary(n, sizeof(bool));
     int count = 0;
@@ -413,7 +414,7 @@ static void evaluate(const Frame *f, const bool *eligible, const float *quality,
     Costs sum = {0};
 
     if (fine) {
-        sum = add_evidence(*fine, c);
+        sum = add_evidence(*fine, *wide);
 
         // Without the zeros of blocks that have no pixels, chance peaks
         // pass more often. Lower scores keep them as rare as with the zeros.
@@ -609,27 +610,37 @@ void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matc
     Costs joint = joint_scores(base, detail);
 
     balance(base, strength, true);
-    evaluate(f, eligible, quality, base, NULL, NULL, NULL, streets);
+    evaluate(f, eligible, quality, base, NULL, NULL, NULL, NULL, streets);
     discard(base.values);
-    Costs wide = rescore(joint, target, film, BROAD), detail_votes = {0};
+    Costs wide = rescore(joint, target, film, BROAD), detail_votes = {0}, shaded = {0};
 
     if (f->detail.p) {
         Image photo = render(f, .5, false);
 
         match_contrast(photo, f->detail, 2 * PATCH);
         detail_votes = correlate(f->detail, photo, 5, PRECISE, true, 10);
+        // Pixels of 10 m smear the edge of a black shadow into the ground
+        // beside it, and that shifts their outlines. There the wide shapes
+        // gather the edges of the fine pixels, as in the last steps of the fit.
+        shaded = shaded_patches(joint, f->detail, 2);
+        shaded = rescore(shaded, f->detail, photo, GATHERED);
         discard(photo.p);
 
-        for (size_t i = 0; i < blocks * BINS; i++)
+        for (size_t i = 0; i < blocks * BINS; i++) {
             detail_votes.values[i] = vote(detail_votes.values[i]);
+            shaded.values[i] = vote(shaded.values[i]);
+        }
     }
 
     for (int section = 0; section < 3; section++) {
-        Costs votes = score_buffer(joint), sharp = score_buffer(joint);
+        Costs votes = score_buffer(joint), sharp = score_buffer(joint), shapes = score_buffer(joint);
+        float *weight = temporary(blocks, sizeof(float));
 
         for (size_t i = 0; i < blocks; i++) {
             if (joint.origins[i].x < 0)
                 continue;
+
+            weight[i] = 1;
 
             for (int j = 0; j < BINS; j++) {
                 size_t k = i * BINS + j;
@@ -654,17 +665,27 @@ void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matc
                 float *src = joint.values + i * BINS;
                 int k = maximum(src);
                 float raw = vote(src[k] + .5f * soft.p[i] * (wide.values[i * BINS + k] - src[k]));
-                float weight = raw != 0 ? votes.values[i * BINS + k] / raw : 0;
+
+                weight[i] = raw != 0 ? votes.values[i * BINS + k] / raw : 0;
 
                 for (int j = 0; j < BINS; j++)
-                    sharp.values[i * BINS + j] *= weight;
+                    sharp.values[i * BINS + j] *= weight[i];
             }
         }
 
+        for (size_t i = 0; i < blocks; i++) {
+            bool black = shaded.origins && shaded.origins[i].x >= 0;
+
+            for (size_t k = i * BINS; k < (i + 1) * BINS; k++)
+                shapes.values[k] = black ? weight[i] * shaded.values[k] : votes.values[k];
+        }
+
         evaluate(f, eligible, quality, votes, &sharp, detail_votes.values ? &detail_votes : NULL,
-                 groups + section, NULL);
+                 &shapes, groups + section, NULL);
         discard(votes.values);
         discard(sharp.values);
+        discard(shapes.values);
+        discard(weight);
     }
 
     discard(quality);
@@ -673,6 +694,7 @@ void image_checks(const Frame *f, const Tree *controls, Evidence groups[3], Matc
     free_costs(&joint);
     free_costs(&wide);
     free_costs(&detail_votes);
+    free_costs(&shaded);
     discard(strength.p);
     discard(soft.p);
     discard(film.p);

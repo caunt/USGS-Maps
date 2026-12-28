@@ -1115,6 +1115,31 @@ Test(registration, a_shadow_on_the_map_costs_no_block) {
     rewind_work(NULL);
 }
 
+// One black pixel on the map marks the patches that hold it or lie within the
+// reach of their search in fine pixels, and no others.
+Test(registration, black_on_the_map_marks_the_patches_beside_it) {
+    Image map = image(12 * PATCH, 12 * PATCH);
+    Costs grid = {.w = 6, .h = 6, .patch = PATCH, .reach = 10};
+
+    grid.origins = temporary(36, sizeof(Point));
+
+    for (size_t i = 0; i < count_pixels(map); i++)
+        map.p[i] = 50;
+
+    for (int i = 0; i < 36; i++)
+        grid.origins[i] = i == 9 ? pt(-1, -1) : pt(i % 6 * PATCH, i / 6 * PATCH);
+
+    // Ten fine pixels right of the patch in column 1, far from the rows around.
+    *at(map, 4 * PATCH + 10, 5 * PATCH) = 0;
+    Costs marked = shaded_patches(grid, map, 2);
+
+    for (int i = 0; i < 36; i++)
+        cr_assert_eq(marked.origins[i].x >= 0, i == 13 || i == 14, "%d", i);
+
+    cr_assert_eq(grid.origins[0].x, 0);
+    rewind_work(NULL);
+}
+
 static Point crossing_grid(bool disagree) {
     enum { N = 960, PERIOD = 2 * PATCH };
 

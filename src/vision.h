@@ -237,6 +237,7 @@ typedef enum { BASIC, NARROW, WIDE, PRECISE, FINE, CONTOUR, CORNER, BROAD, MEDIU
 
 Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held, int reach);
 Costs gathered_scores(Image target, Image film);
+Costs shaded_patches(Costs grid, Image map, int zoom);
 
 typedef struct {
     float *symmetric, *corners;

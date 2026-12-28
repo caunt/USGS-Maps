@@ -337,6 +337,30 @@ Costs correlate(Image target, Image film, int pitch, Descriptor mode, bool held,
     return rescore(grid, target, film, mode);
 }
 
+// The map shows deep shadow as plain black. Keep only the patches with black
+// in them or right beside them, on a map with a finer pitch than the grid.
+Costs shaded_patches(Costs grid, Image map, int zoom) {
+    size_t n = area(grid.w, grid.h);
+    int side = grid.patch * zoom, margin = grid.reach + 1;
+    Point *origins = temporary(n, sizeof(Point));
+
+    for (size_t i = 0; i < n; i++) {
+        int u = (int)grid.origins[i].x * zoom, v = (int)grid.origins[i].y * zoom;
+
+        origins[i] = pt(-1, -1);
+
+        for (int y = imax(0, v - margin); u >= 0 && y < imin(map.h, v + side + margin); y++)
+            for (int x = imax(0, u - margin); x < imin(map.w, u + side + margin); x++)
+                if (*at(map, x, y) <= 1)
+                    origins[i] = grid.origins[i];
+    }
+
+    grid.origins = origins;
+    grid.values = NULL;
+
+    return grid;
+}
+
 // Training scores of 10 m patches, from the edges in pictures of 5 m pixels.
 Costs gathered_scores(Image target, Image film) {
     void *mark = checkpoint();
