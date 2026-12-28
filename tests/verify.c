@@ -101,7 +101,7 @@ static void photograph(const char *path, int clear, bool worn) {
 }
 
 static void settlements(void) {
-    const char *id[] = {"UA01", "UA02"};
+    const char *id[] = {"UA01", "UA02", "UA03"};
     char dir[] = "/tmp/verify-XXXXXX";
 
     cr_assert_not_null(mkdtemp(dir));
@@ -116,11 +116,12 @@ static void settlements(void) {
     sqlite3_prepare_v2(db, "INSERT INTO places VALUES(?,'M',4,0,0,?)", -1, &s, NULL);
     GEOSContextHandle_t g = GEOS_init_r();
 
-    app.nplaces = 2;
-    app.place = allocate(2, sizeof(Place));
+    app.nplaces = 3;
+    app.place = allocate(3, sizeof(Place));
 
-    // One settlement at each end of the photograph.
-    for (int i = 0; i < 2; i++) {
+    // One settlement at each end of the photograph, and one outside that the
+    // index of the film names all the same.
+    for (int i = 0; i < 3; i++) {
         GEOSGeometry *town = GEOSGeom_createRectangle_r(g, 200 + 3600 * i, -5500, 2000 + 3600 * i, -200);
         size_t bytes = 0;
         unsigned char *wkb = GEOSGeomToWKB_buf_r(g, town, &bytes);
@@ -138,6 +139,13 @@ static void settlements(void) {
     GEOS_finish_r(g);
     sqlite3_finalize(s);
     sqlite3_close(db);
+
+    Json *index = json_tokener_parse("{\"places\": [\"UA01\", \"UA02\", \"UA03\"]}");
+
+    cr_assert_eq(mkdir("store", 0700), 0);
+    cr_assert_eq(mkdir("store/DS01-1", 0700), 0);
+    cr_assert_eq(json_object_to_file("store/DS01-1/index.json", index), 0);
+    json_object_put(index);
 }
 
 static RoadData *road_net(void) {

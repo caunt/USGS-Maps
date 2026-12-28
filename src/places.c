@@ -148,9 +148,6 @@ static bool road_check(GEOSContextHandle_t g, const GEOSGeometry *poly, const Ro
         return ok;
     }
 
-    if (!isfinite(middle.x))
-        return true;
-
     return within(ground->measured, middle, AREA_RADIUS) ||
            !(within(ground->seen, middle, AREA_RADIUS) ||
              within(ground->blocks, middle, 10 * PATCH * M_SQRT1_2));
@@ -169,23 +166,6 @@ void check_places(const Frame *f, Map *map, const RoadTest *test, const Ground *
         bounds.bottom = fmax(bounds.bottom, p.y);
     }
 
-    bool *named = temporary((size_t)app.nplaces, sizeof(bool));
-    char path[124];
-
-    snprintf(path, sizeof path, "store/%s/index.json", f->film->id);
-    Json *info = json_object_from_file(path), *requested = get(info, "places");
-
-    if (json_object_is_type(requested, json_type_array)) {
-        for (size_t i = 0; i < json_object_array_length(requested); i++) {
-            const char *name = json_object_get_string(json_object_array_get_idx(requested, i));
-            int k = name ? place_index(name) : -1;
-
-            if (k >= 0)
-                named[k] = true;
-        }
-    }
-
-    json_object_put(info);
     sqlite3 *db = database("data/places.sqlite", SQLITE_OPEN_READONLY);
 
     if (!db)
@@ -233,14 +213,13 @@ void check_places(const Frame *f, Map *map, const RoadTest *test, const Ground *
 
             Accuracy errors = {0};
             int total = 0;
-            bool required = ratio != 0 || named[i];
             bool ok =
-                !required || (ratio >= 0 && road_check(g, poly, test, ground,
+                ratio == 0 || (ratio > 0 && road_check(g, poly, test, ground,
                                                        pt(middle.x * f->scale.x, middle.y * f->scale.y),
                                                        scores, &errors, &total));
 
             GEOSGeom_destroy_r(g, poly);
-            misses->places += required;
+            misses->places += ratio != 0;
             if (ok)
                 continue;
 
@@ -277,5 +256,4 @@ void check_places(const Frame *f, Map *map, const RoadTest *test, const Ground *
     }
 
     discard(entries);
-    discard(named);
 }
