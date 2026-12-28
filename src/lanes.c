@@ -12,7 +12,7 @@ static void classify(Reading *r) {
         profile[j] = (v[0][j] + v[1][j] + v[2][j]) / 3;
     }
 
-    if (r->edge > 0 || r->strength <= 12)
+    if (r->edge > 0 || r->strength <= CLEAR_ROAD)
         return;
 
     filter_rows(profile, g, 1, WIDE_LANE, 3);

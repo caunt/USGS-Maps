@@ -58,12 +58,16 @@ int integer_order(const void *a, const void *b);
 void road_centers(Reading *samples, int n, Tree *tree);
 void choose_lane(Reading *samples, int n, Tree *tree);
 
+// The film shows a road clearly where it is this much stronger than its surroundings.
+#define CLEAR_ROAD 12
+
 struct RoadTest {
     int n, valid;
     int64_t *way;
     Point *world, *sensor, *normal;
     double *error;
     bool *shown; // The section lies on visible ground.
+    bool *clear; // The film shows the road clearly.
     Tree *image_index, *world_index;
     double scores[3];
 };

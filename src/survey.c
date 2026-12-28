@@ -107,6 +107,7 @@ RoadTest *survey(const Frame *f, Readings raw, const Matches *photography, const
     out->normal = temporary((size_t)n, sizeof(Point));
     out->error = temporary((size_t)n, sizeof(double));
     out->shown = temporary((size_t)n, sizeof(bool));
+    out->clear = temporary((size_t)n, sizeof(bool));
     double *values = temporary((size_t)n, sizeof(double));
 
     for (int i = 0; i < n; i++) {
@@ -117,6 +118,7 @@ RoadTest *survey(const Frame *f, Readings raw, const Matches *photography, const
 
         // Half the diagonal of a block reaches every point inside it.
         out->shown[i] = nearest(ground, s->center, 1, &near) > 0 && near.distance <= PATCH * M_SQRT1_2;
+        out->clear[i] = samples[i].strength > CLEAR_ROAD;
         out->way[i] = s->key;
         out->world[i] = world;
         out->normal[i] = s->normal;
@@ -198,10 +200,13 @@ Accuracy road_accuracy(const RoadTest *test, int *ids, int n) {
     return result;
 }
 
+// The film shows a faint road too weakly to tell it from a track or a row of
+// trees beside it. So an area with nothing but faint roads has no verdict.
 bool check_streets(const RoadTest *test, Point center, Accuracy *errors) {
     void *mark = checkpoint();
     Indices block = around(test->image_index, center, AREA_RADIUS);
     int n = 0, total = block.n;
+    bool clear = false;
     double xx = 0, yy = 0, xy = 0, nearest_dist = INFINITY;
 
     for (int k = 0; k < total; k++) {
@@ -215,11 +220,12 @@ bool check_streets(const RoadTest *test, Point center, Accuracy *errors) {
         xx += p.x * p.x;
         xy += p.x * p.y;
         yy += p.y * p.y;
+        clear |= test->clear[i];
         block.ids[n++] = i;
         nearest_dist = fmin(nearest_dist, length(sub(test->sensor[i], center)));
     }
 
-    *errors = road_accuracy(test, block.ids, n);
+    *errors = road_accuracy(test, block.ids, clear ? n : 0);
 
     bool supported = errors->n > 0 && n * 5 >= total &&
                      .5 * (xx + yy - hypot(xx - yy, 2 * xy)) / n >= .09 && nearest_dist <= 1500;

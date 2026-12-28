@@ -446,6 +446,45 @@ Test(accuracy, one_road_alone_gives_no_verdict) {
     rewind_work(NULL);
 }
 
+// Twenty roads round a place, half of them across the others, 6 m off. They
+// condemn it only if the film shows at least one of them clearly.
+Test(accuracy, faint_roads_alone_give_no_verdict) {
+    enum { N = 20 };
+
+    int64_t way[N];
+    double error[N];
+    bool clear[N] = {0};
+    Point sensor[N], normal[N], center = {5000, 5000};
+
+    for (int i = 0; i < N; i++) {
+        way[i] = i;
+        error[i] = 6;
+        sensor[i] = pt(5000 + 100 * (i % 5), 5000 + 100 * (i / 5));
+        normal[i] = i % 2 ? pt(1, 0) : pt(0, 1);
+    }
+
+    RoadTest test = {.n = N,
+                     .way = way,
+                     .sensor = sensor,
+                     .normal = normal,
+                     .error = error,
+                     .clear = clear,
+                     .image_index = tree_build(sensor, N)};
+    Accuracy errors;
+
+    cr_assert_not(check_streets(&test, center, &errors));
+    cr_assert_eq(errors.n, 0);
+    cr_assert(errors.within);
+    clear[7] = true;
+    cr_assert(check_streets(&test, center, &errors));
+    cr_assert_eq(errors.n, N);
+    cr_assert_not(errors.within);
+    // A road without a reading says nothing, however clear it is.
+    error[7] = NAN;
+    cr_assert_not(check_streets(&test, center, &errors));
+    rewind_work(NULL);
+}
+
 // Both pixel sizes add up their scores on the finer grid of shifts.
 Test(accuracy, a_peak_keeps_its_place_on_the_finer_grid) {
     float wide[BINS], fine[BINS];
